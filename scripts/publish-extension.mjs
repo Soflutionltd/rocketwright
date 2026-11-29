@@ -79,7 +79,7 @@ console.log(`Chrome Web Store, ${ITEM_ID}: ${describe(status)}`);
 if (command === 'status') process.exit(0);
 
 const version = JSON.parse(readFileSync(join(root, 'extension/manifest.json'), 'utf8')).version;
-const zip = args[1] && args[1] !== '--key' ? args[1] : join(root, `flintrail-extension-${version}-store.zip`);
+const zip = args[1] && args[1] !== '--key' ? args[1] : join(root, `rocketwright-extension-${version}-store.zip`);
 if (!existsSync(zip)) throw new Error(`No package at ${zip}: run npm run pack:extension first.`);
 
 // One submission at a time: an older one still under review is withdrawn first.
