@@ -3,11 +3,12 @@
 // files of each Chromium browser, read only:
 //  - Local State, which maps each profile folder (Default, Profile 1 ...) to the name the user gave it;
 //  - the extension's own storage in each profile, where it keeps its instance id (sent in every hello).
-// The same list lets Flintrail open a browser profile that is not running yet.
+// The same list lets Rocketwright open a browser profile that is not running yet.
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { slug } from './relay-protocol.js';
 
 /** ID fixed by the "key" in extension/manifest.json (unpacked and packed builds). */
@@ -16,8 +17,16 @@ export const EXTENSION_ID = 'hgkglidmccenjlhdcplcpkgbadonplnb';
 /** ID of the Chrome Web Store listing: the store signs the extension with its own key. */
 export const STORE_EXTENSION_ID = 'amgonogobcfmneginonbkfjlbbnecchp';
 
+/** The Rocketwright extension in the Chrome Web Store: what the agent hands the user to connect their own browser. */
+export const EXTENSION_STORE_URL = `https://chromewebstore.google.com/detail/rocketwright/${STORE_EXTENSION_ID}`;
+
+/** The extension folder of this installation (next to dist/): what "Load unpacked" and --load-extension point to. */
+export function extensionDir(): string {
+  return fileURLToPath(new URL('../extension', import.meta.url));
+}
+
 export function extensionIds(): string[] {
-  const extra = (process.env.FLINTRAIL_EXTENSION_IDS || '').split(',').map((s) => s.trim()).filter((s) => /^[a-p]{32}$/.test(s));
+  const extra = (process.env.ROCKETWRIGHT_EXTENSION_IDS || '').split(',').map((s) => s.trim()).filter((s) => /^[a-p]{32}$/.test(s));
   return [...new Set([EXTENSION_ID, STORE_EXTENSION_ID, ...extra])];
 }
 
@@ -27,7 +36,7 @@ export interface KnownBrowser {
   brand: string;
   /** User data directory (holds Local State and one folder per profile). */
   dataDir: string;
-  /** macOS application that opens it, null when Flintrail cannot open a given profile of it. */
+  /** macOS application that opens it, null when Rocketwright cannot open a given profile of it. */
   app: string | null;
   /** A browser instance of its own (its own data folder, its own process): opened with --user-data-dir. */
   separate?: boolean;
@@ -59,27 +68,41 @@ export function chosenName(p: LocalProfile | undefined): string {
  * profile in its own instance keeps that bar to its own windows.
  */
 export function separateInstancesDir(): string {
-  return process.env.FLINTRAIL_INSTANCES_DIR || join(homedir(), 'Library/Application Support/Flintrail/Browsers');
+  return process.env.ROCKETWRIGHT_INSTANCES_DIR || join(homedir(), 'Library/Application Support/Rocketwright/Browsers');
 }
 
-/** The separate instances of the brands that have an app: one data folder each. */
+/**
+ * Where separate instances are looked for: the folder above, then the one Flintrail (1.x) made them in before the
+ * rename, still in use by the browsers it holds (each instance's launcher points there). Nothing is moved.
+ */
+export function separateInstancesDirs(): string[] {
+  if (process.env.ROCKETWRIGHT_INSTANCES_DIR) return [process.env.ROCKETWRIGHT_INSTANCES_DIR];
+  return [separateInstancesDir(), join(homedir(), 'Library/Application Support/Flintrail/Browsers')];
+}
+
+/** The separate instances of the brands that have an app: one data folder each, the first found for a name. */
 function separateInstances(apps: Map<string, string | null>): KnownBrowser[] {
   const out: KnownBrowser[] = [];
-  for (const [brand, app] of apps) {
-    if (!app) continue;
-    let names: string[];
-    try { names = readdirSync(join(separateInstancesDir(), brand)); } catch { continue; }
-    for (const n of names) {
-      const dataDir = join(separateInstancesDir(), brand, n);
-      if (existsSync(join(dataDir, 'Local State'))) out.push({ brand, dataDir, app, separate: true });
+  const seen = new Set<string>();
+  for (const root of separateInstancesDirs()) {
+    for (const [brand, app] of apps) {
+      if (!app) continue;
+      let names: string[];
+      try { names = readdirSync(join(root, brand)); } catch { continue; }
+      for (const n of names) {
+        const dataDir = join(root, brand, n);
+        if (seen.has(`${brand}/${n}`) || !existsSync(join(dataDir, 'Local State'))) continue;
+        seen.add(`${brand}/${n}`);
+        out.push({ brand, dataDir, app, separate: true });
+      }
     }
   }
   return out;
 }
 
-/** The Chromium browsers Flintrail knows, per platform (FLINTRAIL_PAIRING_DIRS replaces the list). */
+/** The Chromium browsers Rocketwright knows, per platform (ROCKETWRIGHT_PAIRING_DIRS replaces the list). */
 export function knownBrowsers(): KnownBrowser[] {
-  const override = process.env.FLINTRAIL_PAIRING_DIRS;
+  const override = process.env.ROCKETWRIGHT_PAIRING_DIRS;
   if (override) return override.split(',').map((d) => d.trim()).filter(Boolean).map((dataDir) => ({ brand: 'chromium', dataDir, app: null }));
   const home = homedir();
   if (platform() === 'darwin') {
@@ -143,7 +166,7 @@ export function localProfiles(): LocalProfile[] {
   return out;
 }
 
-/** The profile whose Flintrail extension stored this instance id, if it can be found. */
+/** The profile whose Rocketwright extension stored this instance id, if it can be found. */
 export function profileOfInstance(instance: string, profiles = localProfiles()): LocalProfile | undefined {
   if (!/^[0-9a-f-]{16,}$/i.test(instance)) return undefined;
   const needle = Buffer.from(instance);
@@ -174,19 +197,100 @@ export function matchProfiles(wanted: string, profiles = localProfiles()): Local
   return profiles.filter((p) => slug(p.name) === w || `${p.brand}-${slug(p.name)}` === w);
 }
 
-/** The command that opens a window of this profile (macOS), or null if Flintrail cannot open it. */
-export function openCommand(p: LocalProfile): [string, string[]] | null {
-  if (!p.app || platform() !== 'darwin') return null;
-  // A separate instance: its own data folder, so its own process (an instance already open takes the window).
-  if (p.separate) return ['open', ['-na', p.app, '--args', `--user-data-dir=${p.dataDir}`, `--profile-directory=${p.dir}`]];
-  return ['open', ['-na', p.app, '--args', `--profile-directory=${p.dir}`]];
+/**
+ * Whether a browser has this data folder open: Chromium holds a SingletonLock link to "<host>-<pid>" in it while it
+ * runs. A link left by a browser that crashed or was killed points to a process that is gone.
+ */
+export function dataDirInUse(dataDir: string): boolean {
+  let target: string;
+  try { target = readlinkSync(join(dataDir, 'SingletonLock')); } catch { return false; }
+  const pid = Number(/-(\d+)$/.exec(target)?.[1]);
+  if (!pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }
 
-/** Opens a window of this profile: the browser starts if needed, its Flintrail extension then connects. */
+/**
+ * Whether this profile seems to have a window open: its browser runs and lists it among the profiles of the session
+ * (a hint for what to tell the user: the list is saved by the browser from time to time).
+ */
+export function profileOpen(p: LocalProfile): boolean {
+  if (!dataDirInUse(p.dataDir)) return false;
+  if (p.separate) return true;
+  try {
+    const active = JSON.parse(readFileSync(join(p.dataDir, 'Local State'), 'utf8'))?.profile?.last_active_profiles;
+    return Array.isArray(active) && active.includes(p.dir);
+  } catch {
+    return false;
+  }
+}
+
+/** The Rocketwright extension in one profile, as the browser's own preferences describe it. */
+export interface ExtensionInstall {
+  status: 'ok' | 'disabled' | 'moved' | 'missing' | 'unknown';
+  /** ok: installed from the Chrome Web Store (signed by the store), not loaded unpacked. */
+  store?: boolean;
+  /** moved: the folder it was loaded unpacked from, which no longer holds it. */
+  path?: string;
+}
+
+/**
+ * Reads the profile's Preferences and Secure Preferences (read only): is the extension installed, turned off, or
+ * loaded unpacked from a folder that is gone (a repository renamed or moved)?
+ */
+export function extensionInstall(p: LocalProfile): ExtensionInstall {
+  const settings: Record<string, { location?: number; path?: string; state?: number; disable_reasons?: number | number[] }> = {};
+  let read = false;
+  for (const file of ['Preferences', 'Secure Preferences']) {
+    try {
+      const prefs = JSON.parse(readFileSync(join(p.dataDir, p.dir, file), 'utf8'));
+      read = true;
+      Object.assign(settings, prefs?.extensions?.settings || {});
+    } catch { /* absent or being rewritten: the other file may say it */ }
+  }
+  if (!read) return { status: 'unknown' };
+  const found = extensionIds().filter((id) => settings[id]).map((id) => ({ id, s: settings[id]! }));
+  if (!found.length) return { status: 'missing' };
+  const off = (s: { state?: number; disable_reasons?: number | number[] }) =>
+    (Array.isArray(s.disable_reasons) ? s.disable_reasons.length > 0 : !!s.disable_reasons) || s.state === 0;
+  // Location 4: loaded unpacked, from the absolute path the browser keeps.
+  const gone = (s: { location?: number; path?: string }) => s.location === 4 && !!s.path && isAbsolute(s.path) && !existsSync(join(s.path, 'manifest.json'));
+  const good = found.find(({ s }) => !off(s) && !gone(s));
+  if (good) return { status: 'ok', store: good.id === STORE_EXTENSION_ID && good.s.location !== 4 };
+  const moved = found.find(({ s }) => gone(s));
+  if (moved) return { status: 'moved', path: moved.s.path };
+  return { status: 'disabled' };
+}
+
+/**
+ * The command that opens a window of this profile (macOS), or null if Rocketwright cannot open it. loadExtension:
+ * the extension of this installation is loaded too (Chrome 137 and later ignore --load-extension unless the feature
+ * that turns it off is disabled), so a profile whose own copy is missing or moved still connects.
+ */
+export function openCommand(p: LocalProfile, o: { loadExtension?: string } = {}): [string, string[]] | null {
+  if (!p.app || platform() !== 'darwin') return null;
+  const load = o.loadExtension ? [`--load-extension=${o.loadExtension}`, '--disable-features=DisableLoadExtensionCommandLineSwitch'] : [];
+  // A separate instance: its own data folder, so its own process (an instance already open takes the window).
+  if (p.separate) return ['open', ['-na', p.app, '--args', `--user-data-dir=${p.dataDir}`, `--profile-directory=${p.dir}`, ...load]];
+  return ['open', ['-na', p.app, '--args', `--profile-directory=${p.dir}`, ...load]];
+}
+
+/**
+ * Opens a window of this profile, only on the agent's explicit request (fl_open launch): the browser starts if needed,
+ * with the extension of this installation loaded unless the store's copy is installed and on there.
+ */
 export function openProfile(p: LocalProfile): void {
-  const cmd = openCommand(p);
-  if (!cmd) throw new Error(`Flintrail cannot open ${p.brand} profile "${p.name}" by itself on this system: open it, the extension then connects.`);
+  const ext = extensionInstall(p);
+  const dir = extensionDir();
+  const fromStore = ext.status === 'ok' && !!ext.store;
+  if (!fromStore && !existsSync(join(dir, 'manifest.json'))) throw new Error(`The Rocketwright extension folder of this installation is missing (${dir}): reinstall Rocketwright. Nothing was opened.`);
+  const cmd = openCommand(p, fromStore ? {} : { loadExtension: dir });
+  if (!cmd) throw new Error(`Rocketwright cannot open ${p.brand} profile "${p.name}" by itself on this system: open it, the extension then connects.`);
   const child = spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore' });
-  child.on('error', (e) => console.error(`flintrail: could not open ${p.brand} profile "${p.name}": ${e.message}`));
+  child.on('error', (e) => console.error(`rocketwright: could not open ${p.brand} profile "${p.name}": ${e.message}`));
   child.unref();
 }

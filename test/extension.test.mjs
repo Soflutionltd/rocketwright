@@ -1,5 +1,5 @@
 // End to end through the real browser extension: the agent drives tabs over chrome.debugger via the
-// relay, and a human demonstration recorded by the extension is replayed by Flintrail.
+// relay, and a human demonstration recorded by the extension is replayed by Rocketwright.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
@@ -17,7 +17,7 @@ const fakeStore = new URL('./fake-store.mjs', import.meta.url).pathname;
 chmodSync(fakeStore, 0o755);
 // A fake vault value, built at run time (no credential-looking string in the repository).
 const vaultValue = 'vault-' + 'Q7'.repeat(12);
-const storeOut = join(mkdtempSync(join(tmpdir(), 'flintrail-store-')), 'stored.jsonl');
+const storeOut = join(mkdtempSync(join(tmpdir(), 'rocketwright-store-')), 'stored.jsonl');
 const stored = () => { try { return readFileSync(storeOut, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const token = 'test-token-' + Math.random().toString(36).slice(2);
 let site, mcp, ctx, sw;
@@ -39,20 +39,20 @@ async function waitFor(fn, ms = 10000) {
 before(async () => {
   site = await startFixture();
   const relayPort = await freePort();
-  // The "user's browser" profile. Flintrail registers its pairing host in it at startup, so the
+  // The "user's browser" profile. Rocketwright registers its pairing host in it at startup, so the
   // extension fetches the token by itself: nobody pastes anything.
-  const userDataDir = mkdtempSync(join(tmpdir(), 'flintrail-ext-'));
+  const userDataDir = mkdtempSync(join(tmpdir(), 'rocketwright-ext-'));
   mcp = await connect(testEnv({
-    FLINTRAIL_MODE: 'extension', FLINTRAIL_RELAY_PORT: String(relayPort), FLINTRAIL_TOKEN: token,
-    FLINTRAIL_RELAY: 'on', FLINTRAIL_PAIRING: 'on', FLINTRAIL_PAIRING_DIRS: userDataDir, FLINTRAIL_EXTENSION_WAIT: '1500',
-    FLINTRAIL_PASSWORDS: `1password:${fakeOp}`,
-    FLINTRAIL_MCPHUB: fakeStore, FAKE_STORE_OUT: storeOut, FAKE_VAULT_NAMES: 'EXISTING_TOKEN,OTHER,OLD_FORMAT', FAKE_VAULT_OLD_FORMAT: 'OLD_FORMAT', FAKE_VAULT_VALUE: vaultValue,
+    ROCKETWRIGHT_MODE: 'extension', ROCKETWRIGHT_RELAY_PORT: String(relayPort), ROCKETWRIGHT_TOKEN: token,
+    ROCKETWRIGHT_RELAY: 'on', ROCKETWRIGHT_PAIRING: 'on', ROCKETWRIGHT_PAIRING_DIRS: userDataDir, ROCKETWRIGHT_EXTENSION_WAIT: '1500',
+    ROCKETWRIGHT_PASSWORDS: `1password:${fakeOp}`,
+    ROCKETWRIGHT_MCPHUB: fakeStore, FAKE_STORE_OUT: storeOut, FAKE_VAULT_NAMES: 'EXISTING_TOKEN,OTHER,OLD_FORMAT', FAKE_VAULT_OLD_FORMAT: 'OLD_FORMAT', FAKE_VAULT_VALUE: vaultValue,
   }));
-  // A normal Chromium with the Flintrail extension installed.
+  // A normal Chromium with the Rocketwright extension installed.
   ctx = await chromium.launchPersistentContext(userDataDir, {
     headless: true,
     // Extensions need the full Chromium (new headless), not the headless shell.
-    ...(process.env.FLINTRAIL_CHROME ? { executablePath: process.env.FLINTRAIL_CHROME } : { channel: 'chromium' }),
+    ...(process.env.ROCKETWRIGHT_CHROME ? { executablePath: process.env.ROCKETWRIGHT_CHROME } : { channel: 'chromium' }),
     args: [`--disable-extensions-except=${extPath}`, `--load-extension=${extPath}`],
   });
   sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
@@ -65,12 +65,20 @@ after(async () => {
   site?.server.close();
 });
 
+// A click on Allow or Refuse closes the confirmation window: the browser may report the window gone before
+// the click call returns. The click happened; what it decided is checked by the caller on the tool's answer.
+const answerAndClose = async (win, selector) => {
+  const closed = win.isClosed() ? Promise.resolve() : win.waitForEvent('close');
+  await win.click(selector).catch((e) => { if (!/has been closed/.test(e.message)) throw e; });
+  await closed;
+};
+
 test('the extension pairs by itself and is listed by name', async () => {
   assert.match(sw.url(), /^chrome-extension:\/\/hgkglidmccenjlhdcplcpkgbadonplnb\//);
   const { paired } = await sw.evaluate(() => chrome.storage.local.get('paired'));
   assert.equal(paired, true);
   assert.match(await mcp.call('fl_extension'), /^chromium: Extension connected/m);
-  await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'safari' }), /Browser "safari" is not connected to Flintrail\. Connected: chromium/);
+  await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'safari' }), /Browser "safari" is not connected to Rocketwright\. Connected: chromium/);
   const snap = await mcp.call('fl_open', { url: site.url, browser: 'chromium', text: 0 });
   assert.match(snap, /^Tab t\d+ \[chromium\]/);
   await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(snap)[1] });
@@ -115,11 +123,94 @@ test('agent tabs open in the window the user picked for the agent, else in the w
   await mcp.call('fl_close', { tab: again });
 });
 
-test('the opened tab is shown in its window, and survives the extension reconnecting', async () => {
+test('each window has an id no other window gets and a name, and the agent works in the one it is told', async () => {
+  // Named after the site most of its tabs show, whatever the subdomain.
+  const labels = await sw.evaluate(() => ['app.docix.io', 'www.github.com', 'shop.example.co.uk', 'localhost', '127.0.0.1'].map(siteLabel));
+  assert.deepEqual(labels, ['docix', 'github', 'example', 'localhost', '127.0.0.1']);
+  assert.equal(await sw.evaluate(() => siteName(['a.github.com', 'github.com', 'docix.io'])), 'Github');
+  assert.equal(await sw.evaluate(() => siteName([])), '');
+
+  const before = await sw.evaluate(() => windowNames());
+  const other = await sw.evaluate(async () => (await chrome.windows.create({ focused: false, url: 'about:blank' })).id);
+  // Asked for at the same moment, a new window still gets one id only.
+  const [names, again] = await sw.evaluate(() => Promise.all([windowNames(), windowNames()]));
+  assert.deepEqual(names.map((w) => w.key), again.map((w) => w.key));
+  assert.equal(new Set(names.map((w) => w.key)).size, names.length, 'no two windows share an id');
+  assert.equal(new Set(names.map((w) => w.name.toLowerCase())).size, names.length, 'no two windows share a name');
+  const mine = names.find((w) => w.id === other);
+  assert.match(mine.key, /^W\d+$/);
+  assert.ok(before.every((w) => Number(w.key.slice(1)) < Number(mine.key.slice(1))), 'a new window gets a new id');
+  // Showing no site yet, it is called by its id: never "Window 3".
+  assert.equal(mine.name, mine.key);
+  // The user renames it in the popup; a name another window has, or another window's id, is refused.
+  assert.equal(await sw.evaluate((id) => renameWindow(id, '  Accounting  '), other), 'Accounting');
+  const elsewhere = names.find((w) => w.id !== other);
+  await assert.rejects(sw.evaluate(([id, n]) => renameWindow(id, n), [other, elsewhere.name]), /Another window is already named/);
+  await assert.rejects(sw.evaluate(([id, n]) => renameWindow(id, n), [other, 'W999']), /looks like a window id/);
+  assert.equal((await sw.evaluate(() => windowNames())).find((w) => w.id === other).key, mine.key, 'renaming keeps the id');
+
+  // The agent works in the window it was told, by id, and stays there for its next tabs.
+  const windowOf = (path) => sw.evaluate(async (u) => (await chrome.tabs.query({ url: u }))[0]?.windowId, site.url + path);
+  const label = `${mine.key} "Accounting"`;
+  const first = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', window: mine.key.toLowerCase(), text: 0 });
+  assert.match(first, new RegExp(`^Tab t\\d+ \\[chromium\\]\\nWindow: ${label}\\n`));
+  assert.equal(await windowOf('/search'), other);
+  // Renamed since: the conversation keeps to the window by its id.
+  await sw.evaluate((id) => renameWindow(id, 'Books'), other);
+  const next = await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', evenIfSiteOpen: true, newTab: true, text: 0 });
+  assert.match(next, new RegExp(`^Window: ${mine.key} "Books"$`, 'm'));
+  assert.equal(await windowOf('/login'), other, 'the next tab follows without naming the window again');
+  assert.match(await mcp.call('fl_tabs', { all: true }), new RegExp(`window ${mine.key} "Books": `));
+  await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'chromium', window: 'Nowhere', evenIfSiteOpen: true, newTab: true }), new RegExp(`No window "Nowhere" \\(closed\\?\\)\\. Windows: .*${mine.key} "Books"`));
+
+  for (const snap of [first, next]) await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(snap)[1] });
+  await sw.evaluate((id) => chrome.windows.remove(id), other);
+  // The window is gone: the conversation's next tab opens as it would have without it, with no error.
+  const after = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', text: 0 });
+  assert.doesNotMatch(after, new RegExp(`Window: ${mine.key}`));
+  await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(after)[1] });
+  // Its id is never given to another window.
+  const later = await sw.evaluate(async () => (await chrome.windows.create({ focused: false, url: 'about:blank' })).id);
+  const fresh = (await sw.evaluate(() => windowNames())).find((w) => w.id === later);
+  assert.ok(Number(fresh.key.slice(1)) > Number(mine.key.slice(1)));
+  await sw.evaluate((id) => chrome.windows.remove(id), later);
+});
+
+test('newWindow opens one window per conversation, and none for a site already open in a window', async () => {
+  const windowOf = (path) => sw.evaluate(async (u) => (await chrome.tabs.query({ url: u }))[0]?.windowId, site.url + path);
+  const windowCount = () => sw.evaluate(async () => (await chrome.windows.getAll({ windowTypes: ['normal'] })).length);
+  const count = await windowCount();
+  // The site is open in a window of the user: newWindow uses that window and its tab.
+  const usersWindow = await sw.evaluate(async (u) => { const w = await chrome.windows.create({ focused: false, url: u }); return w.id; }, site.url + '/search?mine=1');
+  await waitFor(async () => (await windowOf('/search?mine=1')) === usersWindow);
+  const key = (await sw.evaluate(() => windowNames())).find((w) => w.id === usersWindow).key;
+  const reused = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', newWindow: true, text: 0 });
+  assert.match(reused, new RegExp(`No new window: ${site.url.replace(/[.]/g, '\\.')} is already open in window ${key}`));
+  assert.match(reused, new RegExp(`^Window: ${key}`, 'm'));
+  assert.equal(await windowCount(), count + 1, 'no window opened');
+  const tab = /Tab (t\d+)/.exec(reused)[1];
+  await mcp.call('fl_release', { tab });
+  await sw.evaluate((id) => chrome.windows.remove(id), usersWindow);
+
+  // Nothing open: a new window, which the conversation then keeps to; a second newWindow goes to it.
+  const made = await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', newWindow: true, text: 0 });
+  assert.doesNotMatch(made, /No new window/);
+  const ownKey = /^Window: (W\d+)/m.exec(made)[1];
+  const ownWindow = await windowOf('/login');
+  assert.equal(await windowCount(), count + 1);
+  const second = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', newWindow: true, evenIfSiteOpen: false, text: 0 });
+  assert.match(second, new RegExp(`No new window: this conversation already works in window ${ownKey}`));
+  assert.equal(await windowOf('/search'), ownWindow);
+  assert.equal(await windowCount(), count + 1, 'still one window for the task');
+  for (const snap of [made, second]) await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(snap)[1] }).catch(() => {});
+  await sw.evaluate((id) => chrome.windows.remove(id).catch(() => {}), ownWindow);
+});
+
+test('the opened tab stays behind the one the user is on, and survives the extension reconnecting', async () => {
   const snap = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', text: 0 });
   const tab = /Tab (t\d+)/.exec(snap)[1];
   const shown = () => sw.evaluate(async (u) => (await chrome.tabs.query({ url: u })).map((t) => t.active), site.url + '/search');
-  assert.deepEqual(await shown(), [true]);
+  assert.deepEqual(await shown(), [false], 'the agent works in a background tab');
   // The browser restarts the extension's service worker now and then: its connection to the relay drops,
   // and the tab must stay driven by the same conversation once it is back.
   await sw.evaluate(() => ws.close());
@@ -144,7 +235,7 @@ test('password filling follows the extension settings, and only the user answers
 
   await empty();
   await settings({ enabled: false });
-  await assert.rejects(mcp.call('fl_login', { tab }), /Refused by the Flintrail extension settings in chromium: password filling is turned off/);
+  await assert.rejects(mcp.call('fl_login', { tab }), /Refused by the Rocketwright extension settings in chromium: password filling is turned off/);
   // Vaults the user left out in the extension settings are never searched.
   await settings({ vaultsDeny: ['test'] });
   await assert.rejects(mcp.call('fl_login', { tab }), /never test; 1 matching login\(s\) left out by those settings/);
@@ -207,7 +298,7 @@ test('an agent takes over a tab the user has open, unless the settings say no', 
   await settings({ adoptOpenTabs: false });
   await assert.rejects(mcp.call('fl_adopt', { url: '/details', browser: 'chromium' }), /taking over open tabs is turned off/);
   await settings({ adoptOpenTabs: true, neverAdopt: ['127.0.0.1'] });
-  await assert.rejects(mcp.call('fl_adopt', { url: '/details', browser: 'chromium' }), /127\.0\.0\.1 is in the Flintrail extension's list of sites agents never take over/);
+  await assert.rejects(mcp.call('fl_adopt', { url: '/details', browser: 'chromium' }), /127\.0\.0\.1 is in the Rocketwright extension's list of sites agents never take over/);
   await settings({});
   await again.close();
 });
@@ -226,11 +317,35 @@ test('fl_open takes over the tab already showing the address, and fl_release let
   assert.ok(!own.isClosed());
   const driven = await sw.evaluate(async (u) => (await chrome.tabs.query({ url: u + '*' })).some((t) => attached.has(t.id)), site.url + '/search');
   assert.equal(driven, false, 'no longer attached, so the debugging bar can go');
-  // newTab:true opens a tab of its own anyway.
-  const fresh = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', newTab: true, text: 0 }))[1];
+  // One more tab of a site the user already has open is refused...
+  await assert.rejects(
+    mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', newTab: true, text: 0 }),
+    /is already open in chromium: use that tab instead of opening one more/
+  );
+  assert.equal(await count(), before, 'nothing was opened');
+  // ... unless it is asked for on purpose.
+  const fresh = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', newTab: true, evenIfSiteOpen: true, text: 0 }))[1];
   assert.equal(await count(), before + 1);
   await mcp.call('fl_close', { tab: fresh });
   await own.close();
+});
+
+test('fl_open brings the tab this conversation already drives to another page of its site, and refuses a second one', async () => {
+  const count = () => sw.evaluate(async () => (await chrome.tabs.query({})).length);
+  const first = await mcp.call('fl_open', { url: site.url + '/details', browser: 'chromium', text: 0 });
+  const tab = /Tab (t\d+)/.exec(first)[1];
+  const before = await count();
+  const second = await mcp.call('fl_open', { url: site.url + '/search?q=next', browser: 'chromium', text: 0 });
+  assert.equal(/Tab (t\d+)/.exec(second)[1], tab, 'the same tab');
+  assert.match(second, new RegExp(`Tab ${tab} was already yours, on .*/details: it went to this address`), 'the agent is told the page it held is gone');
+  assert.match(second, /URL: .*\/search\?q=next/);
+  assert.equal(await count(), before, 'no second tab of the site');
+  await assert.rejects(
+    mcp.call('fl_open', { url: site.url + '/upload', browser: 'chromium', newTab: true, text: 0 }),
+    new RegExp(`is already open in chromium \\(tab ${tab} of this conversation\\)`)
+  );
+  assert.equal(await count(), before);
+  await mcp.call('fl_close', { tab });
 });
 
 test('fl_open on another page of a site the user has open brings that tab there, in its own window', async () => {
@@ -292,7 +407,7 @@ test('fl_capture_secret puts a token a page shows once straight into the vault, 
     const details = await win.textContent('dl');
     // The window's title says what it asks.
     const windowTitle = await win.title();
-    await win.click(answer);
+    await answerAndClose(win, answer);
     return { pending, title, details, windowTitle };
   };
   const first = await confirm({ browser: 'chromium', url: '/token-created', kind: 'prefix', prefix: 'github_pat_', to: 'mcphub:ideekdo/GITHUB_TOKEN' });
@@ -308,7 +423,7 @@ test('fl_capture_secret puts a token a page shows once straight into the vault, 
   assert.equal(entry.input, token, 'the value went on standard input only');
   // The tab already driven on that site refuses scripts until it changes page.
   const sealed = await mcp.call('fl_extract', { tab: own, js: 'return document.querySelector("code").textContent' });
-  assert.match(sealed, /Blocked: this page holds a password, code or secret Flintrail filled or captured/);
+  assert.match(sealed, /Blocked: this page holds a password, code or secret Rocketwright filled or captured/);
   assert.ok(!sealed.includes(token));
   await mcp.call('fl_release', { tab: own });
   // A tab of that site the agent takes over afterwards is sealed too, and so is its next page for a few minutes; the value is masked anyway.
@@ -372,14 +487,14 @@ test('fl_paste_secret types a vault secret into a field after the user\'s click,
     const win = await asked;
     await win.waitForSelector(`${answer}:not([disabled])`);
     const shown = { title: await win.textContent('h1'), details: await win.textContent('dl') };
-    await win.click(answer);
+    await answerAndClose(win, answer);
     return { pending, ...shown };
   };
   // Refused by the user: nothing is read from the vault, nothing typed.
   const no = await ask({ ref: key, from: 'mcphub:EXISTING_TOKEN' }, '#deny');
   assert.match(no.title, /paste a secret from your vault/);
   assert.match(no.details, /127\.0\.0\.1.*McpHub vault as EXISTING_TOKEN.*into the password field the page calls "API key"/s);
-  await assert.rejects(no.pending, /Refused by the Flintrail extension in chromium: the user declined/);
+  await assert.rejects(no.pending, /Refused by the Rocketwright extension in chromium: the user declined/);
   assert.equal(await page.evaluate(() => document.querySelector('[name=key]').value), '');
   // Allowed: typed and submitted, and the agent only learns the length.
   const yes = await ask({ ref: key, from: 'mcphub:EXISTING_TOKEN', submit: true }, '#allow');
@@ -399,7 +514,7 @@ test('fl_paste_secret types a vault secret into a field after the user\'s click,
   await assert.rejects(mcp.call('fl_paste_secret', { tab, label: 'API key', from: 'clipboard' }), /from: "mcphub:NAME"/);
   // A 1Password vault the user excluded is not read, even with a click.
   await sw.evaluate(() => chrome.storage.local.set({ fillSettings: { vaultsDeny: ['Clients'] } }));
-  await assert.rejects(mcp.call('fl_paste_secret', { tab, label: 'API key', from: '1password:clients/Deploy key' }), /the vault "clients" is not one Flintrail may use/);
+  await assert.rejects(mcp.call('fl_paste_secret', { tab, label: 'API key', from: '1password:clients/Deploy key' }), /the vault "clients" is not one Rocketwright may use/);
   await sw.evaluate(() => chrome.storage.local.set({ fillSettings: {} }));
   // The site stays sealed a few minutes after the paste: the next page may show the secret again.
   assert.match(await mcp.call('fl_extract', { tab, js: 'return 1' }), /Blocked: this page holds a password, code or secret/);
@@ -429,7 +544,7 @@ test('fl_paste_secret types a vault secret into a field after the user\'s click,
   pending2.catch(() => {});
   const win2 = await asked2;
   await win2.waitForSelector('#allow:not([disabled])');
-  await win2.click('#allow');
+  await answerAndClose(win2, '#allow');
   await assert.rejects(pending2, /McpHub printed the name with the value \(an older McpHub\): update it, then try again\. Nothing was pasted/);
   assert.equal(await old.evaluate(() => document.querySelector('[name=key]').value), '');
   await mcp.call('fl_release', { tab: oldTab });

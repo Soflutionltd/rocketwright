@@ -1,18 +1,18 @@
-// Shared extension relay (daemon). One small process, started by the first Flintrail that needs it, owns
+// Shared extension relay (daemon). One small process, started by the first Rocketwright that needs it, owns
 // the relay port for every conversation on this computer:
 //
-//   Flintrail A ──/client──┐                          ┌──/extension── Brave "IdéeKdo"  (chrome.debugger)
-//   Flintrail B ──/client──┼──▶ relay daemon ◀───────┼──/extension── Brave "Perso"
+//   Rocketwright A ──/client──┐                          ┌──/extension── Brave "IdéeKdo"  (chrome.debugger)
+//   Rocketwright B ──/client──┼──▶ relay daemon ◀───────┼──/extension── Brave "Perso"
 //   Playwright A ──/cdp/<secret>─┘ (one view per       └──/extension── Chrome
 //   Playwright B ──/cdp/<secret>─┘  client and browser)
 //
-// Each Flintrail process is a client: it gets its own private CDP endpoint per browser, and only sees the
+// Each Rocketwright process is a client: it gets its own private CDP endpoint per browser, and only sees the
 // tabs it opened, or a tab the user shared from the extension and it claimed (fl_adopt). The daemon does
 // not belong to any conversation: closing one never cuts the others off. It exits by itself once no
-// Flintrail has been connected for a while (FLINTRAIL_RELAY_IDLE_MS, 10 minutes by default).
+// Rocketwright has been connected for a while (ROCKETWRIGHT_RELAY_IDLE_MS, 10 minutes by default).
 //
 // Security: it listens on 127.0.0.1 only and refuses requests coming from a web page (Origin header).
-// Clients and extensions prove they know the token in ~/.flintrail/token with an HMAC over a fresh nonce,
+// Clients and extensions prove they know the token in ~/.rocketwright/token with an HMAC over a fresh nonce,
 // and the daemon proves it back, so the token itself never travels and a process squatting the port
 // learns nothing.
 import { randomBytes } from 'node:crypto';
@@ -61,15 +61,32 @@ type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; timer: N
 
 // Browser-level sessions (Playwright opens one per Target.attachToBrowserTarget, several at once when tabs
 // open in parallel): each gets its own id, or answers meant for one reach another and Playwright aborts.
-const BROWSER_SESSION = 'flintrail-browser';
+const BROWSER_SESSION = 'rocketwright-browser';
 let browserSessions = 0;
 const isBrowserSession = (sessionId: string | undefined) => !sessionId || sessionId === BROWSER_SESSION || sessionId.startsWith(BROWSER_SESSION + '-');
 
 /** "Google Chrome" -> chrome, "Microsoft Edge" -> edge, "Brave" -> brave. */
 /**
- * The name each browser got the first time it connected, kept in ~/.flintrail/browsers.json: a browser keeps
+ * The name each browser got the first time it connected, kept in ~/.rocketwright/browsers.json: a browser keeps
  * its name whatever the order browsers connect in, and keeps its profile name when the profiles cannot be read.
  */
+/**
+ * A window as the extension describes it, for the Rocketwright side: its id ("W7", 2.3.0 on) is what a conversation
+ * keeps to, its name is for people. An extension of 2.2.0 gives a name only, which then stands for the id.
+ */
+export function windowFields(w: unknown): { rocketwrightWindow?: string; rocketwrightWindowName?: string } {
+  const win = (w && typeof w === 'object' ? w : {}) as { key?: unknown; name?: unknown };
+  const name = typeof win.name === 'string' ? win.name : '';
+  const key = typeof win.key === 'string' && win.key ? win.key : name;
+  return key ? { rocketwrightWindow: key, rocketwrightWindowName: name || key } : {};
+}
+
+/** Whether an extension of this version names its windows (2.2.0 on). */
+export function namesWindows(version: string | undefined): boolean {
+  const [major = 0, minor = 0] = String(version || '').split('.').map(Number);
+  return major > 2 || (major === 2 && minor >= 2);
+}
+
 class BrowserNames {
   private file = join(config.home, 'browsers.json');
   private names: Record<string, { key: string; profile?: string }> = {};
@@ -111,7 +128,7 @@ function fromWebPage(req: IncomingMessage): boolean {
   return /^https?:/i.test(String(req.headers.origin || ''));
 }
 
-/** One Flintrail process connected to the daemon. */
+/** One Rocketwright process connected to the daemon. */
 class ClientConn {
   readonly id = randomBytes(6).toString('hex');
   lastActive = Date.now();
@@ -128,7 +145,7 @@ class ClientConn {
   demo(action: string, extra: Record<string, unknown>): Promise<string> {
     const reqId = this.nextDemo++;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => { this.demoWaiters.delete(reqId); resolve('Error: Flintrail did not answer.'); }, 4000);
+      const timer = setTimeout(() => { this.demoWaiters.delete(reqId); resolve('Error: Rocketwright did not answer.'); }, 4000);
       this.demoWaiters.set(reqId, (text) => { clearTimeout(timer); resolve(text); });
       this.send({ type: 'demo', reqId, action, ...extra });
     });
@@ -301,6 +318,17 @@ class ExtensionBridge {
       }
       case 'attached': return this.keepOnly(Array.isArray(m.tabIds) ? m.tabIds.map(Number) : []);
       case 'shared': { this.addTab(m.tabId, m.targetInfo, null); return; }
+      case 'opened': {
+        // A tab opened from a driven tab: driven by the same conversation. Nobody drives the opener any more: let it go.
+        const opener = this.tabsById.get(Number(m.openerTabId));
+        if (!opener?.owner || !m.targetInfo) {
+          if (!this.legacy && this.connected) this.request('release', { tabIds: [Number(m.tabId)] }, 5000).catch(() => {});
+          return;
+        }
+        this.addTab(Number(m.tabId), m.targetInfo, opener.owner);
+        log(`${this.key}: tab ${m.tabId} opened from tab ${m.openerTabId}, driven by the same conversation`);
+        return;
+      }
       case 'recorded': {
         this.demoClient?.send({ type: 'recorded', step: m.step });
         return;
@@ -312,7 +340,7 @@ class ExtensionBridge {
           this.demoClient = client;
           text = client
             ? await client.demo('start', { name: m.name, url: m.url })
-            : 'Error: no Flintrail conversation is running. Start your agent first.';
+            : 'Error: no Rocketwright conversation is running. Start your agent first.';
           if (text.startsWith('Error')) this.demoClient = null;
         } else {
           const client = this.demoClient;
@@ -329,7 +357,7 @@ class ExtensionBridge {
   private addTab(tabId: number, targetInfo: Tab['targetInfo'], owner: CdpView | null): Tab {
     const existing = this.tabsById.get(tabId);
     if (existing) return existing;
-    const tab: Tab = { tabId, sessionId: `flintrail-tab-${this.nextTab++}`, targetInfo, owner };
+    const tab: Tab = { tabId, sessionId: `rocketwright-tab-${this.nextTab++}`, targetInfo, owner };
     this.tabsBySession.set(tab.sessionId, tab);
     this.tabsById.set(tabId, tab);
     if (owner?.autoAttach) this.announce(tab);
@@ -377,9 +405,10 @@ class ExtensionBridge {
   }
 
   /** Gives a tab the user shared (URL containing match) to this client. */
-  async claim(client: ClientConn, match: string, mode: MatchMode = 'contains'): Promise<{ url: string } | null> {
+  async claim(client: ClientConn, match: string, mode: MatchMode = 'contains', tabId?: number): Promise<{ url: string; rocketwrightWindow?: string; rocketwrightWindowName?: string } | null> {
     const view = this.viewOf(client);
-    const shared = [...this.tabsById.values()].filter((t) => !t.owner && urlMatches(String(t.targetInfo.url || ''), match, mode)).at(-1);
+    const fits = (t: Tab) => (tabId !== undefined ? t.tabId === tabId : urlMatches(String(t.targetInfo.url || ''), match, mode));
+    const shared = [...this.tabsById.values()].filter((t) => !t.owner && fits(t)).at(-1);
     if (shared) {
       shared.owner = view;
       if (view.autoAttach) this.announce(shared);
@@ -387,18 +416,18 @@ class ExtensionBridge {
     }
     // Not shared: the extension may hand over a tab the user has open, as its settings allow (older extensions do not).
     if (this.legacy) return null;
-    let found: { tabId?: number | null; targetInfo?: Tab['targetInfo']; refused?: string };
+    let found: { tabId?: number | null; targetInfo?: Tab['targetInfo']; refused?: string; window?: unknown };
     try {
-      found = await this.request('adoptTab', { match, mode }, 10000);
+      found = await this.request('adoptTab', tabId !== undefined ? { tabId } : { match, mode }, 10000);
     } catch (e) {
       if (/Unknown method adoptTab/.test((e as Error).message)) return null;
       throw e;
     }
-    if (found.refused) throw new Error(`Refused by the Flintrail extension settings in ${this.key}: ${found.refused}.`);
+    if (found.refused) throw new Error(`Refused by the Rocketwright extension settings in ${this.key}: ${found.refused}.`);
     if (typeof found.tabId !== 'number' || !found.targetInfo) return null;
     const tab = this.addTab(found.tabId, found.targetInfo, view);
     log(`${this.key}: tab ${found.tabId} taken over by a conversation`);
-    return { url: String(tab.targetInfo.url || '') };
+    return { url: String(tab.targetInfo.url || ''), ...windowFields(found.window) };
   }
 
   /** The connected view of this client on this browser. */
@@ -468,44 +497,56 @@ class ExtensionBridge {
     const { method = '', params = {}, sessionId } = m;
     if (!sessionId || isBrowserSession(sessionId)) return this.browserCommand(view, method, params);
     const tab = this.ownedTab(view, sessionId);
-    if (tab && method === 'Page.getFrameTree') {
-      tab.frameTreesPending = (tab.frameTreesPending || 0) + 1;
+    // An embedded frame of another site runs in a session of its own (a child of the tab's session).
+    const childOwner = tab ? undefined : this.childSessions.get(sessionId);
+    const parent = tab ?? (childOwner !== undefined && this.tabsById.get(childOwner)?.owner === view ? this.tabsById.get(childOwner) : undefined);
+    if (!parent) throw new Error(`Unknown session ${sessionId}`);
+    const forward = tab ? { tabId: tab.tabId, method, params } : { tabId: parent.tabId, sessionId, method, params };
+    if (method === 'Page.getFrameTree') {
+      // The same race in an embedded frame's session as in the tab's (see onDebuggerEvent): its contexts held
+      // until its frame tree is answered, or Playwright never sees them and reading that frame never returns.
+      parent.frameTreesPending = (parent.frameTreesPending || 0) + 1;
       try {
-        const tree = await this.request('send', { tabId: tab.tabId, method, params });
+        const tree = await this.request('send', forward);
         this.toView(view, { id: m.id, sessionId, result: tree ?? {} });
         return HANDLED;
       } finally {
-        if (!--tab.frameTreesPending) for (const event of tab.heldEvents?.splice(0) ?? []) this.toView(tab.owner, event);
+        if (!--parent.frameTreesPending) for (const event of parent.heldEvents?.splice(0) ?? []) this.toView(parent.owner, event);
       }
     }
-    if (tab) return this.request('send', { tabId: tab.tabId, method, params });
-    const owner = this.childSessions.get(sessionId);
-    if (owner !== undefined && this.tabsById.get(owner)?.owner === view) return this.request('send', { tabId: owner, sessionId, method, params });
-    throw new Error(`Unknown session ${sessionId}`);
+    return this.request('send', forward);
   }
 
   private async browserCommand(view: CdpView, method: string, params: Record<string, unknown>): Promise<unknown> {
     const own = () => [...this.tabsBySession.values()].filter((t) => t.owner === view);
     switch (method) {
       case 'Browser.getVersion':
-        return { protocolVersion: '1.3', product: 'Chrome/Flintrail-Extension', revision: '', userAgent: this.info.userAgent || '', jsVersion: '' };
+        return { protocolVersion: '1.3', product: 'Chrome/Rocketwright-Extension', revision: '', userAgent: this.info.userAgent || '', jsVersion: '' };
       case 'Target.setAutoAttach':
         view.autoAttach = true;
         return {};
       case 'Target.attachToBrowserTarget':
         return { sessionId: `${BROWSER_SESSION}-${++browserSessions}` };
       case 'Target.getTargetInfo':
-        return { targetInfo: { targetId: 'flintrail-browser', type: 'browser', title: '', url: '', attached: true, canAccessOpener: false } };
+        return { targetInfo: { targetId: 'rocketwright-browser', type: 'browser', title: '', url: '', attached: true, canAccessOpener: false } };
       case 'Target.getTargets':
         return { targetInfos: own().map((t) => ({ ...t.targetInfo, attached: true })) };
       case 'Target.createTarget': {
-        // Window choice sent by Flintrail along with the command: an existing window, or a new one.
+        // Window choice sent by Rocketwright along with the command: an existing window, or a new one.
         const placement = {
           ...(typeof params.flintrailWindowId === 'number' ? { windowId: params.flintrailWindowId } : {}),
+          ...(typeof params.rocketwrightWindow === 'string' ? { windowName: params.rocketwrightWindow } : {}),
+          ...(params.rocketwrightWindowKept === true ? { windowKept: true } : {}),
           ...(params.flintrailNewWindow === true ? { newWindow: true } : {}),
         };
         if (Object.keys(placement).length && this.legacy) {
           throw new Error(`${this.key}: extension ${this.info.version} cannot pick a window, reload it in this browser to update it.`);
+        }
+        // An extension from before window names would ignore the name and open the tab anywhere.
+        if ('windowName' in placement && !namesWindows(this.info.version)) {
+          // A window only kept from before is not worth an error: the tab opens as it always did.
+          if ('windowKept' in placement) return this.browserCommand(view, method, { ...params, rocketwrightWindow: undefined, rocketwrightWindowKept: undefined });
+          throw new Error(`${this.key}: extension ${this.info.version || '?'} cannot find a window by its name (2.2.0 can): reload it in this browser to update it, or pass the window's number.`);
         }
         const near = typeof params.flintrailNear === 'string' ? { near: params.flintrailNear } : {};
         const r = await this.request('createTab', { url: params.url || 'about:blank', ...placement, ...near });
@@ -515,9 +556,10 @@ class ExtensionBridge {
           throw new Error('client disconnected');
         }
         const tab = this.addTab(r.tabId, r.targetInfo, view);
-        return { targetId: tab.targetInfo.targetId };
+        // The window the tab went to, by the id and name the extension gives it (none from an older extension).
+        return { targetId: tab.targetInfo.targetId, ...windowFields(r.window) };
       }
-      case 'Flintrail.releaseTarget': {
+      case 'Rocketwright.releaseTarget': {
         // fl_release: this conversation stops driving the tab, the user keeps it open. The tab may have moved
         // since it was taken: the extension says which of this conversation's tabs is at that address now.
         const mine = own();
@@ -529,7 +571,7 @@ class ExtensionBridge {
         if (!this.legacy) await this.request('release', { tabIds: [tab.tabId] }, 5000);
         return {};
       }
-      case 'Flintrail.tabCommand': {
+      case 'Rocketwright.tabCommand': {
         // fl_emulate and fl_pdf on a tab of the user's browser: a few emulation commands and printing, on the tab of this conversation
         // at that address. Nothing else goes through here.
         const allowed = /^(Emulation\.(setDeviceMetricsOverride|clearDeviceMetricsOverride|setTouchEmulationEnabled|setEmitTouchEventsForMouse|setUserAgentOverride|setGeolocationOverride|clearGeolocationOverride|setLocaleOverride|setTimezoneOverride|setEmulatedMedia)|Network\.(enable|emulateNetworkConditions)|Page\.printToPDF)$/;
@@ -629,7 +671,7 @@ export class ExtensionRelay {
     for (const c of this.clients) c.send({ type: 'browsers', browsers });
   }
 
-  // ---------- Flintrail clients ----------
+  // ---------- Rocketwright clients ----------
 
   private onClient(ws: WebSocket) {
     const nonce = randomBytes(16).toString('hex');
@@ -672,7 +714,7 @@ export class ExtensionRelay {
 
   private bridgeFor(key: unknown): ExtensionBridge {
     const bridge = this.get(String(key || ''));
-    if (!bridge) throw new Error(`Browser "${key}" is not connected to Flintrail.`);
+    if (!bridge) throw new Error(`Browser "${key}" is not connected to Rocketwright.`);
     return bridge;
   }
 
@@ -683,7 +725,7 @@ export class ExtensionRelay {
         return { key: bridge.key, cdpUrl: `ws://127.0.0.1:${this.port}${bridge.openView(client).path}` };
       }
       case 'claim':
-        return this.bridgeFor(p.key).claim(client, String(p.match || ''), p.mode === 'prefix' || p.mode === 'origin' ? p.mode : 'contains');
+        return this.bridgeFor(p.key).claim(client, String(p.match || ''), p.mode === 'prefix' || p.mode === 'origin' ? p.mode : 'contains', typeof p.tabId === 'number' ? p.tabId : undefined);
       case 'tabs': {
         const bridge = this.bridgeFor(p.key);
         if (bridge.legacy) throw new Error(`${bridge.key}: extension ${bridge.info.version} cannot list its tabs, reload it to update.`);
@@ -696,7 +738,7 @@ export class ExtensionRelay {
         try {
           return await bridge.request('captureSecret', rest, 125_000);
         } catch (e) {
-          if (/Unknown method captureSecret/.test((e as Error).message)) throw new Error(`${bridge.key}: its Flintrail extension is too old to capture a secret, reload it to update it.`);
+          if (/Unknown method captureSecret/.test((e as Error).message)) throw new Error(`${bridge.key}: its Rocketwright extension is too old to capture a secret, reload it to update it.`);
           throw e;
         }
       }
@@ -715,7 +757,7 @@ export class ExtensionRelay {
       case 'fillPolicy':
       case 'fillAudit': {
         // Asked of the extension only: it holds the user's settings, and only the user can answer a confirmation.
-        // An extension without settings (1.4.0 and older) is said so explicitly: Flintrail then applies the
+        // An extension without settings (1.4.0 and older) is said so explicitly: Rocketwright then applies the
         // defaults, while an error (an older relay, say) is a refusal, never a silent fill.
         const bridge = this.bridgeFor(p.key);
         if (bridge.legacy) return { noSettings: true };
@@ -728,8 +770,8 @@ export class ExtensionRelay {
         }
       }
       case 'retire':
-        // A newer Flintrail replaces this daemon, only when nobody else depends on it.
-        if (this.clients.size > 1) throw new Error('other Flintrail processes still use this relay');
+        // A newer Rocketwright replaces this daemon, only when nobody else depends on it.
+        if (this.clients.size > 1) throw new Error('other Rocketwright processes still use this relay');
         setImmediate(this.onIdle);
         return { ok: true };
       default:
@@ -782,7 +824,7 @@ export class ExtensionRelay {
     const found = chosenName(profileOfInstance(instance)) || String(hello.profile || '').trim().slice(0, 60);
     if (!found && !label) {
       const problems = profileReadProblems();
-      if (problems.length) log(`browser profiles not readable here: ${problems.join(', ')}. Names come from ~/.flintrail/browsers.json or the extension popup.`);
+      if (problems.length) log(`browser profiles not readable here: ${problems.join(', ')}. Names come from ~/.rocketwright/browsers.json or the extension popup.`);
     }
     // The profile found now, else the one found on an earlier connection.
     const profile = found || known?.profile || '';
@@ -809,7 +851,7 @@ export class ExtensionRelay {
     };
     const defaultKey = free(profile ? whole(profile) : known && known.key.startsWith(base) ? known.key : base);
     const key = label ? free(whole(label)) : defaultKey;
-    // Only the name Flintrail gave is kept: clearing the name typed in the popup brings that one back.
+    // Only the name Rocketwright gave is kept: clearing the name typed in the popup brings that one back.
     this.names.set(instance, defaultKey, profile);
     const bridge = new ExtensionBridge(key, instance, { ...hello, label, profile, token: undefined }, ws, legacy, this);
     this.bridges.set(key, bridge);
@@ -819,14 +861,14 @@ export class ExtensionRelay {
 }
 
 /**
- * Runs this process as the relay daemon. Never resolves: the daemon exits by itself once no Flintrail
- * has been connected for FLINTRAIL_RELAY_IDLE_MS (10 minutes by default), or right away when another
+ * Runs this process as the relay daemon. Never resolves: the daemon exits by itself once no Rocketwright
+ * has been connected for ROCKETWRIGHT_RELAY_IDLE_MS (10 minutes by default), or right away when another
  * daemon already owns the port.
  */
 export async function runRelayDaemon(token: string): Promise<never> {
-  const idleMs = Number(process.env.FLINTRAIL_RELAY_IDLE_MS || 10 * 60 * 1000);
+  const idleMs = Number(process.env.ROCKETWRIGHT_RELAY_IDLE_MS || 10 * 60 * 1000);
   const relay = new ExtensionRelay(token, config.relayPort, VERSION, idleMs, () => {
-    console.error(`flintrail relay ${VERSION}: no Flintrail connected, exiting.`);
+    console.error(`rocketwright relay ${VERSION}: no Rocketwright connected, exiting.`);
     relay.close();
     process.exit(0);
   });
@@ -838,7 +880,7 @@ export async function runRelayDaemon(token: string): Promise<never> {
     throw e;
   }
   installNativeHost(config.dedicatedProfile ? [config.dedicatedProfile] : []);
-  console.error(`flintrail relay ${VERSION} (pid ${process.pid}) listening on 127.0.0.1:${config.relayPort}`);
+  console.error(`rocketwright relay ${VERSION} (pid ${process.pid}) listening on 127.0.0.1:${config.relayPort}`);
   const stop = () => { relay.close(); process.exit(0); };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);

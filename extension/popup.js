@@ -2,19 +2,30 @@ const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
 let tab = null;
 let labelLoaded = false;
+let windowNameLoaded = false;
 
 async function render() {
   const s = await chrome.storage.local.get(['status', 'statusDetail', 'token', 'port', 'recording', 'label', 'name']);
   const connected = s.status === 'connected';
   $('dot').className = s.status || '';
-  $('status').textContent = connected ? 'Connected to Flintrail.' : (s.statusDetail || 'Not connected.');
+  $('status').textContent = connected ? 'Connected to Rocketwright.' : (s.statusDetail || 'Not connected.');
   if (!$('token').value && s.token) $('token').value = s.token;
   if (!$('port').value) $('port').value = s.port || 8932;
-  // The name agents use for this browser, shown ready to change: the one the user gave, else the one Flintrail gave.
+  // The name agents use for this browser, shown ready to change: the one the user gave, else the one Rocketwright gave.
   if (!labelLoaded && (s.label || s.name)) { $('label').value = s.label || s.name; labelLoaded = true; }
   $('nameInfo').textContent = connected && s.name
     ? `Agents pick this browser profile as "${s.name}", whatever the window. Change it above if you like.`
     : 'Each browser profile gets a name of its own, the same in all its windows; change it above if you like.';
+  // This window's id (never given to another window) and name (after the site it shows), the name ready to change.
+  if (tab && !windowNameLoaded) {
+    const { key, name, manual } = await send({ type: 'windowName', windowId: tab.windowId });
+    $('windowKey').textContent = key ? `· ${key}` : '';
+    $('windowName').value = name && name !== key ? name : '';
+    $('windowNameInfo').textContent = key
+      ? `Agents know this window as ${key}${name && name !== key ? ` "${name}"` : ''}: tell yours "work in window ${key}" and its tabs open here. ${manual ? 'You chose this name.' : 'Name it above if you like.'}`
+      : '';
+    windowNameLoaded = true;
+  }
   $('connect').classList.toggle('hidden', connected);
   $('disconnect').classList.toggle('hidden', !connected);
   $('share').disabled = !connected || !tab;
@@ -50,6 +61,13 @@ $('connect').onclick = async () => {
   if (optional && !$('token').value.trim()) await chrome.permissions.request({ permissions: ['nativeMessaging'] }).catch(() => false);
   await send({ type: 'connect', token: $('token').value, port: $('port').value });
   setTimeout(render, 400);
+};
+$('saveWindowName').onclick = async () => {
+  if (!tab) return;
+  const { text } = await send({ type: 'setWindowName', windowId: tab.windowId, name: $('windowName').value });
+  windowNameLoaded = false;
+  await render();
+  if (text?.startsWith('Error')) $('windowNameInfo').textContent = text;
 };
 $('saveLabel').onclick = async () => {
   await send({ type: 'setLabel', label: $('label').value });

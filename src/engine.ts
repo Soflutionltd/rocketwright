@@ -6,7 +6,7 @@ import { AGENT, getDriven, type Driven } from './browser.js';
 import { getRelayClient } from './relay-client.js';
 import { config } from './config.js';
 import { assertAllowed, domainProblem } from './domains.js';
-import { redact } from './secrets.js';
+import { maskUrl, redact, rememberUrlTokens } from './secrets.js';
 import { urlMatches, type MatchMode } from './relay-protocol.js';
 import { describeScript, dialogOverrideScript, domQuietScript, fetchScript, snapshotScript, type TargetDescriptor } from './page-scripts.js';
 import { recorder } from './recorder.js';
@@ -57,6 +57,8 @@ export interface Action {
   item?: string;
   /** login: the account the user asked for; a saved login for another account is refused. */
   account?: string;
+  /** login: the identifier typed instead of the saved login's own (never a secret). */
+  username?: string;
   submit?: boolean;
 }
 
@@ -70,8 +72,8 @@ export interface Step extends Omit<Action, 'ref'> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const tabs = new Map<string, Page>();
-/** Last address of tabs no longer driven, to tell the agent why when it calls them again. */
-const goneTabs = new Map<string, string>();
+/** Last address and browser of tabs no longer driven, to tell the agent why when it calls them again, or open the page again. */
+const goneTabs = new Map<string, { url: string; browser: string }>();
 let nextTab = 1;
 
 interface ConsoleEntry { level: 'error' | 'warning' | 'info' | 'pageerror'; text: string; at: string }
@@ -82,6 +84,10 @@ interface PageState {
   nextDialog?: { accept: boolean; value?: string };
   /** Browser the tab lives in ("agent", "brave"...) and whether it is driven through the extension. */
   browser: string;
+  /** The window of the user's browser the tab is in, by the id its extension gives it ("W7"; its name with 2.2.0). */
+  window?: string;
+  /** That window's name, for people ("Cloudflare"). */
+  windowName?: string;
   viaExtension: boolean;
   /**
    * The agent ran JavaScript in this tab. Kept for the tab's whole life: a window it opened from the page
@@ -91,6 +97,10 @@ interface PageState {
   /** fl_login is filling this tab, or filled a password or code in its current document. */
   loginRunning?: boolean;
   secretFilled?: boolean;
+  /** Rocketwright opened this tab itself (not a tab of the user it took over): closing it takes nothing from the user. */
+  openedByAgent?: boolean;
+  /** Tabs this page opened (a link with target=_blank, window.open), driven since, not told to the agent yet. */
+  popups?: string[];
   /** Requests of the page still waiting for an answer, and when the last one started or ended (wait network). */
   inflight?: number;
   netAt?: number;
@@ -101,7 +111,7 @@ export function assertNoSecret(page: Page, what: string) {
   const s = stateOf(page);
   if (s.loginRunning) throw new Error(`Blocked: fl_login is filling this tab. ${what} is refused meanwhile.`);
   if (s.secretFilled) {
-    throw new Error(`Blocked: this page holds a password, code or secret Flintrail filled or captured. ${what} is refused until the tab loads another page (after signing in, or with a goto).`);
+    throw new Error(`Blocked: this page holds a password, code or secret Rocketwright filled or captured. ${what} is refused until the tab loads another page (after signing in, or with a goto).`);
   }
 }
 
@@ -133,18 +143,18 @@ export function beforeSecret(page: Page): Promise<void> {
   return secretNear(page);
 }
 
-/** Whether Flintrail is filling, or the tab shows, a password, code or secret (a network rule then stands aside). */
+/** Whether Rocketwright is filling, or the tab shows, a password, code or secret (a network rule then stands aside). */
 export function secretInTab(page: Page): boolean {
   const s = stateOf(page);
   return !!(s.loginRunning || s.secretFilled);
 }
 
-/** Refuses when any tab Flintrail drives in this browser holds a secret: a trace records them all. */
+/** Refuses when any tab Rocketwright drives in this browser holds a secret: a trace records them all. */
 export function assertNoSecretIn(ctx: BrowserContext, what: string) {
   for (const page of tabs.values()) if (!page.isClosed() && page.context() === ctx) assertNoSecret(page, what);
 }
 
-/** How many tabs Flintrail still drives in this browser. */
+/** How many tabs Rocketwright still drives in this browser. */
 export function drivenIn(ctx: BrowserContext): number {
   return [...tabs.values()].filter((p) => !p.isClosed() && p.context() === ctx).length;
 }
@@ -211,7 +221,7 @@ function register(page: Page, where: Driven): string {
   Object.assign(stateOf(page), { browser: where.name, viaExtension: where.viaExtension });
   sealIfCaptured(page);
   page.on('close', () => {
-    goneTabs.set(id, page.url());
+    goneTabs.set(id, { url: page.url(), browser: stateOf(page).browser });
     tabs.delete(id);
   });
   // A new document: the secrets filled in the previous one are gone (the agent's scripts may not be, see agentJs),
@@ -231,6 +241,13 @@ function register(page: Page, where: Driven): string {
   });
   page.on('pageerror', (e) => logConsole(page, 'pageerror', e.message));
   page.on('dialog', (d) => void onDialog(page, d));
+  // A tab this page opens (a link with target=_blank, window.open) is driven at once, and told with the next answer.
+  page.on('popup', (popup) => {
+    if (popup.isClosed() || idOf(popup)) return;
+    const child = register(popup, where);
+    stateOf(popup).openedByAgent = true;
+    (stateOf(page).popups ??= []).push(child);
+  });
   return id;
 }
 
@@ -248,23 +265,39 @@ export function consoleLog(page: Page, level: 'errors' | 'all' = 'errors', clear
 function pageNotes(page: Page): string[] {
   const s = stateOf(page);
   const notes = s.dialogs.splice(0);
+  for (const child of s.popups?.splice(0) ?? []) {
+    const opened = tabs.get(child);
+    if (!opened || opened.isClosed()) continue;
+    const url = opened.url();
+    // Its address may carry a one-time token (a sign-in link): masked here and in everything after.
+    rememberUrlTokens(url);
+    notes.push(`New tab ${child} [${s.browser}] opened by this page, now driven: ${domainProblem(url) ? '(a site outside the allowed list: close it with fl_close)' : maskUrl(url)}. Read it with fl_snapshot {tab:"${child}"}.`);
+  }
   if (s.unseenErrors) {
     notes.push(`${s.unseenErrors} new console error${s.unseenErrors > 1 ? 's' : ''}, see fl_console`);
     s.unseenErrors = 0;
   }
   const other = s.viaExtension ? getRelayClient()?.takeWarning(page.url()) : undefined;
   if (other) {
-    notes.push(`Warning: another extension (${other === '1password' || other === 'aeblfdkhhhdcdjpifhhbdiojplfjncoa' ? '1Password' : 'not Flintrail'}) put its own frame in this page. The browser may now stop Flintrail from driving this tab: ask the user to set that extension's "Site access" to "On click" (brave://extensions or chrome://extensions, Details). A secret this page shows can still be stored with fl_capture_secret.`);
+    notes.push(`Warning: another extension (${other === '1password' || other === 'aeblfdkhhhdcdjpifhhbdiojplfjncoa' ? '1Password' : 'not Rocketwright'}) put its own frame in this page. The browser may now stop Rocketwright from driving this tab: ask the user to set that extension's "Site access" to "On click" (brave://extensions or chrome://extensions, Details), then fl_reopen opens the page again in a fresh tab. A secret this page shows can still be stored with fl_capture_secret.`);
   }
   return notes;
 }
 
 /** In a user browser: open the tab in this window (id from fl_extension tabs), or in a new window. */
 export interface Placement {
-  window?: number;
+  /** A window's name (given by the extension, see fl_tabs all:true), or its number. */
+  window?: number | string;
+  /** The window is the one this conversation was in, not one just asked for: when the user keeps the agent to
+   * another window, or that window is gone, the tab goes where it would have gone without it. */
+  kept?: boolean;
   newWindow?: boolean;
+  /** One more tab of a site already open in the user's browser, on purpose (see openTab). */
+  evenIfSiteOpen?: boolean;
   /** The address about to be opened: the new tab goes next to the user's tabs of that site. */
   near?: string;
+  /** A browser profile of this computer that is not open may be opened for this tab (the user asked for it). */
+  launch?: boolean;
 }
 
 /** Tabs being opened, per browser context. */
@@ -303,13 +336,16 @@ async function openPage(where: Driven, placement: Placement = {}): Promise<Page>
       // so two tabs opened at once never swap windows.
       const params = {
         url: 'about:blank', background: true, ...(browserContextId ? { browserContextId } : {}),
-        ...(placement.window !== undefined ? { flintrailWindowId: placement.window } : {}),
+        ...(typeof placement.window === 'number' ? { flintrailWindowId: placement.window } : {}),
+        ...(typeof placement.window === 'string' ? { rocketwrightWindow: placement.window } : {}),
+        ...(placement.kept ? { rocketwrightWindowKept: true } : {}),
         ...(placement.newWindow ? { flintrailNewWindow: true } : {}),
         ...(placement.near ? { flintrailNear: placement.near } : {}),
       };
-      await cdp.send('Target.createTarget', params);
+      const made = (await cdp.send('Target.createTarget', params)) as WindowFields;
       const page = await waitPage;
       await cdp.detach().catch(() => {});
+      setWindow(page, made);
       return page;
     } catch (e) {
       // A tab asked for a given window must not silently land elsewhere.
@@ -319,19 +355,202 @@ async function openPage(where: Driven, placement: Placement = {}): Promise<Page>
   return ctx.newPage();
 }
 
+/** The site of a web address ("https://example.com"), or '' for anything else. */
+function siteOf(address: string): string {
+  try {
+    const origin = new URL(address).origin;
+    return /^https?:/.test(origin) ? origin : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Where a tab of this conversation was before fl_open brought it to another page of its site. */
+const reusedFrom = new Map<string, string>();
+
+/** The address a tab was on when the last fl_open reused it, told once to the agent: the page it held is gone. */
+export function takeReusedFrom(id: string): string | undefined {
+  const from = reusedFrom.get(id);
+  reusedFrom.delete(id);
+  return from;
+}
+
+/** The tab of this conversation showing this site in this browser, if any. */
+function ownTabOn(where: Driven, site: string): { id: string; page: Page } | null {
+  for (const [id, page] of tabs) {
+    if (!page.isClosed() && stateOf(page).browser === where.name && siteOf(page.url()) === site) return { id, page };
+  }
+  return null;
+}
+
+/**
+ * The window of each user browser this conversation works in, once the agent named one (the user said "work in
+ * Docix"): its next tabs open there without naming it again. Until a window is named, tabs open as they always
+ * did: the user's own tab of the site is taken over wherever it is, and a new one goes next to it.
+ */
+const boundWindows = new Map<string, string>();
+
+/** A window of a user browser as the relay tells it: its id ("W7") and its name. */
+interface WindowFields { rocketwrightWindow?: string; rocketwrightWindowName?: string }
+
+function setWindow(page: Page, w: WindowFields | null | undefined) {
+  if (typeof w?.rocketwrightWindow !== 'string' || !w.rocketwrightWindow) return;
+  stateOf(page).window = w.rocketwrightWindow;
+  stateOf(page).windowName = w.rocketwrightWindowName || w.rocketwrightWindow;
+}
+
+/** How a window is told: its id, and its name when it has one of its own (W7 "Cloudflare"). */
+export function windowLabel(key: string, name?: string): string {
+  return name && name.toLowerCase() !== key.toLowerCase() ? `${key} "${name}"` : key;
+}
+
+/** The window a tab is in (W7 "Cloudflare"): '' in the dedicated browser, or with an extension that names none. */
+export function tabWindow(id: string): string {
+  const s = stateOf(getTab(id));
+  return s.window ? windowLabel(s.window, s.windowName) : '';
+}
+
+/** A tab of a user browser as the extension lists it. */
+interface ListedTab { id?: number; window?: number; windowKey?: string; windowName?: string; origin?: string; title?: string; attached?: boolean }
+
+const inWindow = (t: ListedTab, wanted: string) => {
+  const w = wanted.toLowerCase();
+  return (t.windowKey || '').toLowerCase() === w || (t.windowName || '').toLowerCase() === w;
+};
+
+/** The window this conversation was told to work in, while the browser still has it: forgotten once it is closed,
+ * so the conversation opens its tabs as it did before any window was named. */
+async function keptWindow(where: Driven): Promise<string | undefined> {
+  const kept = boundWindows.get(where.name);
+  if (kept === undefined) return undefined;
+  const listed = await getRelayClient()?.request('tabs', { key: where.name }, 5000).catch(() => null) as ListedTab[] | null | undefined;
+  // No answer is no proof the window is gone: the extension decides when the tab opens.
+  if (!Array.isArray(listed) || listed.some((t) => inWindow(t, kept))) return kept;
+  boundWindows.delete(where.name);
+  return undefined;
+}
+
+/** A free tab of this site in the named window of the user's browser, by its number there: null when none. */
+async function freeTabIn(where: Driven, windowName: string, site: string): Promise<number | null> {
+  const listed = await getRelayClient()?.request('tabs', { key: where.name }, 5000).catch(() => null) as ListedTab[] | null | undefined;
+  if (!Array.isArray(listed)) return null;
+  const found = listed.find((t) => typeof t.id === 'number' && !t.attached && t.origin === site && inWindow(t, windowName));
+  return found?.id ?? null;
+}
+
+/** The windows of the user's browser showing this site, by id (those with a free tab of it first): [] when none or unknown. */
+async function windowsWithSite(where: Driven, site: string): Promise<string[]> {
+  const listed = await getRelayClient()?.request('tabs', { key: where.name }, 5000).catch(() => null) as ListedTab[] | null | undefined;
+  if (!Array.isArray(listed)) return [];
+  const on = listed.filter((t) => t.origin === site && (t.windowKey || t.windowName));
+  on.sort((a, b) => Number(!!a.attached) - Number(!!b.attached));
+  return [...new Set(on.map((t) => (t.windowKey || t.windowName)!))];
+}
+
+/**
+ * Is this site already open in the user's browser? Asked to the extension, which sees every tab of the
+ * profile, driven or not. An extension too old to list its tabs, or a relay that does not answer, leaves only
+ * the tabs this process drives: the user's other tabs are then not seen and the new tab is let through.
+ */
+async function siteOpenIn(where: Driven, site: string): Promise<boolean> {
+  const listed = await getRelayClient()?.request('tabs', { key: where.name }, 5000).catch(() => null) as { origin?: string }[] | null | undefined;
+  if (Array.isArray(listed)) return listed.some((tab) => tab.origin === site);
+  return where.ctx.pages().some((page) => !page.isClosed() && siteOf(page.url()) === site);
+}
+
 /** Opens a tab in the named browser (see getDriven), optionally on a URL. */
 export async function openTab(url?: string, browserName?: string, placement: Placement = {}, reuse = true): Promise<string> {
-  const where = await getDriven(browserName);
+  const where = await getDriven(browserName, { launch: placement.launch });
   if ((placement.window !== undefined || placement.newWindow) && !where.viaExtension) {
     throw new Error('window and newWindow apply to the user\'s browsers only (set browser, see fl_extension).');
   }
+  const wanted = url && where.viaExtension ? siteOf(url) : '';
+  // A new window is asked for, but this conversation already works in one, or the site is open in one: that
+  // window is used, so one task never ends up spread over several windows the user has to tell apart.
+  let said = '';
+  if (where.viaExtension && placement.newWindow && placement.window === undefined && !placement.evenIfSiteOpen) {
+    const kept = await keptWindow(where);
+    const own = wanted ? ownTabOn(where, wanted) : null;
+    const open = kept || !wanted ? [] : await windowsWithSite(where, wanted);
+    const there = kept ?? (own ? stateOf(own.page).window : undefined) ?? open[0];
+    if (there !== undefined) {
+      said = kept
+        ? `No new window: this conversation already works in window ${there}, the tab is there.`
+        : `No new window: ${wanted} is already open in window ${there}, its tab was used.`;
+      placement = { ...placement, newWindow: false, window: there };
+    }
+  }
+  // A window named by the agent is where this conversation works from now on; without one, it stays in the
+  // window its tabs went to before.
+  if (typeof placement.window === 'string') boundWindows.set(where.name, placement.window);
+  const bound = where.viaExtension && placement.window === undefined && !placement.newWindow ? await keptWindow(where) : undefined;
+  const windowName = typeof placement.window === 'string' ? placement.window : bound;
+  const id = await openIn(where, url, placement, reuse, wanted, windowName);
+  const s = stateOf(getTab(id));
+  if (s.viaExtension && s.window) {
+    // From now on, by its id: renaming the window does not lose it. A new window becomes this conversation's window.
+    if (windowName !== undefined || placement.newWindow) boundWindows.set(where.name, s.window);
+  }
+  if (said) openNotes.set(id, said);
+  return id;
+}
+
+/** What fl_open did differently from what was asked, told once with its answer. */
+const openNotes = new Map<string, string>();
+export function takeOpenNote(id: string): string | undefined {
+  const note = openNotes.get(id);
+  openNotes.delete(id);
+  return note;
+}
+
+async function openIn(where: Driven, url: string | undefined, placement: Placement, reuse: boolean, wanted: string, windowName: string | undefined): Promise<string> {
+  // In a user browser, asking for one more tab or window of a site already open there is refused: the user
+  // finds their site open several times and has to clean up. The tab already there is the one to use.
+  if (wanted && (!reuse || placement.newWindow) && !placement.evenIfSiteOpen) {
+    const own = ownTabOn(where, wanted);
+    if (own || (await siteOpenIn(where, wanted))) {
+      throw new Error(
+        `${wanted} is already open in ${where.name}${own ? ` (tab ${own.id} of this conversation)` : ''}: use that tab instead of opening one more. ` +
+          'fl_open without newTab or newWindow takes it over and brings it to the address, fl_adopt takes a tab by its address, ' +
+          'and fl_act {do:"goto"} moves a tab you already drive. Pass evenIfSiteOpen:true only when two pages of this site ' +
+          'have to stay open together, or when the user asked for another tab.'
+      );
+    }
+  }
   // In a user browser, a tab already showing this address (or a page under it) is taken over rather than
   // opening one more tab: the user does not end up with the same site open ten times.
-  if (url && reuse && where.viaExtension && placement.window === undefined && !placement.newWindow) {
+  if (url && reuse && where.viaExtension && windowName !== undefined) {
+    assertAllowed(url);
+    // In its window, the conversation takes the tab it already drives on that site, else a free tab of the
+    // site there, and only then opens one more: a tab of the same site in another window is someone else's work.
+    const own = wanted && !placement.evenIfSiteOpen ? ownTabOn(where, wanted) : null;
+    const ownWin = own ? stateOf(own.page) : null;
+    if (own && [ownWin?.window, ownWin?.windowName].some((w) => w?.toLowerCase() === windowName.toLowerCase())) {
+      reusedFrom.set(own.id, own.page.url());
+      await gotoFast(own.page, url);
+      recorder.onOpen(url);
+      return own.id;
+    }
+    const free = wanted && !placement.evenIfSiteOpen ? await freeTabIn(where, windowName, wanted) : null;
+    if (free !== null) {
+      const id = await adoptTabById(free, where.name);
+      await gotoFast(getTab(id), url);
+      recorder.onOpen(url);
+      return id;
+    }
+  } else if (url && reuse && where.viaExtension && placement.window === undefined && !placement.newWindow) {
     assertAllowed(url);
     // The same page (or one under it) as it is; else a tab of the same site, brought to the page asked for.
     const same = await takeOver(where, url.replace(/[?#].*$/, '').replace(/\/+$/, ''), 'prefix').catch(() => null);
     if (same) return register(same, where);
+    // A tab this conversation already drives on that site goes to the page asked for: no second tab of it.
+    const own = wanted && !placement.evenIfSiteOpen ? ownTabOn(where, wanted) : null;
+    if (own) {
+      reusedFrom.set(own.id, own.page.url());
+      await gotoFast(own.page, url);
+      recorder.onOpen(url);
+      return own.id;
+    }
     let origin = '';
     try { origin = new URL(url).origin; } catch { /* not a web address: a new tab below */ }
     const site = /^https?:/.test(origin) ? await takeOver(where, origin, 'origin').catch(() => null) : null;
@@ -342,8 +561,11 @@ export async function openTab(url?: string, browserName?: string, placement: Pla
       return id;
     }
   }
-  const page = await newPage(where, url && where.viaExtension ? { ...placement, near: url } : placement);
+  // In a named window the tab goes there, not next to the user's tabs of the site in another window.
+  const placed: Placement = windowName !== undefined ? { ...placement, window: windowName, kept: typeof placement.window !== 'string' } : placement;
+  const page = await newPage(where, url && where.viaExtension && windowName === undefined ? { ...placed, near: url } : placed);
   const id = register(page, where);
+  stateOf(page).openedByAgent = true;
   if (url) {
     await gotoFast(page, url);
     recorder.onOpen(url);
@@ -352,10 +574,29 @@ export async function openTab(url?: string, browserName?: string, placement: Pla
 }
 
 /** Take over a tab the user already has open, for example one where they just signed in by hand. */
-export async function adoptTab(match: string, browserName?: string): Promise<string> {
+export async function adoptTab(match: string, browserName?: string, mode: MatchMode = 'contains'): Promise<string> {
   const where = await getDriven(browserName);
-  const page = await takeOver(where, match);
-  if (!page) throw new Error(`No open tab in ${where.name} whose URL contains "${match}"${where.viaExtension ? ' that this conversation may take: it is driven by another conversation, or the extension is older than 1.5 (share the tab from the Flintrail popup then)' : ''}.`);
+  const page = await takeOver(where, match, mode);
+  if (!page) throw new Error(`No open tab in ${where.name} whose URL contains "${match}"${where.viaExtension ? ' that this conversation may take: it is driven by another conversation, or the extension is older than 1.5 (share the tab from the Rocketwright popup then)' : ''}.`);
+  return register(page, where);
+}
+
+/** Take over a tab of a user browser by the id fl_tabs all:true listed (the browser's own tab id). */
+export async function adoptTabById(tabId: number, browserName?: string): Promise<string> {
+  const where = await getDriven(browserName);
+  if (!where.viaExtension) throw new Error('id names a tab of one of the user\'s browsers (from fl_tabs all:true). In the dedicated browser, use url.');
+  const owned = new Set(tabs.values());
+  const claimed = await getRelayClient()?.request('claim', { key: where.name, tabId }) as ({ url?: string } & WindowFields) | null | undefined;
+  if (!claimed) throw new Error(`No tab #${tabId} in ${where.name} that this conversation may take: closed, driven by another conversation, or a browser page. List them again with fl_tabs all:true.`);
+  let page: Page | undefined;
+  for (let i = 0; !page && i < 50; i++) {
+    const fresh = where.ctx.pages().filter((p) => !owned.has(p) && !p.isClosed());
+    page = fresh.find((p) => p.url() === claimed.url) ?? (fresh.length === 1 ? fresh[0] : undefined);
+    if (!page) await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!page) throw new Error(`Tab #${tabId} of ${where.name} was handed over but did not show up: try fl_adopt again.`);
+  assertAllowed(page.url());
+  setWindow(page, claimed);
   return register(page, where);
 }
 
@@ -367,11 +608,12 @@ async function takeOver(where: Driven, match: string, mode: MatchMode = 'contain
   // In a user browser, a tab the user shared from the extension belongs to no conversation until one
   // claims it: the relay then hands it to this process only.
   if (!page && where.viaExtension) {
-    const claimed = await getRelayClient()?.request('claim', { key: where.name, match, mode });
+    const claimed = await getRelayClient()?.request('claim', { key: where.name, match, mode }) as WindowFields | null | undefined;
     for (let i = 0; claimed && !page && i < 50; i++) {
       await new Promise((r) => setTimeout(r, 100));
       page = free();
     }
+    if (page) setWindow(page, claimed);
   }
   if (page) assertAllowed(page.url());
   return page ?? null;
@@ -389,7 +631,7 @@ export async function releaseTab(id: string) {
   try {
     // A command of the relay only, outside the CDP protocol types: it finds the tab by its address now.
     const send = cdp.send.bind(cdp) as (method: string, params: Record<string, unknown>) => Promise<unknown>;
-    await send('Flintrail.releaseTarget', { url: page.url() });
+    await send('Rocketwright.releaseTarget', { url: page.url() });
   } finally {
     await cdp.detach().catch(() => {});
   }
@@ -397,7 +639,62 @@ export async function releaseTab(id: string) {
   tabs.delete(id);
 }
 
-/** Browser a Flintrail tab lives in. */
+/** The id this conversation drives a page under, if it does. */
+export function idOf(page: Page): string | undefined {
+  for (const [id, p] of tabs) if (p === page && !p.isClosed()) return id;
+  return undefined;
+}
+
+/** The pages this conversation drives in one browser. */
+export function drivenPages(browserName: string): { id: string; page: Page }[] {
+  return [...tabs].filter(([, p]) => !p.isClosed() && stateOf(p).browser === browserName).map(([id, page]) => ({ id, page }));
+}
+
+/**
+ * The addresses of the tabs open in a browser, driven or not, as far as Rocketwright may know them: every page of the
+ * dedicated browser, and the site (origin) of each tab of a user browser (its extension never says more).
+ */
+export async function openOrigins(browserName: string): Promise<string[]> {
+  const where = await getDriven(browserName);
+  if (!where.viaExtension) return where.ctx.pages().filter((p) => !p.isClosed()).map((p) => siteOf(p.url())).filter(Boolean);
+  const listed = await getRelayClient()?.request('tabs', { key: where.name }, 5000) as { origin?: string }[] | undefined;
+  return (listed || []).map((t) => String(t.origin || '')).filter(Boolean);
+}
+
+/** Stops driving a tab without closing it: released in a user browser, simply forgotten in the dedicated one. */
+export async function letGo(id: string) {
+  const page = tabs.get(id);
+  if (!page || page.isClosed()) return;
+  if (stateOf(page).viaExtension) await releaseTab(id);
+  else tabs.delete(id);
+}
+
+/**
+ * Opens the page of a tab again in a fresh tab of the same browser: a tab another extension cut off, one released or
+ * closed, or one where the agent ran JavaScript (fl_login and secrets refuse those). Returns the new tab id.
+ */
+export async function reopenTab(id: string): Promise<string> {
+  const live = tabs.get(id);
+  const was = live && !live.isClosed() ? { url: live.url(), browser: stateOf(live).browser } : goneTabs.get(id);
+  if (!was) throw new Error(`Tab ${id} was never driven by this conversation: use fl_open with the address.`);
+  if (!/^https?:/.test(was.url)) throw new Error(`Tab ${id} was on ${was.url.slice(0, 80) || 'a blank page'}, which cannot be opened again: use fl_open with the address.`);
+  assertAllowed(was.url);
+  return openTab(was.url, was.browser, { evenIfSiteOpen: true }, false);
+}
+
+/** Done with a tab replaced by a fresh one: closed when Rocketwright opened it, else given back to the user (released). */
+export async function retireTab(id: string): Promise<'closed' | 'released'> {
+  const page = tabs.get(id);
+  if (!page || page.isClosed()) return 'closed';
+  if (stateOf(page).openedByAgent) {
+    await page.close();
+    return 'closed';
+  }
+  await letGo(id);
+  return 'released';
+}
+
+/** Browser a Rocketwright tab lives in. */
 export function tabBrowser(id: string): string {
   return stateOf(getTab(id)).browser;
 }
@@ -405,10 +702,10 @@ export function tabBrowser(id: string): string {
 export function getTab(id: string): Page {
   const p = tabs.get(id);
   if (!p || p.isClosed()) {
-    const url = p ? p.url() : goneTabs.get(id);
+    const url = p ? p.url() : goneTabs.get(id)?.url;
     const why = url ? getRelayClient()?.lostReason(url) : undefined;
-    if (why) throw new Error(`Tab ${id} is no longer driven: ${why}.`);
-    throw new Error(`Tab ${id} not found: closed, released by the extension after 5 minutes without use, or debugging cancelled from the browser's bar (the reason is in ~/.flintrail/relay.log). Use fl_open, or fl_adopt to take an open tab back.`);
+    if (why) throw new Error(`Tab ${id} is no longer driven: ${why}. fl_reopen {tab:"${id}"} opens its page again in a fresh tab.`);
+    throw new Error(`Tab ${id} not found: closed, released by the extension after 5 minutes without use, or debugging cancelled from the browser's bar (the reason is in ~/.rocketwright/relay.log). Use fl_reopen to open its page again in a fresh tab, fl_open, or fl_adopt to take an open tab back.`);
   }
   const why = domainProblem(p.url());
   if (why) throw new Error(`Blocked: tab ${id} went to a site the agent may not work on. ${why} Close it with fl_close.`);
@@ -439,7 +736,7 @@ export async function gotoFast(page: Page, url: string) {
 
 /** Lets a client-side app finish re-rendering before we read it. Never waits on the network. */
 export async function domQuiet(page: Page, idle = 25, quiet = 80, max = 1200) {
-  await page.mainFrame().evaluate(domQuietScript, { idle, quiet, max }).catch(() => {});
+  await withDeadline(page.mainFrame().evaluate(domQuietScript, { idle, quiet, max }), max + 3000).catch(() => {});
 }
 
 /** Runs an interaction and waits for a navigation only if that interaction actually started one. */
@@ -485,6 +782,22 @@ export async function hideForeignFrames(page: Page): Promise<{ restore: () => Pr
   return { restore: async () => { for (const u of undo) await u(); } };
 }
 
+/** Rejects with a TimeoutError-like error when work takes longer than ms (the work itself goes on, its result dropped). */
+export function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new DeadlineError(ms)), ms); });
+  work.catch(() => {});
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+export class DeadlineError extends Error {
+  constructor(readonly ms: number) { super(`no answer within ${ms / 1000} s`); }
+}
+
+// A frame whose script context never reached Rocketwright (an embedded page of another site, most often) would
+// leave a read waiting forever: past these delays it is told, never waited for.
+const FRAME_READ_MS = 4000;
+const PAGE_READ_MS = 15000;
+
 // Defaults kept short: the agent raises max or text, or narrows with within, when it needs more.
 const SNAP_MAX = 100;
 const SNAP_TEXT = 400;
@@ -497,14 +810,21 @@ export async function snapshot(page: Page, opts: { max?: number; text?: number; 
   const frames = page.frames().map((frame, index) => ({ frame, index }))
     .filter(({ frame, index }) => !frame.isDetached() && (index === 0 || readableFrame(frame))).slice(0, 6);
   // Frames are read in parallel: one round trip instead of one per frame.
-  const reads = await Promise.all(frames.map(({ frame, index }) => frame.evaluate(snapshotScript, {
+  const silent: string[] = [];
+  const reads = await Promise.all(frames.map(({ frame, index }) => withDeadline(frame.evaluate(snapshotScript, {
     max: index === 0 ? opts.max ?? SNAP_MAX : 40,
     text: index === 0 ? opts.text ?? SNAP_TEXT : 0,
     prefix: index === 0 ? '' : `f${index}:`,
     within: opts.within,
-    // A secret Flintrail put in this page: no field shows its value, even one the site re-rendered.
+    // A secret Rocketwright put in this page: no field shows its value, even one the site re-rendered.
     hideValues: !!stateOf(page).secretFilled,
-  }).catch(() => null)));
+  }), index === 0 ? PAGE_READ_MS : FRAME_READ_MS).catch((e) => {
+    if (e instanceof DeadlineError) silent.push(index === 0 ? 'page' : `frame ${index} (${maskUrl(frame.url()).slice(0, 80)})`);
+    return null;
+  })));
+  if (silent.includes('page')) {
+    throw new Error(`The page in this tab did not answer within ${PAGE_READ_MS / 1000} s: Rocketwright never got to run its reader in it (the page may be frozen, or its scripts never reached Rocketwright). fl_reopen opens the page again in a fresh tab; if that hangs too, tell the user.`);
+  }
   // The page may have moved while it was being read: what a tab or frame now outside the list returned is dropped.
   const moved = domainProblem(page.url());
   if (moved) {
@@ -518,6 +838,7 @@ export async function snapshot(page: Page, opts: { max?: number; text?: number; 
     if (i > 0 && s?.lines.length && readableFrame(frame)) extra.push(`-- frame ${index} (${frame.url().slice(0, 80)})`, ...s.lines);
   });
   const notes = pageNotes(page);
+  for (const what of silent) notes.push(`Not read: ${what} did not answer within ${FRAME_READ_MS / 1000} s, skipped.`);
   if (!head) {
     lastSeen.delete(page);
     return [...notes, `URL: ${page.url()} (page not readable yet)`].join('\n');
@@ -667,7 +988,7 @@ export function elementByRef(page: Page, ref: string): Locator {
 /** With a list of allowed sites, a selector may not step into an embedded frame: use the frame's refs (f1:e3). */
 export function mainFrameSelector(selector: string): string {
   if (config.allowedDomains.length && /enter-frame|content-frame/i.test(selector)) {
-    throw new Error('Blocked: with FLINTRAIL_ALLOWED_DOMAINS set, a selector cannot enter a frame. Use the refs of that frame from the snapshot.');
+    throw new Error('Blocked: with ROCKETWRIGHT_ALLOWED_DOMAINS set, a selector cannot enter a frame. Use the refs of that frame from the snapshot.');
   }
   return selector;
 }
@@ -753,11 +1074,11 @@ export async function performOn(page: Page, loc: Locator, a: Step, vars?: Record
     if (!files.length) throw new Error('upload needs files: absolute paths on this machine.');
     const absent = files.find((f) => !existsSync(f));
     if (absent) throw new Error(`File not found: ${absent}`);
-    // Never Flintrail's own files (saved sessions, its token, the dedicated browser's profile): they would hand a
+    // Never Rocketwright's own files (saved sessions, its token, the dedicated browser's profile): they would hand a
     // site the user's sign-ins.
     const own = [config.home, config.profileDir].map((d) => { try { return realpathSync(d); } catch { return d; } });
     const inside = files.find((f) => { const r = realpathSync(f); return own.some((d) => r === d || r.startsWith(d + sep)); });
-    if (inside) throw new Error(`Refused: ${inside} is one of Flintrail's own files (sessions, token, browser profile), never uploaded.`);
+    if (inside) throw new Error(`Refused: ${inside} is one of Rocketwright's own files (sessions, token, browser profile), never uploaded.`);
     const isFileInput = await loc.evaluate((el) => el instanceof HTMLInputElement && el.type === 'file', undefined, { timeout: TIMEOUT });
     if (isFileInput) {
       await loc.setInputFiles(files, { timeout: TIMEOUT });
@@ -866,7 +1187,7 @@ export async function performPage(page: Page, a: Step, vars?: Record<string, str
         manualRedirect: config.allowedDomains.length > 0,
       });
       if (r.redirectedTo !== undefined && config.allowedDomains.length) {
-        throw new Error('Blocked: the site answered with a redirect, which is not followed while FLINTRAIL_ALLOWED_DOMAINS is set. Request the final address directly.');
+        throw new Error('Blocked: the site answered with a redirect, which is not followed while ROCKETWRIGHT_ALLOWED_DOMAINS is set. Request the final address directly.');
       }
       if (r.status >= 400) throw new Error(`HTTP ${r.status}: ${r.body.slice(0, 200)}`);
       return r.contentType.includes('json') ? safeJson(r.body) : r.body;
@@ -970,7 +1291,16 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
         destTarget = await dest.evaluate(describeScript, undefined, { timeout: 3000 }).catch(() => undefined);
         if (destTarget && to.frame !== page.mainFrame()) destTarget.frameUrl = to.frame.url().split('?')[0];
       }
+      // A link that opens another tab: the new tab is waited for, so this answer already names it.
+      const opensTab = (a.do === 'click' || a.do === 'dblclick') && await loc.evaluate((el) => {
+        const link = el.closest('a[href]');
+        const target = (link?.getAttribute('target') || '').toLowerCase();
+        return !!link && !!target && !['_self', '_parent', '_top'].includes(target);
+      }, undefined, { timeout: 2000 }).catch(() => false);
+      const popup = opensTab ? page.waitForEvent('popup', { timeout: 5000 }).catch(() => null) : null;
       const r = await performOn(page, loc, a, undefined, dest);
+      const opened = popup ? await popup : null;
+      if (opened) await opened.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
       if (recorder.active && target) {
         const warn = recorder.addElementStep(page, a, target, destTarget);
         if (warn) notes.push(`#${i} ${warn}`);

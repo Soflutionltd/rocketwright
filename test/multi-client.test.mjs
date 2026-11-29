@@ -1,4 +1,4 @@
-// Several Flintrail processes (one per conversation) drive the same user browser at once through the
+// Several Rocketwright processes (one per conversation) drive the same user browser at once through the
 // shared relay daemon: each sees only its own tabs, closing one never cuts the others off, browsers are
 // picked by the name the user gave them, and the relay only talks to whoever proves it knows the token.
 import { test, before, after } from 'node:test';
@@ -12,6 +12,10 @@ import { chromium } from 'playwright-core';
 import { WebSocket } from 'ws';
 import { startFixture } from './fixture.mjs';
 import { connect, testEnv } from './helpers.mjs';
+import { readFileSync } from 'node:fs';
+
+// The extension's own version, as it reports it: a test never pins a release's number.
+const EXT_VERSION = JSON.parse(readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8')).version.replaceAll('.', '\\.');
 
 const extPath = new URL('../extension', import.meta.url).pathname;
 const token = 'multi-client-' + Math.random().toString(36).slice(2);
@@ -54,17 +58,17 @@ function rawRelay(path, headers = {}, onChallenge) {
 before(async () => {
   site = await startFixture();
   relayPort = await freePort();
-  const userDataDir = mkdtempSync(join(tmpdir(), 'flintrail-multi-client-'));
-  // Same computer, same token, same relay port: two conversations, each with its own Flintrail.
+  const userDataDir = mkdtempSync(join(tmpdir(), 'rocketwright-multi-client-'));
+  // Same computer, same token, same relay port: two conversations, each with its own Rocketwright.
   env = testEnv({
-    FLINTRAIL_MODE: 'extension', FLINTRAIL_RELAY_PORT: String(relayPort), FLINTRAIL_TOKEN: token,
-    FLINTRAIL_RELAY: 'on', FLINTRAIL_PAIRING: 'on', FLINTRAIL_PAIRING_DIRS: userDataDir, FLINTRAIL_EXTENSION_WAIT: '3000',
+    ROCKETWRIGHT_MODE: 'extension', ROCKETWRIGHT_RELAY_PORT: String(relayPort), ROCKETWRIGHT_TOKEN: token,
+    ROCKETWRIGHT_RELAY: 'on', ROCKETWRIGHT_PAIRING: 'on', ROCKETWRIGHT_PAIRING_DIRS: userDataDir, ROCKETWRIGHT_EXTENSION_WAIT: '3000',
   });
   a = await connect(env);
   b = await connect(env);
   ctx = await chromium.launchPersistentContext(userDataDir, {
     headless: true,
-    ...(process.env.FLINTRAIL_CHROME ? { executablePath: process.env.FLINTRAIL_CHROME } : { channel: 'chromium' }),
+    ...(process.env.ROCKETWRIGHT_CHROME ? { executablePath: process.env.ROCKETWRIGHT_CHROME } : { channel: 'chromium' }),
     args: [`--disable-extensions-except=${extPath}`, `--load-extension=${extPath}`],
   });
   await waitFor(async () => /chromium: Extension connected/.test(await a.call('fl_extension')));
@@ -115,11 +119,11 @@ test('the user names a browser, agents pick it by that name and see its open sit
     ws = null;
     await connect();
   });
-  await waitFor(async () => /chromium-ideekdo: Extension connected \(Chromium "IdéeKdo", extension 1\.5\.14\)/.test(await a.call('fl_extension')));
+  await waitFor(async () => new RegExp(String.raw`chromium-ideekdo: Extension connected \(Chromium "IdéeKdo", extension ${EXT_VERSION}\)`).test(await a.call('fl_extension')));
   const snap = await a.call('fl_open', { url: site.url, browser: 'IdéeKdo', text: 0 });
   assert.match(snap, /^Tab t\d+ \[chromium-ideekdo\]/);
   const listed = await b.call('fl_extension', { tabs: true });
-  assert.match(listed, new RegExp(`window \\d+: ${site.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+Shop`));
+  assert.match(listed, new RegExp(`window W\\d+(?: "[^"]+")?: ${site.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+Shop`));
   // Origin and title only: never the path or the query string.
   assert.doesNotMatch(listed, /\/details|\/search\?/);
   await a.call('fl_close', { tab: tabId(snap) });
@@ -131,7 +135,9 @@ test('closing one conversation leaves the others connected', async () => {
   a = null;
   await new Promise((r) => setTimeout(r, 500));
   assert.match(await b.call('fl_snapshot', { tab: tb }), /Canvas/);
-  const again = tabId(await b.call('fl_open', { url: site.url + '/search', browser: 'chromium-ideekdo', text: 0 }));
+  // A second tab of the same site, on purpose: both stay driven.
+  const again = tabId(await b.call('fl_open', { url: site.url + '/search', browser: 'chromium-ideekdo', evenIfSiteOpen: true, text: 0 }));
+  assert.notEqual(again, tb);
   await b.call('fl_close', { tab: again });
   await b.call('fl_close', { tab: tb });
   // A new conversation joins the same relay and finds the browser right away.
@@ -162,7 +168,7 @@ test('the relay refuses web pages, wrong tokens and impostors', async () => {
   legacy.ws.close();
 });
 
-test('a relay left over from an older Flintrail is replaced when nobody else uses it', async () => {
+test('a relay left over from an older Rocketwright is replaced when nobody else uses it', async () => {
   const { WebSocketServer } = await import('ws');
   const port = await freePort();
   let retired = false;
@@ -177,21 +183,21 @@ test('a relay left over from an older Flintrail is replaced when nobody else use
       if (m.method === 'retire') { retired = true; ws.send(JSON.stringify({ id: m.id, result: { ok: true } })); old.close(); for (const c of old.clients) c.terminate(); }
     });
   });
-  const fresh = await connect({ ...env, FLINTRAIL_RELAY_PORT: String(port) });
+  const fresh = await connect({ ...env, ROCKETWRIGHT_RELAY_PORT: String(port) });
   await waitFor(async () => retired && /relay 127\.0\.0\.1:\d+, version \d+\.\d+\.\d+\)/.test(await fresh.call('fl_extension')) &&
     !/version 0\.9\.0/.test(await fresh.call('fl_extension')), 10000);
   await fresh.client.close();
 });
 
-test('an older Flintrail holding the port is reported clearly', async () => {
+test('an older Rocketwright holding the port is reported clearly', async () => {
   const { createServer: createHttp } = await import('node:http');
   const port = await freePort();
-  // Flintrail 1.3 kept the relay in one conversation and hangs up on any path but its own.
+  // Rocketwright 1.3 kept the relay in one conversation and hangs up on any path but its own.
   const old = createHttp((_req, res) => res.writeHead(404).end());
   old.on('upgrade', (_req, socket) => socket.destroy());
   await new Promise((r) => old.listen(port, '127.0.0.1', r));
-  const fresh = await connect({ ...env, FLINTRAIL_RELAY_PORT: String(port) });
-  assert.match(await fresh.call('fl_extension'), /held by an older Flintrail \(1\.3 or earlier\)/);
+  const fresh = await connect({ ...env, ROCKETWRIGHT_RELAY_PORT: String(port) });
+  assert.match(await fresh.call('fl_extension'), /held by an older Rocketwright \(1\.3 or earlier\)/);
   await fresh.client.close();
   old.close();
 });
