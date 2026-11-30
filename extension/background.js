@@ -553,6 +553,8 @@ async function handle(method, p) {
       return {};
     case 'adoptTab':
       return adoptOpenTab(p);
+    case 'closeOpenTab':
+      return closeOpenTab(p);
     case 'tabAt': {
       // Which of these tabs shows this address now (fl_release).
       const ids = new Set((p.tabIds || []).map(Number));
@@ -685,6 +687,23 @@ const ADOPT_DEFAULTS = {
 async function adoptSettings() {
   const { adoptSettings: saved } = await store.get('adoptSettings');
   return { ...ADOPT_DEFAULTS, ...(saved || {}) };
+}
+
+// fl_close by id: a tab of the user's browser closed without being driven. An agent can bring a tab to a page no
+// extension may script (the extensions gallery), or open one from outside Rocketwright: it could then neither drive
+// it nor close it. The same rules as taking a tab over, since what an agent may take it may close.
+async function closeOpenTab(p) {
+  if (!(await storageProtected)) return { refused: 'this browser cannot protect the extension settings from web pages, so closing open tabs stays off' };
+  const settings = await adoptSettings();
+  if (!settings.adoptOpenTabs) return { refused: 'taking over open tabs is turned off in the Rocketwright extension settings, and closing them goes with it' };
+  const tab = await chrome.tabs.get(p.tabId).catch(() => null);
+  if (!tab || !tab.url || !webUrl(tab.url)) return { closed: false };
+  if (attached.has(tab.id)) return { refused: 'a conversation drives this tab: it closes it itself' };
+  let host = '';
+  try { host = new URL(tab.url).hostname.toLowerCase(); } catch { /* no host: not in any list */ }
+  if (hostAllowed(host, settings.neverAdopt)) return { refused: `${host} is in the Rocketwright extension's list of sites agents never take over` };
+  await chrome.tabs.remove(tab.id);
+  return { closed: true };
 }
 
 async function adoptOpenTab(p) {

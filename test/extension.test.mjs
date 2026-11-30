@@ -379,6 +379,82 @@ test('an agent takes over a tab the user has open, unless the settings say no', 
   await again.close();
 });
 
+test('a tab no conversation drives is closed by its id, by the rules the user set for taking tabs over', async () => {
+  const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ adoptSettings: s }), v);
+  const browserId = (url) => sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
+  const own = await ctx.newPage();
+  await own.goto(site.url + '/details');
+  const id = await browserId(site.url + '/details');
+
+  await assert.rejects(mcp.call('fl_close', {}), /Give tab .* or id/);
+  await assert.rejects(mcp.call('fl_close', { tab: 't1', id, browser: 'chromium' }), /Give tab .* or id/);
+  // What the agent may not take over, it may not close either.
+  await settings({ adoptOpenTabs: false });
+  await assert.rejects(mcp.call('fl_close', { id, browser: 'chromium' }), /taking over open tabs is turned off in the Rocketwright extension settings, and closing them goes with it/);
+  await settings({ adoptOpenTabs: true, neverAdopt: ['127.0.0.1'] });
+  await assert.rejects(mcp.call('fl_close', { id, browser: 'chromium' }), /127\.0\.0\.1 is in the Rocketwright extension's list of sites agents never take over/);
+  await settings({});
+  // A tab a conversation drives is closed by that conversation, under its own tab id.
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_adopt', { id, browser: 'chromium', text: 0 }))[1];
+  await assert.rejects(mcp.call('fl_close', { id, browser: 'chromium' }), new RegExp(`Tab #${id} of chromium is driven by a conversation`));
+  await mcp.call('fl_release', { tab });
+  assert.ok(!own.isClosed(), 'refused every time so far: the tab is still open');
+
+  assert.equal(await mcp.call('fl_close', { id, browser: 'chromium' }), `Tab #${id} of chromium closed.`);
+  await waitFor(async () => own.isClosed());
+  await assert.rejects(mcp.call('fl_close', { id, browser: 'chromium' }), new RegExp(`No tab #${id} in chromium that can be closed`));
+  // Never a page of the browser itself.
+  const internal = await sw.evaluate(async () => (await chrome.tabs.create({ url: 'chrome://version', active: false })).id);
+  await assert.rejects(mcp.call('fl_close', { id: internal, browser: 'chromium' }), /that can be closed/);
+  await sw.evaluate((tabId) => chrome.tabs.remove(tabId), internal);
+});
+
+test('a tab the agent drove and the browser cut off is still closed by its tab id, unless it went elsewhere or was let go on purpose', async () => {
+  const browserId = (url) => sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
+  const count = () => sw.evaluate(async () => (await chrome.tabs.query({})).length);
+  // What the extension reports when the browser itself stops the debugging of a tab that stays open (the page
+  // became one no extension may script): the tab's address comes with it.
+  const cutOff = (id, url) => sw.evaluate(async (t) => {
+    attached.delete(t.id);
+    await saveAttached();
+    await chrome.debugger.detach({ tabId: t.id }).catch(() => {});
+    send({ type: 'detached', tabId: t.id, reason: 'the browser stopped debugging this tab (it is still open): The extensions gallery cannot be scripted.', url: t.url });
+  }, { id, url });
+  const open = async (path) => {
+    const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + path, browser: 'chromium', evenIfSiteOpen: true, newTab: true, text: 0 }))[1];
+    return { tab, id: await browserId(site.url + path) };
+  };
+  const lost = (tab) => waitFor(async () => !new RegExp(`${tab} `).test(await mcp.call('fl_tabs')));
+
+  // Lost, still on the same site: closed, so nothing is left behind.
+  const first = await open('/search');
+  await cutOff(first.id, site.url + '/search');
+  await lost(first.tab);
+  await assert.rejects(mcp.call('fl_snapshot', { tab: first.tab }), /no longer driven: the browser stopped debugging this tab/);
+  const before = await count();
+  assert.equal(await mcp.call('fl_close', { tab: first.tab }), `Tab ${first.tab} closed.`);
+  await waitFor(async () => (await count()) === before - 1);
+  await assert.rejects(mcp.call('fl_close', { tab: first.tab }), new RegExp(`Tab ${first.tab} not found`));
+
+  // Lost, then the user took it to another site: it is theirs.
+  const second = await open('/login');
+  await cutOff(second.id, site.url + '/login');
+  await lost(second.tab);
+  const page = ctx.pages().find((p) => p.url() === site.url + '/login');
+  await page.goto(site.url.replace('127.0.0.1', 'localhost') + '/login');
+  await assert.rejects(mcp.call('fl_close', { tab: second.tab }), /was not closed: it went on to another site since Rocketwright stopped driving it/);
+  assert.ok(!page.isClosed());
+  await page.close();
+
+  // Let go on purpose: the user keeps it, and its old tab id closes nothing.
+  const third = await open('/upload');
+  await mcp.call('fl_release', { tab: third.tab });
+  const kept = await count();
+  await assert.rejects(mcp.call('fl_close', { tab: third.tab }), new RegExp(`Tab ${third.tab} not found`));
+  assert.equal(await count(), kept);
+  await ctx.pages().find((p) => p.url() === site.url + '/upload').close();
+});
+
 test('fl_open takes over the tab already showing the address, and fl_release lets it go without closing it', async () => {
   const own = await ctx.newPage();
   await own.goto(site.url + '/search?q=mine');

@@ -75,7 +75,7 @@ export interface Step extends Omit<Action, 'ref'> {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const tabs = new Map<string, Page>();
 /** Last address and browser of tabs no longer driven, to tell the agent why when it calls them again, or open the page again. */
-const goneTabs = new Map<string, { url: string; browser: string; owner: string }>();
+const goneTabs = new Map<string, { url: string; browser: string; owner: string; targetId?: string }>();
 let nextTab = 1;
 
 interface ConsoleEntry { level: 'error' | 'warning' | 'info' | 'pageerror'; text: string; at: string }
@@ -248,7 +248,7 @@ function register(page: Page, where: Driven, owner = currentConversation().id): 
   sealIfCaptured(page);
   page.on('close', () => {
     // Its owner at that moment: a tab may have gone to another conversation since (see takeFromQuiet).
-    goneTabs.set(id, { url: page.url(), browser: stateOf(page).browser, owner: stateOf(page).owner ?? owner });
+    goneTabs.set(id, { url: page.url(), browser: stateOf(page).browser, owner: stateOf(page).owner ?? owner, ...(stateOf(page).viaExtension && stateOf(page).targetId ? { targetId: stateOf(page).targetId } : {}) });
     forgetTab(id);
   });
   // A new document: the secrets filled in the previous one are gone (the agent's scripts may not be, see agentJs),
@@ -843,9 +843,40 @@ export function listTabs(): string[] {
 
 export async function closeTab(id: string) {
   const page = tabs.get(id);
-  if (!page || page.isClosed()) throw new Error(`Tab ${id} not found.`);
+  if (!page || page.isClosed()) {
+    if (await closeLostTab(id)) return;
+    throw new Error(`Tab ${id} not found.`);
+  }
   assertMine(id, page);
   await page.close();
+}
+
+/**
+ * A tab of a user's browser this conversation drove and lost while it stayed open (its page became one no extension
+ * may script, the extensions gallery for one): it can no longer be driven, and is still closed, so that no tab is
+ * left behind. false when there is no such tab; a tab gone to another site since is the user's, and is refused.
+ */
+async function closeLostTab(id: string): Promise<boolean> {
+  const gone = goneTabs.get(id);
+  if (!gone?.targetId || gone.owner !== currentConversation().id) return false;
+  const done = await getRelayClient()?.request('closeLost', { key: gone.browser, targetId: gone.targetId }, 8000) as { closed?: boolean; refused?: string } | undefined;
+  if (done?.refused) throw new Error(`Tab ${id} was not closed: ${done.refused}.`);
+  if (!done?.closed) return false;
+  goneTabs.delete(id);
+  return true;
+}
+
+/**
+ * Closes a tab of a user's browser that no conversation drives, by the browser's own id (fl_tabs all:true): one an
+ * agent cannot take over because its page cannot be scripted, or one opened from outside Rocketwright. The extension
+ * applies the rules its user set for taking tabs over.
+ */
+export async function closeOpenTabById(tabId: number, browserName?: string): Promise<string> {
+  const where = await getDriven(browserName);
+  if (!where.viaExtension) throw new Error('id names a tab of one of the user\'s browsers (from fl_tabs all:true). In the dedicated browser, close a tab with its tab id.');
+  const done = await getRelayClient()?.request('closeOpen', { key: where.name, tabId }, 8000) as { closed?: boolean } | undefined;
+  if (!done?.closed) throw new Error(`No tab #${tabId} in ${where.name} that can be closed: already closed, or a browser page. List them again with fl_tabs all:true.`);
+  return where.name;
 }
 
 export async function gotoFast(page: Page, url: string) {

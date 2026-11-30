@@ -2,7 +2,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, endConversation, adoptTab, announceMine, adoptTabById, agentRanJs, reopenTab, retireTab, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, type Action, type Step } from './engine.js';
+import { act, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, agentRanJs, reopenTab, retireTab, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, type Action, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { getDriven } from './browser.js';
 import { actDesktop, listApps, snapshotApp, type DesktopAction } from './desktop.js';
@@ -365,8 +365,18 @@ export function buildServer(): McpServer {
     return out.join('\n');
   }));
 
-  s.registerTool('fl_close', { description: 'Close a Rocketwright tab.', inputSchema: { tab: z.string() } },
-    guard(async ({ tab }) => {
+  s.registerTool('fl_close', {
+    description: 'Close a Rocketwright tab. A tab of yours that can no longer be driven (its page became one no extension may script, such as the Chrome Web Store) is still closed by its tab id. In a user browser, id closes a tab you do not drive, by its #id from fl_tabs all:true (a page you cannot take over, or a tab opened outside Rocketwright), by the same rules as fl_adopt: never a tab another conversation drives, never a site the user listed as never taken over.',
+    inputSchema: {
+      tab: z.string().optional(),
+      id: z.number().int().optional().describe('Instead of tab: the #id of a tab you do not drive, listed by fl_tabs all:true, with its browser.'),
+      browser: browserOpt,
+    },
+  },
+    guard(async ({ tab, id, browser }) => {
+      if ((tab === undefined) === (id === undefined)) throw new Error('Give tab (a tab you drive, "t3") or id (the #id of a tab you do not drive, from fl_tabs all:true), one of them.');
+      if (id !== undefined) return `Tab #${id} of ${await closeOpenTabById(id, browser)} closed.`;
+      if (tab === undefined) throw new Error('tab is missing.');
       // A tab of the user's browser keeps living if closing fails: its own look comes back first. A tab that left
       // the allowed sites is closed all the same.
       const said: string[] = [];
