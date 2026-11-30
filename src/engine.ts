@@ -186,9 +186,9 @@ export function sealSite(host: string) {
 }
 
 /** The browser a tab lives in, and whether it is driven through the extension. */
-export function pageBrowser(page: Page): { browser: string; viaExtension: boolean } {
+export function pageBrowser(page: Page): { browser: string; viaExtension: boolean; targetId?: string } {
   const s = stateOf(page);
-  return { browser: s.browser, viaExtension: s.viaExtension };
+  return { browser: s.browser, viaExtension: s.viaExtension, targetId: s.targetId };
 }
 
 function stateOf(page: Page): PageState {
@@ -219,6 +219,8 @@ async function onDialog(page: Page, d: Dialog) {
   }
 }
 
+recorder.pageOwner = (page) => states.get(page)?.owner;
+
 /** Whether a tab belongs to the conversation the current call comes from. */
 const mine = (page: Page) => (stateOf(page).owner ?? LOCAL.id) === currentConversation().id;
 
@@ -243,7 +245,8 @@ function register(page: Page, where: Driven, owner = currentConversation().id): 
   announce(page);
   sealIfCaptured(page);
   page.on('close', () => {
-    goneTabs.set(id, { url: page.url(), browser: stateOf(page).browser, owner });
+    // Its owner at that moment: a tab may have gone to another conversation since (see takeFromQuiet).
+    goneTabs.set(id, { url: page.url(), browser: stateOf(page).browser, owner: stateOf(page).owner ?? owner });
     tabs.delete(id);
   });
   // A new document: the secrets filled in the previous one are gone (the agent's scripts may not be, see agentJs),
@@ -267,7 +270,7 @@ function register(page: Page, where: Driven, owner = currentConversation().id): 
   page.on('popup', (popup) => {
     if (popup.isClosed() || idOf(popup)) return;
     // Outside any call: the tab belongs to the conversation of the page that opened it.
-    const child = register(popup, where, owner);
+    const child = register(popup, where, stateOf(page).owner ?? owner);
     stateOf(popup).openedByAgent = true;
     (stateOf(page).popups ??= []).push(child);
   });
@@ -642,10 +645,38 @@ export async function adoptTab(match: string, browserName?: string, mode: MatchM
   return register(page, where);
 }
 
+/**
+ * A tab this Rocketwright already drives, asked for by its browser id: this conversation's own (its id here), or
+ * another conversation's. That one keeps it while it works; once it has been quiet for config.orphanMs (ended, or
+ * back under another identity after its agent restarted), the tab goes to the conversation that asks. null: not a
+ * tab driven here.
+ */
+async function takeFromQuiet(where: Driven, tabId: number): Promise<string | null> {
+  const targetId = await getRelayClient()?.request('targetOf', { key: where.name, tabId }, 5000).catch(() => null) as string | null | undefined;
+  if (!targetId) return null;
+  const held = [...tabs].find(([, p]) => !p.isClosed() && stateOf(p).browser === where.name && stateOf(p).targetId === targetId);
+  if (!held) return null;
+  const [id, page] = held;
+  if (mine(page)) return id;
+  const s = stateOf(page);
+  const who = conversationById(s.owner ?? LOCAL.id);
+  const quietMs = Date.now() - (who?.lastCall ?? 0);
+  if (quietMs < config.orphanMs) {
+    throw new Error(`Tab #${tabId} is driven by another conversation${who?.label ? ` (${conversationLine(who)})` : ''}, at work ${Math.round(quietMs / 1000)} s ago: it keeps the tab. ` +
+      `It can be taken over once that conversation releases it (fl_release) or has been quiet for ${config.orphanMs >= 60000 ? `${Math.round(config.orphanMs / 60000)} min` : `${Math.round(config.orphanMs / 1000)} s`}.`);
+  }
+  assertAllowed(page.url());
+  s.owner = currentConversation().id;
+  announce(page);
+  return id;
+}
+
 /** Take over a tab of a user browser by the id fl_tabs all:true listed (the browser's own tab id). */
 export async function adoptTabById(tabId: number, browserName?: string): Promise<string> {
   const where = await getDriven(browserName);
   if (!where.viaExtension) throw new Error('id names a tab of one of the user\'s browsers (from fl_tabs all:true). In the dedicated browser, use url.');
+  const mineAlready = await takeFromQuiet(where, tabId);
+  if (mineAlready) return mineAlready;
   const owned = new Set(tabs.values());
   const claimed = await getRelayClient()?.request('claim', { key: where.name, tabId }) as ({ url?: string } & WindowFields) | null | undefined;
   if (!claimed) throw new Error(`No tab #${tabId} in ${where.name} that this conversation may take: closed, driven by another conversation, or a browser page. List them again with fl_tabs all:true.`);
@@ -692,7 +723,7 @@ export async function releaseTab(id: string) {
   try {
     // A command of the relay only, outside the CDP protocol types: it finds the tab by its address now.
     const send = cdp.send.bind(cdp) as (method: string, params: Record<string, unknown>) => Promise<unknown>;
-    await send('Rocketwright.releaseTarget', { url: page.url() });
+    await send('Rocketwright.releaseTarget', { url: page.url(), targetId: stateOf(page).targetId });
   } finally {
     await cdp.detach().catch(() => {});
   }

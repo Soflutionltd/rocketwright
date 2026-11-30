@@ -55,6 +55,8 @@ export const config = {
   /** How long a call waits for a browser to connect. Above 30 s: after Rocketwright restarts, the extension
    * only notices on its next reconnect alarm, which fires every 30 s. */
   extensionWaitMs: Number(env.ROCKETWRIGHT_EXTENSION_WAIT || 35000),
+  /** A conversation quiet for this long may lose a tab to another one that asks for it by id (fl_adopt). */
+  orphanMs: Number(env.ROCKETWRIGHT_ORPHAN_MS || 5 * 60 * 1000),
   downloadsDir: env.ROCKETWRIGHT_DOWNLOADS || join(homedir(), 'Downloads', 'Rocketwright'),
   /** Password sources fl_login tries in order: browser, 1password[:bin], bitwarden[:bin], command:bin. "off" disables it. */
   passwordSources: (env.ROCKETWRIGHT_PASSWORDS ?? 'browser').trim().toLowerCase() === 'off'

@@ -44,7 +44,7 @@ before(async () => {
   const userDataDir = mkdtempSync(join(tmpdir(), 'rocketwright-ext-'));
   mcp = await connect(testEnv({
     ROCKETWRIGHT_MODE: 'extension', ROCKETWRIGHT_RELAY_PORT: String(relayPort), ROCKETWRIGHT_TOKEN: token,
-    ROCKETWRIGHT_RELAY: 'on', ROCKETWRIGHT_PAIRING: 'on', ROCKETWRIGHT_PAIRING_DIRS: userDataDir, ROCKETWRIGHT_EXTENSION_WAIT: '1500',
+    ROCKETWRIGHT_RELAY: 'on', ROCKETWRIGHT_PAIRING: 'on', ROCKETWRIGHT_PAIRING_DIRS: userDataDir, ROCKETWRIGHT_EXTENSION_WAIT: '1500', ROCKETWRIGHT_ORPHAN_MS: '2500',
     ROCKETWRIGHT_PASSWORDS: `1password:${fakeOp}`,
     ROCKETWRIGHT_MCPHUB: fakeStore, FAKE_STORE_OUT: storeOut, FAKE_VAULT_NAMES: 'EXISTING_TOKEN,OTHER,OLD_FORMAT', FAKE_VAULT_OLD_FORMAT: 'OLD_FORMAT', FAKE_VAULT_VALUE: vaultValue,
   }));
@@ -251,6 +251,35 @@ test('the popup says which conversation drives which tab, by window and place', 
   // Nothing driven any more: the labels are dropped.
   await waitFor(async () => (await driven()).length === 0);
   assert.deepEqual(await sw.evaluate(async () => (await chrome.storage.session.get('tabLabels')).tabLabels), {});
+});
+
+test('two conversations on the same address each act on their own tab, and a tab of a conversation gone quiet can be taken over', async () => {
+  const who = (id, folder) => ({ 'com.soflution.mcphub/session': { id, client: 'claude-code' }, 'com.soflution.mcphub/roots': [{ uri: `file:///p/${folder}`, name: folder }] });
+  const a = who('q1', 'Garage');
+  const b = who('q2', 'Atelier');
+  const tabOf = (snap) => /Tab (t\d+)/.exec(snap)[1];
+  const mine = tabOf(await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', text: 0 }, a));
+  const theirs = tabOf(await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', evenIfSiteOpen: true, newTab: true, text: 0 }, b));
+  assert.notEqual(mine, theirs);
+  const ids = async () => (await sw.evaluate(async (u) => (await chrome.tabs.query({ url: u })).map((t) => ({ id: t.id, driven: attached.has(t.id) })), site.url + '/search'));
+  assert.equal((await ids()).filter((t) => t.driven).length, 2);
+  // Released by its own conversation, though the other one's tab shows the very same address.
+  assert.match(await mcp.call('fl_release', { tab: theirs }, b), /released|no longer/i);
+  await waitFor(async () => (await ids()).filter((t) => t.driven).length === 1);
+  const kept = (await ids()).find((t) => t.driven).id;
+  // The tab the first conversation still drives: refused to the other one while it is at work...
+  await mcp.call('fl_snapshot', { tab: mine, text: 0 }, a);
+  await assert.rejects(mcp.call('fl_adopt', { browser: 'chromium', id: kept }, b), /Tab #\d+ is driven by another conversation \(Claude Code · Garage\), at work \d+ s ago: it keeps the tab/);
+  // ...its own conversation asking for it again simply gets it back...
+  assert.equal(tabOf(await mcp.call('fl_adopt', { browser: 'chromium', id: kept, text: 0 }, a)), mine);
+  // ...and once it has been quiet for long enough (ended, or back under another identity), the tab changes hands.
+  await new Promise((r) => setTimeout(r, 2700));
+  assert.equal(tabOf(await mcp.call('fl_adopt', { browser: 'chromium', id: kept, text: 0 }, b)), mine);
+  await assert.rejects(mcp.call('fl_snapshot', { tab: mine }, a), /belongs to another conversation \(Claude Code · Atelier\)/);
+  await waitFor(async () => (await sw.evaluate(() => drivenTabs())).some((t) => t.label === 'Claude Code · Atelier'));
+  await mcp.call('fl_close', { tab: mine }, b);
+  const left = await sw.evaluate(async (u) => (await chrome.tabs.query({ url: u })).map((t) => t.id), site.url + '/search');
+  await sw.evaluate((list) => chrome.tabs.remove(list), left);
 });
 
 test('the opened tab stays behind the one the user is on, and survives the extension reconnecting', async () => {

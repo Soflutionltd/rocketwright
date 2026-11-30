@@ -70,3 +70,24 @@ test('an older hub that names the project folder only: conversations are told ap
   await assert.rejects(mcp.call('fl_snapshot', { tab }, blog), /another conversation \(Shop site\)/);
   await mcp.call('fl_close', { tab }, shop);
 });
+
+test('a recording belongs to the conversation that started it: the others add nothing to it and cannot stop it', async () => {
+  const a = from('r1', 'claude-code', '/Users/me/Projects/Courly');
+  const b = from('r2', 'cursor', '/Users/me/Projects/Shop');
+  await mcp.call('fl_record_start', { name: 'only-mine' }, a);
+  const mineTab = tabOf(await mcp.call('fl_open', { url: site.url + '/search', text: 0 }, a));
+  // The other conversation works meanwhile: none of it goes to the flow.
+  const theirTab = tabOf(await mcp.call('fl_open', { url: site.url + '/login', text: 0 }, b));
+  await mcp.call('fl_act', { tab: theirTab, actions: [{ do: 'goto', url: site.url + '/board' }] }, b);
+  await assert.rejects(mcp.call('fl_record_stop', {}, b), /No recording in progress/);
+  await assert.rejects(mcp.call('fl_record_start', { name: 'theirs' }, b), /Another conversation is recording a flow \("only-mine"\): one recording at a time/);
+  assert.match(await mcp.call('fl_extension', {}, b), /Recording: none\./);
+  assert.match(await mcp.call('fl_extension', {}, a), /Recording: only-mine: 0 steps\./);
+  await mcp.call('fl_act', { tab: mineTab, actions: [{ do: 'goto', url: site.url + '/board' }] }, a);
+  assert.match(await mcp.call('fl_record_stop', {}, a), /Flow "only-mine" saved: 1 steps/);
+  // Once it has stopped, another conversation may record.
+  await mcp.call('fl_record_start', { name: 'theirs' }, b);
+  assert.match(await mcp.call('fl_record_stop', { save: false }, b), /Recording discarded/);
+  await mcp.call('fl_close', { tab: mineTab }, a);
+  await mcp.call('fl_close', { tab: theirTab }, b);
+});

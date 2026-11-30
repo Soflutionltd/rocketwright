@@ -435,6 +435,12 @@ class ExtensionBridge {
     }
   }
 
+  /** The target id of a tab this client already drives, by the browser's own tab id: null when it drives no such tab. */
+  targetOf(client: ClientConn, tabId: number): string | null {
+    const tab = this.tabsById.get(tabId);
+    return tab && tab.owner?.client === client ? tab.targetInfo.targetId : null;
+  }
+
   /** Gives a tab the user shared (URL containing match) to this client. */
   async claim(client: ClientConn, match: string, mode: MatchMode = 'contains', tabId?: number): Promise<{ url: string; targetId?: string; rocketwrightWindow?: string; rocketwrightWindowName?: string } | null> {
     const view = this.viewOf(client);
@@ -550,6 +556,15 @@ class ExtensionBridge {
 
   private async browserCommand(view: CdpView, method: string, params: Record<string, unknown>): Promise<unknown> {
     const own = () => [...this.tabsBySession.values()].filter((t) => t.owner === view);
+    // The tab a command is for: the one Rocketwright names by its target id (several conversations of one
+    // Rocketwright may be on the same address), else the tabs of this client at that address now.
+    const tabsAt = async (): Promise<Tab[]> => {
+      const mine = own();
+      const named = typeof params.targetId === 'string' ? mine.filter((t) => t.targetInfo.targetId === params.targetId) : [];
+      if (named.length === 1) return named;
+      const found = this.legacy ? null : await this.request('tabAt', { tabIds: mine.map((t) => t.tabId), url: String(params.url || '') }, 5000) as { tabIds?: number[] };
+      return mine.filter((t) => found?.tabIds?.includes(t.tabId));
+    };
     switch (method) {
       case 'Browser.getVersion':
         return { protocolVersion: '1.3', product: 'Chrome/Rocketwright-Extension', revision: '', userAgent: this.info.userAgent || '', jsVersion: '' };
@@ -593,9 +608,7 @@ class ExtensionBridge {
       case 'Rocketwright.releaseTarget': {
         // fl_release: this conversation stops driving the tab, the user keeps it open. The tab may have moved
         // since it was taken: the extension says which of this conversation's tabs is at that address now.
-        const mine = own();
-        const found = this.legacy ? null : await this.request('tabAt', { tabIds: mine.map((t) => t.tabId), url: String(params.url || '') }, 5000) as { tabIds?: number[] };
-        const at = mine.filter((t) => found?.tabIds?.includes(t.tabId));
+        const at = await tabsAt();
         if (at.length !== 1) throw new Error(at.length ? 'two tabs of this conversation are on that address: close one with fl_close' : 'no such tab of this conversation');
         const tab = at[0]!;
         this.dropTab(tab.tabId);
@@ -608,9 +621,7 @@ class ExtensionBridge {
         const allowed = /^(Emulation\.(setDeviceMetricsOverride|clearDeviceMetricsOverride|setTouchEmulationEnabled|setEmitTouchEventsForMouse|setUserAgentOverride|setGeolocationOverride|clearGeolocationOverride|setLocaleOverride|setTimezoneOverride|setEmulatedMedia)|Network\.(enable|emulateNetworkConditions)|Page\.printToPDF)$/;
         const command = String(params.method || '');
         if (!allowed.test(command)) throw new Error(`${command} is not an emulation or print command`);
-        const mine = own();
-        const found = this.legacy ? null : await this.request('tabAt', { tabIds: mine.map((t) => t.tabId), url: String(params.url || '') }, 5000) as { tabIds?: number[] };
-        const at = mine.filter((t) => found?.tabIds?.includes(t.tabId));
+        const at = await tabsAt();
         if (at.length !== 1) throw new Error(at.length ? 'two tabs of this conversation are on that address' : 'no such tab of this conversation');
         return this.request('send', { tabId: at[0]!.tabId, method: command, params: (params.params as Record<string, unknown>) || {} });
       }
@@ -759,6 +770,8 @@ export class ExtensionRelay {
         return this.bridgeFor(p.key).claim(client, String(p.match || ''), p.mode === 'prefix' || p.mode === 'origin' ? p.mode : 'contains', typeof p.tabId === 'number' ? p.tabId : undefined);
       case 'label':
         return this.bridgeFor(p.key).label(client, String(p.targetId || ''), String(p.label || ''));
+      case 'targetOf':
+        return this.bridgeFor(p.key).targetOf(client, Number(p.tabId));
       case 'where':
         return this.bridgeFor(p.key).where(client, String(p.targetId || ''));
       case 'tabs': {

@@ -66,7 +66,8 @@ test('fl_tabs all lists the user\'s open tabs with an id, and fl_adopt takes one
   const after = await mcp.call('fl_tabs', { browser: 'chromium' });
   assert.match(after, new RegExp(`Driven by you:\\n  ${tab}  \\[chromium\\]  .*\\/search\\?user=1`));
   assert.match(after, /#\d+ window W\d+(?: "[^"]+")?: .*  Search  \[driven\]/);
-  await assert.rejects(mcp.call('fl_adopt', { browser: 'chromium', id }), /No tab #\d+ in chromium that this conversation may take/);
+  // Asked for again by the conversation that drives it: the same tab, not a second one.
+  assert.match(await mcp.call('fl_adopt', { browser: 'chromium', id, text: 0 }), new RegExp(`^Tab ${tab} \\[chromium\\]`));
   await mcp.call('fl_release', { tab });
   await mine.close();
 });

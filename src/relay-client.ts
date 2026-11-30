@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, type RawData } from 'ws';
 import { config } from './config.js';
+import { LOCAL, runAs } from './conversation.js';
 import { recorder } from './recorder.js';
 import { macFor, macMatches, RELAY_PROTOCOL, slug, type BrowserInfo } from './relay-protocol.js';
 import type { Step } from './engine.js';
@@ -181,11 +182,12 @@ export class RelayClient {
       case 'tabLost':
         this.lost = [...this.lost, { url: String(m.url || ''), reason: String(m.reason || ''), at: Date.now() }].slice(-20);
         return;
-      case 'recorded': return recorder.addDemoStep(m.step as Step);
+      // The user's own demonstration, from the extension: no conversation asked for it, whatever call opened this socket.
+      case 'recorded': return runAs(LOCAL, () => recorder.addDemoStep(m.step as Step));
       case 'demo': {
         let text: string;
         try {
-          text = m.action === 'start' ? recorder.start(m.name, 'Recorded by demonstration', m.url) : recorder.stop(true);
+          text = runAs(LOCAL, () => (m.action === 'start' ? recorder.start(m.name, 'Recorded by demonstration', m.url) : recorder.stop(true)));
         } catch (e) { text = `Error: ${(e as Error).message}`; }
         this.ws?.send(JSON.stringify({ type: 'demoResult', reqId: m.reqId, text }));
         return;

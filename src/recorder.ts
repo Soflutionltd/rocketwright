@@ -1,6 +1,7 @@
 // Records live actions into a replayable flow, and keeps a short log of the site's own API calls.
 import type { Page, Request, Response } from 'playwright-core';
 import type { Action, Step } from './engine.js';
+import { currentConversation, LOCAL } from './conversation.js';
 import type { DesktopStep } from './desktop.js';
 import type { TargetDescriptor } from './page-scripts.js';
 import { BODY_LIMIT, describeShortcut, findShortcut, isWrite } from './api-shortcut.js';
@@ -47,7 +48,15 @@ interface Recording {
 }
 
 class Recorder {
-  private rec: Recording | null = null;
+  /** The recording in progress, whoever started it. */
+  private held: Recording | null = null;
+  /** The conversation that records: the steps, pages and requests of the other ones are not part of its flow. */
+  private owner = LOCAL.id;
+  /** The recording, for the conversation that started it only. Outside a tool call (the user's own demonstration
+   * from the extension), that is the conversation without a hub. */
+  private get rec(): Recording | null {
+    return this.held && this.owner === currentConversation().id ? this.held : null;
+  }
   private calls: ApiCall[] = [];
   private pending = new Map<Request, { call: ApiCall; t0: number }>();
   private seq = 1;
@@ -65,9 +74,11 @@ class Recorder {
   }
 
   start(name: string, description?: string, startUrl?: string, repairFrom?: number): string {
+    if (this.held && !this.rec) throw new Error(`Another conversation is recording a flow ("${this.held.name}"): one recording at a time. Try again once it has stopped.`);
     let base: Flow | undefined;
     if (repairFrom !== undefined) base = loadFlow(name);
-    this.rec = {
+    this.owner = currentConversation().id;
+    this.held = {
       name,
       description: description || base?.description || '',
       startUrl: startUrl || base?.startUrl || null,
@@ -92,7 +103,7 @@ class Recorder {
   stop(save: boolean): string {
     if (!this.rec) throw new Error('No recording in progress.');
     const r = this.rec;
-    this.rec = null;
+    this.held = null;
     if (!save) return 'Recording discarded.';
     const steps = r.base ? [...r.base.steps.slice(0, r.repairFrom), ...r.steps] : r.steps;
     const vars = [...new Set((JSON.stringify(steps).match(/\{\{(\w+)\}\}/g) || []).map((v) => v.slice(2, -2)))];
@@ -201,9 +212,27 @@ class Recorder {
     try { return r.frame().page() === this.page; } catch { return true; }
   }
 
+  /** The conversation whose tab sent each captured request. */
+  private callOwner = new Map<number, string>();
+
+  /** The conversation driving a page, told by the engine (which imports this module). */
+  pageOwner: (page: Page) => string | undefined = () => undefined;
+
+  /**
+   * The recording a request belongs to: the one in progress, when the request's tab is driven by the conversation
+   * that records. A page event runs outside any tool call, so the tab says whose it is, not the call.
+   */
+  private recOf(r: Request): Recording | null {
+    if (!this.held) return null;
+    let page: Page | null = null;
+    try { page = r.frame().page(); } catch { /* a service worker: no tab */ }
+    return page && (this.pageOwner(page) ?? LOCAL.id) !== this.owner ? null : this.held;
+  }
+
   onRequest(r: Request) {
     const type = r.resourceType();
-    if (this.rec && type === 'document' && r.method().toUpperCase() !== 'GET') this.rec.formPosts++;
+    const rec = this.recOf(r);
+    if (rec && type === 'document' && r.method().toUpperCase() !== 'GET') rec.formPosts++;
     if (type !== 'fetch' && type !== 'xhr') return;
     const headers = r.headers();
     const call: ApiCall = {
@@ -212,14 +241,17 @@ class Recorder {
       url: r.url(),
       requestType: headers['content-type'],
       postData: r.postData()?.slice(0, BODY_LIMIT) || undefined,
-      afterStep: this.rec ? this.current : -1,
+      afterStep: rec ? this.current : -1,
     };
-    if (this.rec && isWrite(call) && this.fromRecordedTab(r)) {
-      (!this.acted && this.rec.steps.length === 0 ? this.rec.loadWrites : this.rec.writes).push(call);
+    if (rec && isWrite(call) && this.fromRecordedTab(r)) {
+      (!this.acted && rec.steps.length === 0 ? rec.loadWrites : rec.writes).push(call);
     }
     this.pending.set(r, { call, t0: Date.now() });
     this.calls.push(call);
-    if (this.calls.length > 200) this.calls.shift();
+    let from: Page | null = null;
+    try { from = r.frame().page(); } catch { /* a service worker: no tab */ }
+    this.callOwner.set(call.id, (from && this.pageOwner(from)) || LOCAL.id);
+    if (this.calls.length > 200) this.callOwner.delete(this.calls.shift()!.id);
   }
 
   async onResponse(res: Response) {
@@ -235,7 +267,10 @@ class Recorder {
   }
 
   apiCalls(filter?: string, limit = 30): string {
+    const me = currentConversation().id;
     const list = this.calls
+      // The requests of this conversation's tabs only: the other conversations' are theirs.
+      .filter((c) => (this.callOwner.get(c.id) ?? LOCAL.id) === me)
       // Requests to sites outside the user's list are not shown: their bodies and answers belong to those sites.
       .filter((c) => !domainProblem(c.url))
       .filter((c) => !filter || c.url.includes(filter))

@@ -15,6 +15,8 @@ export interface Conversation {
   label: string;
   /** What the conversation is doing, as its agent named it ("Entra sign-in"). */
   task?: string;
+  /** When its last tool call started: a conversation quiet for long may have ended, or changed identity. */
+  lastCall?: number;
 }
 
 export const LOCAL: Conversation = { id: 'local', label: '' };
@@ -35,6 +37,7 @@ export function conversationById(id: string): Conversation | undefined {
 }
 
 export function runAs<T>(conversation: Conversation, fn: () => T): T {
+  conversation.lastCall = Date.now();
   return store.run(conversation, fn);
 }
 
