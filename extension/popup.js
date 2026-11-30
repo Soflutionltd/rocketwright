@@ -45,6 +45,7 @@ async function render() {
         ? 'The agent works with the tabs you already have open, and opens new ones in the window you used last.'
         : 'The agent opens its new tabs in another window of this profile.';
   }
+  await renderDriven(connected);
   const rec = s.recording;
   $('recStart').classList.toggle('hidden', !!rec);
   $('recStop').classList.toggle('hidden', !rec);
@@ -52,6 +53,29 @@ async function render() {
   $('flow').disabled = !!rec;
   if (rec) $('flow').value = rec.name;
   $('recinfo').textContent = rec ? `● Recording "${rec.name}": ${rec.steps} step${rec.steps === 1 ? '' : 's'}` : '';
+}
+
+// The tabs agents drive in this browser, each with its window, its place from the left and the conversation that
+// drives it: several agents at once stay tellable apart. A click goes to the tab.
+async function renderDriven(connected) {
+  const { tabs = [] } = connected ? await send({ type: 'drivenTabs' }) : {};
+  $('drivenBox').classList.toggle('hidden', !tabs.length);
+  const rows = tabs.map((t) => {
+    const row = document.createElement('button');
+    row.className = 'driven';
+    const where = document.createElement('span');
+    where.className = 'where';
+    const n = /^w\d+$/i.test(t.windowKey) ? t.windowKey.slice(1) : t.windowKey;
+    where.textContent = `Window ${n}${t.windowName && t.windowName !== t.windowKey ? ` "${t.windowName}"` : ''}, tab ${t.index}${t.site ? ` · ${t.site}` : ''}`;
+    const who = document.createElement('span');
+    who.className = 'who';
+    who.textContent = t.label || 'An agent';
+    row.append(who, where);
+    row.title = t.title;
+    row.onclick = () => send({ type: 'showTab', tabId: t.tabId, windowId: t.windowId });
+    return row;
+  });
+  $('driven').replaceChildren(...rows);
 }
 
 $('connect').onclick = async () => {

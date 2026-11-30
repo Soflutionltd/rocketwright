@@ -214,6 +214,45 @@ test('newWindow opens one window per conversation, and none for a site already o
   await sw.evaluate((id) => chrome.windows.remove(id).catch(() => {}), ownWindow);
 });
 
+test('the popup says which conversation drives which tab, by window and place', async () => {
+  // What a hub adds to each call: the conversation it comes from and its project folder.
+  const who = (id, folder) => ({ 'com.soflution.mcphub/session': { id, client: 'claude-code' }, 'com.soflution.mcphub/roots': [{ uri: `file:///p/${folder}`, name: folder }] });
+  const first = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', task: 'Entra sign-in', text: 0 }, who('c1', 'Courly'));
+  const second = await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', evenIfSiteOpen: true, newTab: true, text: 0 }, who('c2', 'Shop'));
+  const driven = () => sw.evaluate(() => drivenTabs());
+  await waitFor(async () => (await driven()).filter((t) => t.label).length === 2);
+  const rows = await driven();
+  const search = rows.find((t) => t.label === 'Claude Code · Courly: Entra sign-in');
+  const login = rows.find((t) => t.label === 'Claude Code · Shop');
+  assert.ok(search && login, JSON.stringify(rows));
+  assert.match(search.windowKey, /^W\d+$/);
+  assert.ok(search.index >= 1 && search.site.startsWith('127.0.0.1'));
+  // The task named later shows on the conversation's tabs.
+  await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', task: 'Invoices', text: 0 }, who('c2', 'Shop'));
+  await waitFor(async () => (await driven()).some((t) => t.label === 'Claude Code · Shop: Invoices'));
+  // The popup lists them; a label is shown as text, never as markup. Opened in a tab here, the popup page is
+  // answered by the extension as a web page would be (nothing): the rows are handed to it as the extension builds them.
+  const popup = await ctx.newPage();
+  const shown = [...(await driven()), { tabId: 0, windowId: 0, windowKey: 'W9', windowName: 'W9', index: 4, site: 'example.com', title: '', label: '<b>bold</b>' }];
+  await popup.addInitScript((tabs) => {
+    const real = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = (m) => (m.type === 'drivenTabs' ? Promise.resolve({ tabs }) : real(m));
+  }, shown);
+  await popup.goto(`chrome-extension://${new URL(sw.url()).host}/popup.html`);
+  await popup.waitForSelector('#driven button.driven');
+  const text = await popup.locator('#driven').innerText();
+  assert.match(text, /Claude Code · Courly: Entra sign-in\s+Window \d+.*, tab \d+ · 127\.0\.0\.1/);
+  assert.match(text, /Claude Code · Shop: Invoices/);
+  assert.match(text, /<b>bold<\/b>\s+Window 9, tab 4 · example\.com/);
+  assert.equal(await popup.locator('#driven b').count(), 0);
+  await popup.close();
+  await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(first)[1] }, who('c1', 'Courly'));
+  await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(second)[1] }, who('c2', 'Shop'));
+  // Nothing driven any more: the labels are dropped.
+  await waitFor(async () => (await driven()).length === 0);
+  assert.deepEqual(await sw.evaluate(async () => (await chrome.storage.session.get('tabLabels')).tabLabels), {});
+});
+
 test('the opened tab stays behind the one the user is on, and survives the extension reconnecting', async () => {
   const snap = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', text: 0 });
   const tab = /Tab (t\d+)/.exec(snap)[1];

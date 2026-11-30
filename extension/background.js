@@ -403,6 +403,29 @@ async function nameWindows() {
   }));
 }
 
+/**
+ * The tabs agents drive, for the popup: where each one is (window number and name, place from the left), its site
+ * and title, and the conversation that drives it when Rocketwright said so. A tab opened by a click in a driven
+ * tab belongs to the same conversation. Labels of tabs no longer driven are dropped.
+ */
+async function drivenTabs() {
+  const { tabLabels = {} } = await chrome.storage.session.get('tabLabels');
+  const kept = Object.fromEntries(Object.entries(tabLabels).filter(([id]) => attached.has(Number(id))));
+  if (Object.keys(kept).length !== Object.keys(tabLabels).length) await chrome.storage.session.set({ tabLabels: kept });
+  // Read as they are, without naming windows again: the popup redraws on every storage change.
+  const { windowNames: wins = {} } = await chrome.storage.session.get('windowNames');
+  const tabs = (await chrome.tabs.query({})).filter((t) => attached.has(t.id));
+  return tabs.map((t) => {
+    const w = wins[t.windowId];
+    let site = '';
+    try { site = new URL(t.url).host; } catch { /* a blank tab */ }
+    return {
+      tabId: t.id, windowId: t.windowId, windowKey: w?.key || '', windowName: w?.name || '', index: t.index + 1,
+      site, title: t.title || '', label: kept[t.id] ?? kept[t.openerTabId] ?? '',
+    };
+  }).sort((a, b) => a.windowKey.localeCompare(b.windowKey, undefined, { numeric: true }) || a.index - b.index);
+}
+
 /** How a window is told to agents and to the user: its id, and its name when it has one of its own. */
 const windowLabel = (w) => (w.name && w.name !== w.key ? `${w.key} "${w.name}"` : w.key);
 const windowInfo = (w) => (w ? { id: w.id, key: w.key, name: w.name } : undefined);
@@ -535,6 +558,14 @@ async function handle(method, p) {
       const ids = new Set((p.tabIds || []).map(Number));
       const tabs = await chrome.tabs.query({});
       return { tabIds: tabs.filter((t) => ids.has(t.id) && t.url === p.url).map((t) => t.id) };
+    }
+    case 'labelTab': {
+      // Who drives this tab, as its conversation says: text shown to the user, never interpreted.
+      if (!attached.has(p.tabId)) return { ok: false };
+      const { tabLabels = {} } = await chrome.storage.session.get('tabLabels');
+      tabLabels[p.tabId] = String(p.label || '').slice(0, 160);
+      await chrome.storage.session.set({ tabLabels });
+      return { ok: true };
     }
     case 'captureSecret':
       return captureSecret(p);
@@ -926,6 +957,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case 'unshare':
         await detach(msg.tabId, 'unshared');
         return reply({ text: 'Tab released.' });
+      case 'drivenTabs':
+        return reply({ tabs: await drivenTabs() });
+      case 'showTab':
+        // The user clicked a driven tab in the popup: they go and look at it.
+        await chrome.tabs.update(msg.tabId, { active: true });
+        await chrome.windows.update(msg.windowId, { focused: true });
+        return reply({ ok: true });
       case 'isShared':
         return reply({ shared: attached.has(msg.tabId) });
       case 'setAgentWindow':

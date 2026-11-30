@@ -28,8 +28,9 @@ export function testEnv(extra = {}) {
 export async function connect(env = testEnv()) {
   const client = new Client({ name: 'rocketwright-test', version: '1' });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [cli], env, stderr: 'inherit' }));
-  const call = async (name, args = {}) => {
-    const r = await client.callTool({ name, arguments: args });
+  // meta: what a hub adds to the call (the conversation it comes from, its project folder).
+  const call = async (name, args = {}, meta) => {
+    const r = await client.callTool({ name, arguments: args, ...(meta ? { _meta: meta } : {}) });
     const text = r.content.map((c) => c.text ?? '[image]').join('\n');
     if (r.isError) throw new Error(`${name}: ${text}`);
     return text;

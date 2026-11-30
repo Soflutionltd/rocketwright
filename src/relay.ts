@@ -418,6 +418,23 @@ class ExtensionBridge {
     return { windowKey: found.windowKey || '', windowName: found.windowName || '', index: found.index };
   }
 
+  /**
+   * Who drives a tab of this client, as its conversation told it ("Claude Code · Courly: Entra sign-in"): passed to
+   * the extension, which shows it to the user. An extension too old to show it is simply not told.
+   */
+  async label(client: ClientConn, targetId: string, label: string): Promise<boolean> {
+    if (this.legacy) return false;
+    const tab = [...this.tabsById.values()].find((t) => t.targetInfo.targetId === targetId && t.owner?.client === client);
+    if (!tab) return false;
+    try {
+      await this.request('labelTab', { tabId: tab.tabId, label: label.slice(0, 160) }, 5000);
+      return true;
+    } catch (e) {
+      if (/Unknown method labelTab/.test((e as Error).message)) return false;
+      throw e;
+    }
+  }
+
   /** Gives a tab the user shared (URL containing match) to this client. */
   async claim(client: ClientConn, match: string, mode: MatchMode = 'contains', tabId?: number): Promise<{ url: string; targetId?: string; rocketwrightWindow?: string; rocketwrightWindowName?: string } | null> {
     const view = this.viewOf(client);
@@ -740,6 +757,8 @@ export class ExtensionRelay {
       }
       case 'claim':
         return this.bridgeFor(p.key).claim(client, String(p.match || ''), p.mode === 'prefix' || p.mode === 'origin' ? p.mode : 'contains', typeof p.tabId === 'number' ? p.tabId : undefined);
+      case 'label':
+        return this.bridgeFor(p.key).label(client, String(p.targetId || ''), String(p.label || ''));
       case 'where':
         return this.bridgeFor(p.key).where(client, String(p.targetId || ''));
       case 'tabs': {

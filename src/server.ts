@@ -2,7 +2,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, adoptTab, adoptTabById, agentRanJs, reopenTab, retireTab, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, type Action, type Step } from './engine.js';
+import { act, adoptTab, announceMine, adoptTabById, agentRanJs, reopenTab, retireTab, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, type Action, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { getDriven } from './browser.js';
 import { actDesktop, listApps, snapshotApp, type DesktopAction } from './desktop.js';
@@ -25,6 +25,7 @@ import { slug } from './relay-protocol.js';
 import { bindVariable, describeShortcut } from './api-shortcut.js';
 import { listFlows, loadFlow, saveFlow } from './store.js';
 
+import { conversationFrom, nameTask, runAs } from './conversation.js';
 import { VERSION } from './version.js';
 
 export { VERSION };
@@ -106,6 +107,7 @@ export const SERVER_INSTRUCTIONS = [
   '- A user browser with several windows: each window has a short number that it keeps while it is open (W1, W2: the smallest number no open window has) and a name ("Cloudflare"); fl_tabs all:true lists them, and the user sees both in the extension popup. fl_open and fl_adopt answer where the tab is: "Where: brave-soflution, window 1 \"Github\" (id W1), tab 3 from the left". Tell the user that way, in their language ("navigateur Soflution, fenêtre 1, onglet 3"). Keep to windows by their id. When the user names a window ("work in window 1", "work in Docix"), pass window:"W1" to fl_open once: this conversation then stays in that window. Never pick another window than the one the user named. One task, one window: newWindow:true opens a window only once per conversation (the next ones go to it), and never while the site is already open in a window (that window is used).',
   '- None connected: right away, tell the user to install the Rocketwright extension in the browser and profile they use, and give them its link: ' + EXTENSION_URL + ' (Chrome, Edge, Brave, Arc; or Load unpacked from the release zip in <brand>://extensions with Developer mode on). Then they open its popup, check it shows "Connected to Rocketwright" with a green dot (otherwise click Connect), and optionally give the browser a name. Until one is connected, a task that needs their sessions (an account they are signed in to) waits for it; any other task runs in the dedicated "agent" browser.',
   'Never switch to another profile of the user than the one agreed, and never sign in for them by typing a password: use fl_login (their password manager) or let them sign in by hand.',
+  '- Each conversation sees and drives its own tabs only: a tab of another conversation is refused, and the user sees who drives which tab in the extension popup. Name your task with fl_open task:"..." (a few words, in the user\'s language) at your first fl_open, so the user knows which conversation is yours.',
   '- fl_open with a browser profile of this computer that is not open opens it by itself, in the background (the user\'s current app stays in front), with the Rocketwright extension loaded. A browser that is open but whose extension does not connect is never restarted: the error says why (extension off, site access "On click", extension folder moved); pass that on to the user.',
   'Verification codes and links sent by e-mail: when the user\'s mailbox (Gmail, Outlook on the web) is open in the same browser, use fl_mail_code (types the code into the form) or fl_mail_link (opens the link in a new tab) instead of asking the user to copy them. You never see the code. Ask the user only when the tool says no mailbox is open, or refuses.',
   'Prefer fl_adopt on a tab the user already opened (fl_tabs all:true lists them with an id: fl_adopt {browser, id}), then fl_open; batch steps in fl_act; read with fl_snapshot rather than screenshots. A tab your click opens is driven at once and named in the answer.',
@@ -120,6 +122,14 @@ const windowLine = async (id: string) => {
 
 export function buildServer(): McpServer {
   const s = new McpServer({ name: 'rocketwright', version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
+  // Every tool runs as the conversation its call comes from (see conversation.ts): the last argument of a handler
+  // is the call's context, whether the tool takes arguments or not.
+  const registerTool = s.registerTool.bind(s) as (...a: unknown[]) => unknown;
+  (s as { registerTool: unknown }).registerTool = (name: unknown, cfg: unknown, handler: (...a: unknown[]) => unknown) =>
+    registerTool(name, cfg, (...a: unknown[]) => {
+      const extra = a[a.length - 1] as { _meta?: Record<string, unknown>; sessionId?: string } | undefined;
+      return runAs(conversationFrom(extra?._meta, extra?.sessionId), () => handler(...a));
+    });
 
   s.registerTool('fl_open', {
     description: 'Open a URL in a new tab (logged-in sessions kept). In a user browser, the tab opens behind the one the user is on, so they keep working: they go to it when they want to follow. By default in the dedicated browser; set browser to drive one of the user\'s own browsers instead: a name from fl_extension ("brave-soflution"), the browser profile\'s name ("Soflution"), or a brand ("brave"). A profile of this computer that is not open is opened by itself in the background, with the Rocketwright extension loaded (launch:false prevents it); one that is open but whose extension does not connect is never restarted: the call fails and says why (extension off, site access "On click", extension folder moved). In a user browser, a tab already showing this address, or any tab of the same site, is taken over and brought to the address instead of opening another one. newTab is refused while the site is already open there, unless evenIfSiteOpen is set. newWindow opens a new window only when this conversation has none yet and the site is not open in a window: otherwise the tab goes to that window, and the answer says so. window picks one of its open windows by id ("W1", from fl_tabs all:true): a choice of yours, so the tab opens there even when the site is open elsewhere. The answer says where the tab is: browser, window number and name, and the tab\'s place in the window counted from the left. Returns a compact snapshot whose [eN] refs can be used directly in fl_act.',
@@ -129,10 +139,12 @@ export function buildServer(): McpServer {
       newWindow: z.boolean().optional().describe('User browser only: open the tab in a new window, which becomes this conversation\'s window. When this conversation already has a window, or the site is open in one, that window is used instead (the answer says so); evenIfSiteOpen forces a new window.'),
       newTab: z.boolean().optional().describe('User browser only: open a new tab instead of taking over one. Refused while the site is already open in that browser (see evenIfSiteOpen).'),
       evenIfSiteOpen: z.boolean().optional().describe('User browser only: allow one more tab of a site already open there. Only when two pages of that site have to stay open together, or when the user asked for another tab.'),
+      task: z.string().max(60).optional().describe('What this conversation is doing, in a few words of the user\'s language ("Connexion Entra", "Facture Cloudflare"). Give it with your first fl_open, and again when the task changes: the user sees it in the extension popup, next to the tabs you drive, and tells conversations apart by it.'),
       launch: z.boolean().optional().describe('User browser only. Default true: the browser profile named in browser is opened in the background when it is not open, with the Rocketwright extension of this installation loaded. false: never open it, fail instead.'),
       ...snapOpts,
     },
-  }, guard(async ({ url, browser, window, newWindow, newTab, evenIfSiteOpen, launch, text: t, max, within }) => {
+  }, guard(async ({ url, browser, window, newWindow, newTab, evenIfSiteOpen, launch, task, text: t, max, within }) => {
+    if (task && nameTask(task)) announceMine();
     const id = await openTab(url, browser, { window, newWindow, evenIfSiteOpen, launch }, !newTab);
     const from = takeReusedFrom(id);
     const reused = from ? `Tab ${id} was already yours, on ${from}: it went to this address, so that page and its refs are gone. For a second tab of the site, pass evenIfSiteOpen:true.\n` : '';

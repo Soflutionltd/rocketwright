@@ -10,6 +10,7 @@ import { maskUrl, redact, rememberUrlTokens } from './secrets.js';
 import { urlMatches, type MatchMode } from './relay-protocol.js';
 import { describeScript, dialogOverrideScript, domQuietScript, fetchScript, snapshotScript, type TargetDescriptor } from './page-scripts.js';
 import { recorder } from './recorder.js';
+import { conversationById, conversationLine, currentConversation, LOCAL } from './conversation.js';
 import type { DesktopStep } from './desktop.js';
 
 export type ActionKind =
@@ -73,7 +74,7 @@ export interface Step extends Omit<Action, 'ref'> {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const tabs = new Map<string, Page>();
 /** Last address and browser of tabs no longer driven, to tell the agent why when it calls them again, or open the page again. */
-const goneTabs = new Map<string, { url: string; browser: string }>();
+const goneTabs = new Map<string, { url: string; browser: string; owner: string }>();
 let nextTab = 1;
 
 interface ConsoleEntry { level: 'error' | 'warning' | 'info' | 'pageerror'; text: string; at: string }
@@ -88,6 +89,8 @@ interface PageState {
   window?: string;
   /** That window's name, for people ("Cloudflare"). */
   windowName?: string;
+  /** The conversation that drives the tab (see conversation.ts): no other one sees it or acts in it. */
+  owner?: string;
   /** The tab's target id in a user browser (opened or taken over by this conversation), to ask the relay where it is. */
   targetId?: string;
   viaExtension: boolean;
@@ -216,14 +219,31 @@ async function onDialog(page: Page, d: Dialog) {
   }
 }
 
-function register(page: Page, where: Driven): string {
+/** Whether a tab belongs to the conversation the current call comes from. */
+const mine = (page: Page) => (stateOf(page).owner ?? LOCAL.id) === currentConversation().id;
+
+/** Tells the user's browser who drives a tab, for its popup. Best effort: an older extension has no place for it. */
+function announce(page: Page) {
+  const s = stateOf(page);
+  if (!s.viaExtension || !s.targetId || !s.owner) return;
+  const who = conversationById(s.owner);
+  void getRelayClient()?.request('label', { key: s.browser, targetId: s.targetId, label: who ? conversationLine(who) : '' }, 5000).catch(() => {});
+}
+
+/** The agent named its task: the tabs of this conversation say so in the user's browser. */
+export function announceMine() {
+  for (const page of tabs.values()) if (!page.isClosed() && mine(page)) announce(page);
+}
+
+function register(page: Page, where: Driven, owner = currentConversation().id): string {
   for (const [id, p] of tabs) if (p === page) return id;
   const id = 't' + nextTab++;
   tabs.set(id, page);
-  Object.assign(stateOf(page), { browser: where.name, viaExtension: where.viaExtension });
+  Object.assign(stateOf(page), { browser: where.name, viaExtension: where.viaExtension, owner });
+  announce(page);
   sealIfCaptured(page);
   page.on('close', () => {
-    goneTabs.set(id, { url: page.url(), browser: stateOf(page).browser });
+    goneTabs.set(id, { url: page.url(), browser: stateOf(page).browser, owner });
     tabs.delete(id);
   });
   // A new document: the secrets filled in the previous one are gone (the agent's scripts may not be, see agentJs),
@@ -246,7 +266,8 @@ function register(page: Page, where: Driven): string {
   // A tab this page opens (a link with target=_blank, window.open) is driven at once, and told with the next answer.
   page.on('popup', (popup) => {
     if (popup.isClosed() || idOf(popup)) return;
-    const child = register(popup, where);
+    // Outside any call: the tab belongs to the conversation of the page that opened it.
+    const child = register(popup, where, owner);
     stateOf(popup).openedByAgent = true;
     (stateOf(page).popups ??= []).push(child);
   });
@@ -380,7 +401,7 @@ export function takeReusedFrom(id: string): string | undefined {
 /** The tab of this conversation showing this site in this browser, if any. */
 function ownTabOn(where: Driven, site: string): { id: string; page: Page } | null {
   for (const [id, page] of tabs) {
-    if (!page.isClosed() && stateOf(page).browser === where.name && siteOf(page.url()) === site) return { id, page };
+    if (!page.isClosed() && mine(page) && stateOf(page).browser === where.name && siteOf(page.url()) === site) return { id, page };
   }
   return null;
 }
@@ -391,12 +412,17 @@ function ownTabOn(where: Driven, site: string): { id: string; page: Page } | nul
  * did: the user's own tab of the site is taken over wherever it is, and a new one goes next to it.
  */
 const boundWindows = new Map<string, { key: string; windowId?: number }>();
+/** One entry per conversation and browser. */
+const boundKey = (where: Driven) => `${currentConversation().id}\n${where.name}`;
 
 /** A window of a user browser as the relay tells it: its id ("W7") and its name. */
 interface WindowFields { rocketwrightWindow?: string; rocketwrightWindowName?: string; targetId?: string }
 
 function setWindow(page: Page, w: WindowFields | null | undefined) {
-  if (typeof w?.targetId === 'string' && w.targetId) stateOf(page).targetId = w.targetId;
+  if (typeof w?.targetId === 'string' && w.targetId) {
+    stateOf(page).targetId = w.targetId;
+    announce(page);
+  }
   if (typeof w?.rocketwrightWindow !== 'string' || !w.rocketwrightWindow) return;
   stateOf(page).window = w.rocketwrightWindow;
   stateOf(page).windowName = w.rocketwrightWindowName || w.rocketwrightWindow;
@@ -445,7 +471,7 @@ const inWindow = (t: ListedTab, wanted: string) => {
 /** The window this conversation was told to work in, while the browser still has it: forgotten once it is closed,
  * so the conversation opens its tabs as it did before any window was named. */
 async function keptWindow(where: Driven): Promise<string | undefined> {
-  const bound = boundWindows.get(where.name);
+  const bound = boundWindows.get(boundKey(where));
   if (bound === undefined) return undefined;
   const listed = await getRelayClient()?.request('tabs', { key: where.name }, 5000).catch(() => null) as ListedTab[] | null | undefined;
   // No answer is no proof the window is gone: the extension decides when the tab opens.
@@ -457,7 +483,7 @@ async function keptWindow(where: Driven): Promise<string | undefined> {
     if (bound.windowId === undefined && typeof here[0]!.window === 'number') bound.windowId = here[0]!.window;
     return bound.key;
   }
-  boundWindows.delete(where.name);
+  boundWindows.delete(boundKey(where));
   return undefined;
 }
 
@@ -513,7 +539,7 @@ export async function openTab(url?: string, browserName?: string, placement: Pla
   }
   // A window named by the agent is where this conversation works from now on; without one, it stays in the
   // window its tabs went to before.
-  if (typeof placement.window === 'string') boundWindows.set(where.name, { key: placement.window });
+  if (typeof placement.window === 'string') boundWindows.set(boundKey(where), { key: placement.window });
   const bound = where.viaExtension && placement.window === undefined && !placement.newWindow ? await keptWindow(where) : undefined;
   const windowName = typeof placement.window === 'string' ? placement.window : bound;
   const id = await openIn(where, url, placement, reuse, wanted, windowName);
@@ -521,7 +547,7 @@ export async function openTab(url?: string, browserName?: string, placement: Pla
   if (s.viaExtension && s.window) {
     // From now on, by its id: renaming the window does not lose it. A new window becomes this conversation's window.
     if (windowName !== undefined || placement.newWindow) {
-      boundWindows.set(where.name, { key: s.window });
+      boundWindows.set(boundKey(where), { key: s.window });
       // Its browser id, from where the tab is now: a later window that takes the same number is another window.
       await keptWindow(where);
     }
@@ -682,7 +708,7 @@ export function idOf(page: Page): string | undefined {
 
 /** The pages this conversation drives in one browser. */
 export function drivenPages(browserName: string): { id: string; page: Page }[] {
-  return [...tabs].filter(([, p]) => !p.isClosed() && stateOf(p).browser === browserName).map(([id, page]) => ({ id, page }));
+  return [...tabs].filter(([, p]) => !p.isClosed() && mine(p) && stateOf(p).browser === browserName).map(([id, page]) => ({ id, page }));
 }
 
 /**
@@ -699,7 +725,7 @@ export async function openOrigins(browserName: string): Promise<string[]> {
 /** Stops driving a tab without closing it: released in a user browser, simply forgotten in the dedicated one. */
 export async function letGo(id: string) {
   const page = tabs.get(id);
-  if (!page || page.isClosed()) return;
+  if (!page || page.isClosed() || !mine(page)) return;
   if (stateOf(page).viaExtension) await releaseTab(id);
   else tabs.delete(id);
 }
@@ -710,7 +736,9 @@ export async function letGo(id: string) {
  */
 export async function reopenTab(id: string): Promise<string> {
   const live = tabs.get(id);
-  const was = live && !live.isClosed() ? { url: live.url(), browser: stateOf(live).browser } : goneTabs.get(id);
+  if (live && !live.isClosed()) assertMine(id, live);
+  const gone = goneTabs.get(id);
+  const was = live && !live.isClosed() ? { url: live.url(), browser: stateOf(live).browser } : gone && gone.owner === currentConversation().id ? gone : undefined;
   if (!was) throw new Error(`Tab ${id} was never driven by this conversation: use fl_open with the address.`);
   if (!/^https?:/.test(was.url)) throw new Error(`Tab ${id} was on ${was.url.slice(0, 80) || 'a blank page'}, which cannot be opened again: use fl_open with the address.`);
   assertAllowed(was.url);
@@ -720,7 +748,7 @@ export async function reopenTab(id: string): Promise<string> {
 /** Done with a tab replaced by a fresh one: closed when Rocketwright opened it, else given back to the user (released). */
 export async function retireTab(id: string): Promise<'closed' | 'released'> {
   const page = tabs.get(id);
-  if (!page || page.isClosed()) return 'closed';
+  if (!page || page.isClosed() || !mine(page)) return 'closed';
   if (stateOf(page).openedByAgent) {
     await page.close();
     return 'closed';
@@ -734,27 +762,37 @@ export function tabBrowser(id: string): string {
   return stateOf(getTab(id)).browser;
 }
 
+/** A tab another conversation drives is not this one's to read, act in, close or reopen. */
+function assertMine(id: string, page: Page) {
+  if (mine(page)) return;
+  const who = conversationById(stateOf(page).owner ?? LOCAL.id);
+  throw new Error(`Tab ${id} belongs to another conversation${who?.label ? ` (${conversationLine(who)})` : ''}: each conversation drives its own tabs only. List yours with fl_tabs, or open one with fl_open.`);
+}
+
 export function getTab(id: string): Page {
   const p = tabs.get(id);
   if (!p || p.isClosed()) {
-    const url = p ? p.url() : goneTabs.get(id)?.url;
+    const gone = goneTabs.get(id);
+    const url = p ? p.url() : gone && gone.owner === currentConversation().id ? gone.url : undefined;
     const why = url ? getRelayClient()?.lostReason(url) : undefined;
     if (why) throw new Error(`Tab ${id} is no longer driven: ${why}. fl_reopen {tab:"${id}"} opens its page again in a fresh tab.`);
     throw new Error(`Tab ${id} not found: closed, released by the extension after 5 minutes without use, or debugging cancelled from the browser's bar (the reason is in ~/.rocketwright/relay.log). Use fl_reopen to open its page again in a fresh tab, fl_open, or fl_adopt to take an open tab back.`);
   }
+  assertMine(id, p);
   const why = domainProblem(p.url());
   if (why) throw new Error(`Blocked: tab ${id} went to a site the agent may not work on. ${why} Close it with fl_close.`);
   return p;
 }
 
 export function listTabs(): string[] {
-  return [...tabs].filter(([, p]) => !p.isClosed())
+  return [...tabs].filter(([, p]) => !p.isClosed() && mine(p))
     .map(([id, p]) => `${id}  [${stateOf(p).browser}]  ${domainProblem(p.url()) ? '(on a site outside the allowed list: close it with fl_close)' : p.url()}`);
 }
 
 export async function closeTab(id: string) {
   const page = tabs.get(id);
   if (!page || page.isClosed()) throw new Error(`Tab ${id} not found.`);
+  assertMine(id, page);
   await page.close();
 }
 
