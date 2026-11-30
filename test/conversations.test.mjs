@@ -25,6 +25,18 @@ after(async () => {
   site.server.close();
 });
 
+test('a hub that names the conversation is asked nothing: no roots/list request reaches it', async () => {
+  // A hub offers roots too; asked for them, it could take the server for one that depends on the project.
+  let asked = 0;
+  const hub = new Client({ name: 'SomeHub', version: '1' }, { capabilities: { roots: {} } });
+  hub.setRequestHandler(ListRootsRequestSchema, async () => { asked++; return { roots: [] }; });
+  await hub.connect(new StdioClientTransport({ command: process.execPath, args: [cli], env: testEnv(), stderr: 'inherit' }));
+  const r = await hub.callTool({ name: 'fl_tabs', arguments: {}, _meta: from('h1', 'claude-code', '/Users/me/Projects/Courly') });
+  assert.equal(r.content[0].text, 'No tabs.');
+  assert.equal(asked, 0);
+  await hub.close();
+});
+
 test('a conversation sees and drives its own tabs only, and is told whose tab it may not touch', async () => {
   const courly = from('a1', 'claude-code', '/Users/me/Projects/Courly');
   const other = from('b2', 'cursor', '/Users/me/Projects/Shop');

@@ -25,7 +25,7 @@ import { slug } from './relay-protocol.js';
 import { bindVariable, describeShortcut } from './api-shortcut.js';
 import { listFlows, loadFlow, saveFlow } from './store.js';
 
-import { conversationFrom, nameTask, runAs, type ClientIdentity } from './conversation.js';
+import { conversationFrom, nameTask, ROOTS_META, runAs, SESSION_META, type ClientIdentity } from './conversation.js';
 import { VERSION } from './version.js';
 
 export { VERSION };
@@ -128,7 +128,10 @@ export function buildServer(): McpServer {
   (s as { registerTool: unknown }).registerTool = (name: unknown, cfg: unknown, handler: (...a: unknown[]) => unknown) =>
     registerTool(name, cfg, async (...a: unknown[]) => {
       const extra = a[a.length - 1] as { _meta?: Record<string, unknown>; sessionId?: string } | undefined;
-      return runAs(conversationFrom(extra?._meta, extra?.sessionId, await (self ??= identity())), () => handler(...a));
+      // A hub names the conversation itself: the connected client is then the hub, and is asked nothing (a hub may
+      // take a roots/list request for a server that depends on the project, and start one process per project).
+      const byHub = !!extra?._meta && (SESSION_META in extra._meta || ROOTS_META in extra._meta);
+      return runAs(conversationFrom(extra?._meta, extra?.sessionId, byHub ? {} : await (self ??= identity())), () => handler(...a));
     });
   // Who the connected client is, asked once, by the protocol alone: its name, and its project folders when it
   // offers them (a client that says it does and never answers is not waited for).
