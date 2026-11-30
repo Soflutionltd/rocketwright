@@ -412,7 +412,7 @@ npm run pack:extension                 # rocketwright-extension-<version>.zip
 npm run bench                          # benchmark vs Playwright MCP
 ```
 
-Publishing the extension to the Chrome Web Store goes through its API with a Google Cloud service account added in the Developer Dashboard (Settings, Service account): `CWS_SERVICE_ACCOUNT_KEY='<key JSON>' npm run publish:extension` packs the store zip, uploads it and submits it for review (`node scripts/publish-extension.mjs status` shows where the item stands). The key can also come on standard input with `--key -`; it is never written to disk.
+Publishing the extension to the Chrome Web Store goes through its API with a Google Cloud service account added in the Developer Dashboard (Settings, Service account): `CWS_SERVICE_ACCOUNT_KEY='<key JSON>' npm run publish:extension` packs the store zip, uploads it and submits it for review (`node scripts/publish-extension.mjs status` shows where the item stands). When the store takes the package but refuses to send it to review because of the item itself (its listing or its privacy answers), the command says so, leaves the upload as a draft and gives the Developer Dashboard page to fix: the API does not say which field. The key can also come on standard input with `--key -`; it is never written to disk.
 
 ## Roadmap
 

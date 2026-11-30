@@ -9,6 +9,7 @@ import { createSign } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { listingRefusal, refusalOf } from './cws-refusal.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ITEM_ID = 'amgonogobcfmneginonbkfjlbbnecchp';
@@ -62,7 +63,10 @@ async function call(token, method, path, body, headers = {}) {
   const text = await r.text();
   let j = {};
   try { j = text ? JSON.parse(text) : {}; } catch { j = { raw: text.slice(0, 300) }; }
-  if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${j.error?.message || j.raw || ''}`.trim());
+  if (!r.ok) {
+    // The refusal goes with the error: the caller may have more to say than Google's one line.
+    throw Object.assign(new Error(`${method} ${path}: ${r.status} ${j.error?.message || j.raw || ''}`.trim()), { refusal: refusalOf(j) });
+  }
   return j;
 }
 
@@ -95,5 +99,13 @@ for (let i = 0; state === 'IN_PROGRESS' && i < 60; i++) {
 }
 if (state !== 'SUCCEEDED') throw new Error(`Upload of ${zip} ended as ${state}.`);
 console.log(`Uploaded ${zip} (version ${uploaded.crxVersion || version}).`);
-await call(token, 'POST', `${item}:publish`);
+try {
+  await call(token, 'POST', `${item}:publish`);
+} catch (e) {
+  // The package is fine and the item is not: say so, and where to fix it, instead of a bare 400.
+  const told = listingRefusal(e.refusal ?? { message: '' }, uploaded.crxVersion || version, `https://chrome.google.com/webstore/devconsole/${publisher}/${ITEM_ID}/edit`);
+  if (!told) throw e;
+  console.error(told);
+  process.exit(1);
+}
 console.log(`Submitted for review. ${describe(await call(token, 'GET', `${item}:fetchStatus`))}`);
