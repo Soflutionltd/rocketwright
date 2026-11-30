@@ -331,31 +331,32 @@ async function nameWindows() {
   const wins = await chrome.windows.getAll({ windowTypes: ['normal'] });
   const tabs = await chrome.tabs.query({});
   const { windowNames: stored = {} } = await chrome.storage.session.get('windowNames');
-  const { namedWindows: saved = [], nextWindowKey = 1 } = await chrome.storage.local.get(['namedWindows', 'nextWindowKey']);
-  let next = Math.max(1, Number(nextWindowKey) || 1);
-  // Ids already handed out, saved ones included: a new window never gets an id another window had.
-  for (const x of [...Object.values(stored), ...saved]) {
-    const n = WINDOW_KEY.test(x?.key || '') ? Number(x.key.slice(1)) : 0;
-    if (n >= next) next = n + 1;
-  }
+  const { namedWindows: saved = [] } = await chrome.storage.local.get('namedWindows');
   const hosts = new Map(wins.map((w) => [w.id, hostsOf(tabs.filter((t) => t.windowId === w.id))]));
   const live = {};
   for (const w of wins) if (stored[w.id]?.key) live[w.id] = stored[w.id];
   const takenKeys = new Set(Object.values(live).map((x) => x.key.toLowerCase()));
   const taken = new Set(Object.values(live).map((x) => x.name.toLowerCase()));
+  // After a restart first: each window gets back the id and name of the window that showed these sites, when at
+  // least half of them are back, before any new window takes a number.
   for (const w of wins) {
     if (live[w.id]) continue;
     const here = new Set(hosts.get(w.id));
-    // After a restart: the id and name of the window that showed these sites, when at least half of them are back.
     const back = saved.find((x) => WINDOW_KEY.test(x.key || '') && !takenKeys.has(x.key.toLowerCase()) && !taken.has(String(x.name || '').toLowerCase())
       && x.hosts?.length && x.hosts.filter((h) => here.has(h)).length * 2 >= x.hosts.length);
-    if (back) {
-      live[w.id] = { key: back.key, name: back.name || back.key, manual: !!back.manual };
-    } else {
-      const key = `W${next++}`;
-      live[w.id] = { key, name: freeName(siteName(hosts.get(w.id)) || key, taken), manual: false };
-    }
+    if (!back) continue;
+    live[w.id] = { key: back.key, name: back.name || back.key, manual: !!back.manual };
     takenKeys.add(live[w.id].key.toLowerCase());
+    taken.add(live[w.id].name.toLowerCase());
+  }
+  // A new window gets the smallest number no open window has (W1, W2...), and keeps it while it is open.
+  for (const w of wins) {
+    if (live[w.id]) continue;
+    let n = 1;
+    while (takenKeys.has(`w${n}`)) n++;
+    const key = `W${n}`;
+    live[w.id] = { key, name: freeName(siteName(hosts.get(w.id)) || key, taken), manual: false };
+    takenKeys.add(key.toLowerCase());
     taken.add(live[w.id].name.toLowerCase());
   }
   // A window named after its id while it showed nothing takes the name of its site once it shows one.
@@ -370,7 +371,6 @@ async function nameWindows() {
   }
   await chrome.storage.session.set({ windowNames: live });
   await chrome.storage.local.set({
-    nextWindowKey: next,
     namedWindows: wins.map((w) => ({ ...live[w.id], hosts: [...new Set(hosts.get(w.id))].slice(0, 30) })),
   });
   return wins.map((w) => ({
@@ -534,7 +534,7 @@ async function handle(method, p) {
         let origin = '';
         try { origin = t.url ? new URL(t.url).origin : ''; } catch { /* chrome:// and the like */ }
         const w = named.get(t.windowId);
-        return { id: t.id, window: t.windowId, windowKey: w?.key || '', windowName: w?.name || '', origin: origin === 'null' ? '' : origin, title: t.title || '', attached: attached.has(t.id) };
+        return { id: t.id, window: t.windowId, index: t.index + 1, windowKey: w?.key || '', windowName: w?.name || '', origin: origin === 'null' ? '' : origin, title: t.title || '', attached: attached.has(t.id) };
       });
     }
     case 'windows':

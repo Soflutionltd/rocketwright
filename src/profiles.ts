@@ -275,13 +275,14 @@ export function openCommand(p: LocalProfile, o: { loadExtension?: string } = {})
   if (!p.app || platform() !== 'darwin') return null;
   const load = o.loadExtension ? [`--load-extension=${o.loadExtension}`, '--disable-features=DisableLoadExtensionCommandLineSwitch'] : [];
   // A separate instance: its own data folder, so its own process (an instance already open takes the window).
-  if (p.separate) return ['open', ['-na', p.app, '--args', `--user-data-dir=${p.dataDir}`, `--profile-directory=${p.dir}`, ...load]];
-  return ['open', ['-na', p.app, '--args', `--profile-directory=${p.dir}`, ...load]];
+  if (p.separate) return ['open', ['-gna', p.app, '--args', `--user-data-dir=${p.dataDir}`, `--profile-directory=${p.dir}`, ...load]];
+  return ['open', ['-gna', p.app, '--args', `--profile-directory=${p.dir}`, ...load]];
 }
 
 /**
- * Opens a window of this profile, only on the agent's explicit request (fl_open launch): the browser starts if needed,
- * with the extension of this installation loaded unless the store's copy is installed and on there.
+ * Opens a window of this profile in the background (open -g: the user's current app stays in front), when fl_open
+ * names a profile that is not open: the browser starts with the extension of this installation loaded unless the
+ * store's copy is installed and on there.
  */
 export function openProfile(p: LocalProfile): void {
   const ext = extensionInstall(p);

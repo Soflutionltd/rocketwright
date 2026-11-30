@@ -2,7 +2,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, adoptTab, adoptTabById, agentRanJs, reopenTab, retireTab, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWindow, type Action, type Step } from './engine.js';
+import { act, adoptTab, adoptTabById, agentRanJs, reopenTab, retireTab, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, type Action, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { getDriven } from './browser.js';
 import { actDesktop, listApps, snapshotApp, type DesktopAction } from './desktop.js';
@@ -103,30 +103,33 @@ export const SERVER_INSTRUCTIONS = [
   'Before the first browser task of a conversation, call fl_extension to see which user browsers are connected and which profiles are installed but not open.',
   '- Several user browsers connected: ask the user which one to work in (each is named after its profile or the name set in the extension, e.g. "brave-soflution"), unless they already named it. Remember the answer for the rest of the conversation.',
   '- Exactly one connected: use it, and say which one in one line.',
-  '- A user browser with several windows: each window has an id that no other window ever gets ("W7") and a name ("Cloudflare"); fl_tabs all:true lists them, fl_open and fl_adopt say which window the tab is in, and the user sees both in the extension popup. Keep to windows by their id. When the user names a window ("work in W7", "work in Docix"), pass window:"W7" to fl_open once: this conversation then stays in that window. Never pick another window than the one the user named. One task, one window: newWindow:true opens a window only once per conversation (the next ones go to it), and never while the site is already open in a window (that window is used).',
+  '- A user browser with several windows: each window has a short number that it keeps while it is open (W1, W2: the smallest number no open window has) and a name ("Cloudflare"); fl_tabs all:true lists them, and the user sees both in the extension popup. fl_open and fl_adopt answer where the tab is: "Where: brave-soflution, window 1 \"Github\" (id W1), tab 3 from the left". Tell the user that way, in their language ("navigateur Soflution, fenêtre 1, onglet 3"). Keep to windows by their id. When the user names a window ("work in window 1", "work in Docix"), pass window:"W1" to fl_open once: this conversation then stays in that window. Never pick another window than the one the user named. One task, one window: newWindow:true opens a window only once per conversation (the next ones go to it), and never while the site is already open in a window (that window is used).',
   '- None connected: right away, tell the user to install the Rocketwright extension in the browser and profile they use, and give them its link: ' + EXTENSION_URL + ' (Chrome, Edge, Brave, Arc; or Load unpacked from the release zip in <brand>://extensions with Developer mode on). Then they open its popup, check it shows "Connected to Rocketwright" with a green dot (otherwise click Connect), and optionally give the browser a name. Until one is connected, a task that needs their sessions (an account they are signed in to) waits for it; any other task runs in the dedicated "agent" browser.',
   'Never switch to another profile of the user than the one agreed, and never sign in for them by typing a password: use fl_login (their password manager) or let them sign in by hand.',
-  '- A user browser whose extension does not connect is never opened or restarted by Rocketwright: the error says why (extension off, site access "On click", extension folder moved); pass that on to the user. Use fl_open launch:true only when the user asked to open a profile that is not open.',
+  '- fl_open with a browser profile of this computer that is not open opens it by itself, in the background (the user\'s current app stays in front), with the Rocketwright extension loaded. A browser that is open but whose extension does not connect is never restarted: the error says why (extension off, site access "On click", extension folder moved); pass that on to the user.',
   'Verification codes and links sent by e-mail: when the user\'s mailbox (Gmail, Outlook on the web) is open in the same browser, use fl_mail_code (types the code into the form) or fl_mail_link (opens the link in a new tab) instead of asking the user to copy them. You never see the code. Ask the user only when the tool says no mailbox is open, or refuses.',
   'Prefer fl_adopt on a tab the user already opened (fl_tabs all:true lists them with an id: fl_adopt {browser, id}), then fl_open; batch steps in fl_act; read with fl_snapshot rather than screenshots. A tab your click opens is driven at once and named in the answer.',
   'A tab cut off by another extension (a password manager\'s frame) or where you ran JavaScript: fl_reopen opens its page in a fresh tab (fl_login does it by itself); if it gets cut off again, ask the user to set that extension\'s "Site access" to "On click".',
 ].join('\n');
 
 /** The line telling which window of the user's browser a tab is in, or nothing. */
-const windowLine = (id: string) => (tabWindow(id) ? `Window: ${tabWindow(id)}\n` : '');
+const windowLine = async (id: string) => {
+  const where = await tabWhere(id);
+  return where ? `Where: ${where}\n` : '';
+};
 
 export function buildServer(): McpServer {
   const s = new McpServer({ name: 'rocketwright', version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
 
   s.registerTool('fl_open', {
-    description: 'Open a URL in a new tab (logged-in sessions kept). In a user browser, the tab opens behind the one the user is on, so they keep working: they go to it when they want to follow. By default in the dedicated browser; set browser to drive one of the user\'s own browsers instead: a name from fl_extension ("brave-soflution"), the browser profile\'s name ("Soflution"), or a brand ("brave"). A profile of this computer that is not open, or whose extension does not connect, is never opened or restarted by itself: the call fails and says why (extension off, site access "On click", extension folder moved); launch:true opens a profile that is not open, only when the user asked for it. In a user browser, a tab already showing this address, or any tab of the same site, is taken over and brought to the address instead of opening another one. newTab is refused while the site is already open there, unless evenIfSiteOpen is set. newWindow opens a new window only when this conversation has none yet and the site is not open in a window: otherwise the tab goes to that window, and the answer says so. window picks one of its windows by id ("W7", from fl_tabs all:true): a choice of yours, so the tab opens there even when the site is open elsewhere. The answer names the window the tab is in. Returns a compact snapshot whose [eN] refs can be used directly in fl_act.',
+    description: 'Open a URL in a new tab (logged-in sessions kept). In a user browser, the tab opens behind the one the user is on, so they keep working: they go to it when they want to follow. By default in the dedicated browser; set browser to drive one of the user\'s own browsers instead: a name from fl_extension ("brave-soflution"), the browser profile\'s name ("Soflution"), or a brand ("brave"). A profile of this computer that is not open is opened by itself in the background, with the Rocketwright extension loaded (launch:false prevents it); one that is open but whose extension does not connect is never restarted: the call fails and says why (extension off, site access "On click", extension folder moved). In a user browser, a tab already showing this address, or any tab of the same site, is taken over and brought to the address instead of opening another one. newTab is refused while the site is already open there, unless evenIfSiteOpen is set. newWindow opens a new window only when this conversation has none yet and the site is not open in a window: otherwise the tab goes to that window, and the answer says so. window picks one of its open windows by id ("W1", from fl_tabs all:true): a choice of yours, so the tab opens there even when the site is open elsewhere. The answer says where the tab is: browser, window number and name, and the tab\'s place in the window counted from the left. Returns a compact snapshot whose [eN] refs can be used directly in fl_act.',
     inputSchema: {
       url: z.string(), browser: browserOpt,
-      window: z.union([z.number().int(), z.string().min(1).max(40)]).optional().describe('User browser only: the window to work in, by its id ("W7": never given to another window; fl_tabs all:true lists them, the extension popup shows it) or its name ("Github"). Once named, this conversation stays in that window: its next tabs open there without saying it again.'),
+      window: z.union([z.number().int(), z.string().min(1).max(40)]).optional().describe('User browser only: the window to work in, by its id ("W1": the window\'s number, kept while it is open; fl_tabs all:true lists them, the extension popup shows it) or its name ("Github"). Once named, this conversation stays in that window: its next tabs open there without saying it again.'),
       newWindow: z.boolean().optional().describe('User browser only: open the tab in a new window, which becomes this conversation\'s window. When this conversation already has a window, or the site is open in one, that window is used instead (the answer says so); evenIfSiteOpen forces a new window.'),
       newTab: z.boolean().optional().describe('User browser only: open a new tab instead of taking over one. Refused while the site is already open in that browser (see evenIfSiteOpen).'),
       evenIfSiteOpen: z.boolean().optional().describe('User browser only: allow one more tab of a site already open there. Only when two pages of that site have to stay open together, or when the user asked for another tab.'),
-      launch: z.boolean().optional().describe('User browser only: open the browser profile named in browser when it is not open, with the Rocketwright extension of this installation loaded. Only when the user asked for that profile to be opened.'),
+      launch: z.boolean().optional().describe('User browser only. Default true: the browser profile named in browser is opened in the background when it is not open, with the Rocketwright extension of this installation loaded. false: never open it, fail instead.'),
       ...snapOpts,
     },
   }, guard(async ({ url, browser, window, newWindow, newTab, evenIfSiteOpen, launch, text: t, max, within }) => {
@@ -134,7 +137,7 @@ export function buildServer(): McpServer {
     const from = takeReusedFrom(id);
     const reused = from ? `Tab ${id} was already yours, on ${from}: it went to this address, so that page and its refs are gone. For a second tab of the site, pass evenIfSiteOpen:true.\n` : '';
     const note = takeOpenNote(id);
-    return `Tab ${id} [${tabBrowser(id)}]\n${windowLine(id)}${note ? `${note}\n` : ''}${reused}` + (await snapshot(getTab(id), { text: t, max, within }));
+    return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}${note ? `${note}\n` : ''}${reused}` + (await snapshot(getTab(id), { text: t, max, within }));
   }));
 
   s.registerTool('fl_adopt', {
@@ -147,7 +150,7 @@ export function buildServer(): McpServer {
   }, guard(async ({ url, id: tabId, browser, text: t, max, within }) => {
     if ((url === undefined) === (tabId === undefined)) throw new Error('Give url or id (from fl_tabs all:true), one of the two.');
     const id = tabId !== undefined ? await adoptTabById(tabId, browser) : await adoptTab(url!, browser);
-    return `Tab ${id} [${tabBrowser(id)}]\n${windowLine(id)}` + (await snapshot(getTab(id), { text: t, max, within }));
+    return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}` + (await snapshot(getTab(id), { text: t, max, within }));
   }));
 
   s.registerTool('fl_act', {
@@ -581,7 +584,7 @@ export function buildServer(): McpServer {
   }));
 
   s.registerTool('fl_extension', {
-    description: 'Browsers Rocketwright can drive: the dedicated one ("agent") and every user browser where the Rocketwright extension is connected ("brave-soflution", "chrome"...), named after the browser profile or the label the user gave it in the extension, plus the profiles of this computer that are not open (fl_open with launch:true opens one, when the user asks). Several conversations can drive them at once, each sees only its own tabs. Pass the name as browser to fl_open. tabs: true also lists the tabs open in each browser (site and title), to find the window where an account is signed in.',
+    description: 'Browsers Rocketwright can drive: the dedicated one ("agent") and every user browser where the Rocketwright extension is connected ("brave-soflution", "chrome"...), named after the browser profile or the label the user gave it in the extension, plus the profiles of this computer that are not open (fl_open with that browser opens one, in the background). Several conversations can drive them at once, each sees only its own tabs. Pass the name as browser to fl_open. tabs: true also lists the tabs open in each browser (site and title), to find the window where an account is signed in.',
     inputSchema: {
       tabs: z.boolean().optional().describe('Also list the open tabs of each user browser (origin and title).'),
       browser: z.string().optional().describe('Only this browser.'),
@@ -615,7 +618,7 @@ export function buildServer(): McpServer {
         // Profiles of this computer with no connected window: fl_open opens them on demand.
         const open = new Set(relay.browsers.map((b) => `${b.key.split('-')[0]}/${slug(b.profile)}`));
         const closed = localProfiles().filter((p) => !open.has(`${p.brand}/${slug(p.name)}`) && (!browser || matchProfiles(browser, [p]).length));
-        if (closed.length) lines.push(`Not connected (fl_open with browser "<profile name>" and launch:true opens one that is not open, only if the user asks): ${closed.map((p) => `${p.brand} "${p.name}"`).join(', ')}.`);
+        if (closed.length) lines.push(`Not connected (fl_open with browser "<profile name>" opens one that is not open, in the background): ${closed.map((p) => `${p.brand} "${p.name}"`).join(', ')}.`);
         if (!relay.browsers.length) lines.push(`No user browser connected. The Rocketwright extension pairs and connects by itself once installed (relay 127.0.0.1:${config.relayPort}, version ${relay.relayVersion}).`);
         else if (browser && !list.length) lines.push(`Browser "${browser}" is not connected.`);
       }

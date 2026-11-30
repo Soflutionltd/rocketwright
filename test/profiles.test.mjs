@@ -109,36 +109,36 @@ test('a tab opens in the window the agent names, or in a new window', async () =
   await mcp.call('fl_close', { tab: inNew });
 });
 
-test('a profile that is not open is listed, never opened by itself, and fl_open says why its extension is not there', async () => {
-  assert.match(await mcp.call('fl_extension'), /Not connected \(fl_open with browser "<profile name>" and launch:true opens one that is not open, only if the user asks\): chromium "Compta"/);
-  // Without launch, nothing is opened: the agent is told how, and what to check.
-  await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'Compta' }), /chromium profile "Compta" is not open, and Rocketwright does not open a browser of the user by itself\. If the user wants it opened, call fl_open again with launch:true/);
+test('a profile that is not open is listed, opened by fl_open unless launch:false, and fl_open says why its extension is not there', async () => {
+  assert.match(await mcp.call('fl_extension'), /Not connected \(fl_open with browser "<profile name>" opens one that is not open, in the background\): chromium "Compta"/);
+  // With launch:false, nothing is opened: the agent is told how, and what to check.
+  await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'Compta', launch: false }), /chromium profile "Compta" is not open, and this call does not open browsers \(launch:false\)\. fl_open without launch:false opens it in the background/);
   // Its extension was loaded unpacked from a folder that moved (a repository renamed): the agent learns where it was, and where it is now.
   writeFileSync(join(userDataDir, 'Profile 7', 'Secure Preferences'), JSON.stringify({ extensions: { settings: { hgkglidmccenjlhdcplcpkgbadonplnb: { location: 4, path: '/nowhere/flintrail/extension' } } } }));
   nameProfiles();
-  const moved = await mcp.call('fl_open', { url: site.url, browser: 'Compta' }).then(() => '', (e) => e.message);
+  const moved = await mcp.call('fl_open', { url: site.url, browser: 'Compta', launch: false }).then(() => '', (e) => e.message);
   assert.match(moved, /loaded unpacked from \/nowhere\/flintrail\/extension, a folder that no longer holds it \(moved or renamed\)/);
   assert.ok(moved.includes(`"Load unpacked" on ${extPath.replace(/\/$/, '')}`), moved);
   // Turned off by the user.
   writeFileSync(join(userDataDir, 'Profile 7', 'Secure Preferences'), JSON.stringify({ extensions: { settings: { amgonogobcfmneginonbkfjlbbnecchp: { location: 1, path: 'amgonogobcfmneginonbkfjlbbnecchp/2.0.1', disable_reasons: [1] } } } }));
   nameProfiles();
-  await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'Compta' }), /its Rocketwright extension is turned off in chromium:\/\/extensions/);
-  // With launch: test browsers have no application to launch, Rocketwright says so instead of waiting forever.
+  await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'Compta', launch: false }), /its Rocketwright extension is turned off in chromium:\/\/extensions/);
+  // By default it is opened: test browsers have no application to launch, Rocketwright says so instead of waiting forever.
   nameProfiles();
-  await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'Compta', launch: true }), /cannot open chromium profile "Compta" by itself/);
+  await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'Compta' }), /cannot open chromium profile "Compta" by itself/);
 });
 
 test('on macOS a profile opens with its own application and profile folder', { skip: platform() !== 'darwin' }, async () => {
   const { openCommand } = await import('../dist/profiles.js');
   assert.deepEqual(
     openCommand({ brand: 'brave', dataDir: '/x', app: 'Brave Browser', dir: 'Profile 1', name: 'Soflution' }),
-    ['open', ['-na', 'Brave Browser', '--args', '--profile-directory=Profile 1']],
+    ['open', ['-gna', 'Brave Browser', '--args', '--profile-directory=Profile 1']],
   );
   assert.equal(openCommand({ brand: 'arc', dataDir: '/x', app: null, dir: 'Default', name: 'Arc' }), null);
   // Opened on the agent's request: with the extension of this installation, even where Chrome 137+ ignores --load-extension.
   assert.deepEqual(
     openCommand({ brand: 'brave', dataDir: '/x/Soflution', app: 'Brave Browser', dir: 'Default', name: 'Soflution', separate: true }, { loadExtension: '/repo/extension' }),
-    ['open', ['-na', 'Brave Browser', '--args', '--user-data-dir=/x/Soflution', '--profile-directory=Default', '--load-extension=/repo/extension', '--disable-features=DisableLoadExtensionCommandLineSwitch']],
+    ['open', ['-gna', 'Brave Browser', '--args', '--user-data-dir=/x/Soflution', '--profile-directory=Default', '--load-extension=/repo/extension', '--disable-features=DisableLoadExtensionCommandLineSwitch']],
   );
 });
 

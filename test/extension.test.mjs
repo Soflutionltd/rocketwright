@@ -139,7 +139,11 @@ test('each window has an id no other window gets and a name, and the agent works
   assert.equal(new Set(names.map((w) => w.name.toLowerCase())).size, names.length, 'no two windows share a name');
   const mine = names.find((w) => w.id === other);
   assert.match(mine.key, /^W\d+$/);
-  assert.ok(before.every((w) => Number(w.key.slice(1)) < Number(mine.key.slice(1))), 'a new window gets a new id');
+  // A new window gets the smallest number no open window has.
+  const used = new Set(before.map((w) => Number(w.key.slice(1))));
+  let smallest = 1;
+  while (used.has(smallest)) smallest++;
+  assert.equal(mine.key, `W${smallest}`, 'the smallest free number');
   // Showing no site yet, it is called by its id: never "Window 3".
   assert.equal(mine.name, mine.key);
   // The user renames it in the popup; a name another window has, or another window's id, is refused.
@@ -151,14 +155,15 @@ test('each window has an id no other window gets and a name, and the agent works
 
   // The agent works in the window it was told, by id, and stays there for its next tabs.
   const windowOf = (path) => sw.evaluate(async (u) => (await chrome.tabs.query({ url: u }))[0]?.windowId, site.url + path);
-  const label = `${mine.key} "Accounting"`;
+  const n = mine.key.slice(1);
   const first = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', window: mine.key.toLowerCase(), text: 0 });
-  assert.match(first, new RegExp(`^Tab t\\d+ \\[chromium\\]\\nWindow: ${label}\\n`));
+  // Browser, window and the tab's place counted from the left: after the window's blank tab.
+  assert.match(first, new RegExp(`^Tab t\\d+ \\[chromium\\]\\nWhere: chromium, window ${n} "Accounting" \\(id ${mine.key}\\), tab 2 from the left\\n`));
   assert.equal(await windowOf('/search'), other);
   // Renamed since: the conversation keeps to the window by its id.
   await sw.evaluate((id) => renameWindow(id, 'Books'), other);
   const next = await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', evenIfSiteOpen: true, newTab: true, text: 0 });
-  assert.match(next, new RegExp(`^Window: ${mine.key} "Books"$`, 'm'));
+  assert.match(next, new RegExp(`^Where: chromium, window ${n} "Books" \\(id ${mine.key}\\), tab 3 from the left$`, 'm'));
   assert.equal(await windowOf('/login'), other, 'the next tab follows without naming the window again');
   assert.match(await mcp.call('fl_tabs', { all: true }), new RegExp(`window ${mine.key} "Books": `));
   await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'chromium', window: 'Nowhere', evenIfSiteOpen: true, newTab: true }), new RegExp(`No window "Nowhere" \\(closed\\?\\)\\. Windows: .*${mine.key} "Books"`));
@@ -167,12 +172,12 @@ test('each window has an id no other window gets and a name, and the agent works
   await sw.evaluate((id) => chrome.windows.remove(id), other);
   // The window is gone: the conversation's next tab opens as it would have without it, with no error.
   const after = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', text: 0 });
-  assert.doesNotMatch(after, new RegExp(`Window: ${mine.key}`));
+  assert.doesNotMatch(after, new RegExp(`\\(id ${mine.key}\\)`));
   await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(after)[1] });
-  // Its id is never given to another window.
+  // Its number is free again: the next new window takes it.
   const later = await sw.evaluate(async () => (await chrome.windows.create({ focused: false, url: 'about:blank' })).id);
   const fresh = (await sw.evaluate(() => windowNames())).find((w) => w.id === later);
-  assert.ok(Number(fresh.key.slice(1)) > Number(mine.key.slice(1)));
+  assert.equal(fresh.key, mine.key);
   await sw.evaluate((id) => chrome.windows.remove(id), later);
 });
 
@@ -186,7 +191,7 @@ test('newWindow opens one window per conversation, and none for a site already o
   const key = (await sw.evaluate(() => windowNames())).find((w) => w.id === usersWindow).key;
   const reused = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', newWindow: true, text: 0 });
   assert.match(reused, new RegExp(`No new window: ${site.url.replace(/[.]/g, '\\.')} is already open in window ${key}`));
-  assert.match(reused, new RegExp(`^Window: ${key}`, 'm'));
+  assert.match(reused, new RegExp(`^Where: chromium, window ${key.slice(1)} .*\\(id ${key}\\)`, 'm'));
   assert.equal(await windowCount(), count + 1, 'no window opened');
   const tab = /Tab (t\d+)/.exec(reused)[1];
   await mcp.call('fl_release', { tab });
@@ -195,7 +200,7 @@ test('newWindow opens one window per conversation, and none for a site already o
   // Nothing open: a new window, which the conversation then keeps to; a second newWindow goes to it.
   const made = await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', newWindow: true, text: 0 });
   assert.doesNotMatch(made, /No new window/);
-  const ownKey = /^Window: (W\d+)/m.exec(made)[1];
+  const ownKey = /^Where: .*\(id (W\d+)\)/m.exec(made)[1];
   const ownWindow = await windowOf('/login');
   assert.equal(await windowCount(), count + 1);
   const second = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', newWindow: true, evenIfSiteOpen: false, text: 0 });

@@ -155,9 +155,9 @@ export function whyNotConnected(profile: LocalProfile): string {
 }
 
 /**
- * A connected browser by name. A browser profile of this computer whose extension is not connected is never opened
- * or restarted on Rocketwright's own initiative: the call fails and says why. Only launch (the agent asked, because
- * the user did) opens a profile that is not open, with the extension of this installation loaded.
+ * A connected browser by name. launch (fl_open, by default): a browser profile of this computer that is not open is
+ * opened in the background, with the extension of this installation loaded. A profile that is open but whose
+ * extension is not connected is never restarted (the user's work would be lost): the call fails and says why.
  */
 async function findOrOpen(relay: RelayClient, name: string | undefined, launch: boolean) {
   await relay.ensure();
@@ -186,17 +186,28 @@ async function findOrOpen(relay: RelayClient, name: string | undefined, launch: 
   }
   if (!launch) {
     throw new Error(
-      `${profile.brand} profile "${profile.name}"${where} is not open, and Rocketwright does not open a browser of the user by itself. ` +
-        `If the user wants it opened, call fl_open again with launch:true: it starts with the Rocketwright extension of this installation loaded (${extensionDir()}). ` +
-        `Otherwise ask the user to open it. If its extension still does not connect once open: ${whyNotConnected(profile)}${alternatives}`
+      `${profile.brand} profile "${profile.name}"${where} is not open, and this call does not open browsers (launch:false). ` +
+        `fl_open without launch:false opens it in the background, with the Rocketwright extension of this installation loaded (${extensionDir()}). ` +
+        `If its extension still does not connect once open: ${whyNotConnected(profile)}${alternatives}`
     );
   }
-  openProfile(profile);
+  try {
+    openProfile(profile);
+  } catch (e) {
+    throw new Error(`Could not open ${profile.brand} profile "${profile.name}"${where}: ${(e as Error).message}${launchHint(e as NodeJS.ErrnoException)}`);
+  }
   try {
     return await relay.waitFor(name, Math.max(config.extensionWaitMs, 45000));
   } catch {
     throw new Error(`Opened ${profile.brand} profile "${profile.name}"${where} with the Rocketwright extension loaded, but it did not connect: ${whyNotConnected(profile)}${alternatives}`);
   }
+}
+
+/** Why spawning open was refused: a sandbox around Rocketwright (McpHub "shield" forbids /usr/bin/open by default). */
+function launchHint(e: NodeJS.ErrnoException): string {
+  if (e.code !== 'EPERM' && e.code !== 'EACCES') return '';
+  return '. Rocketwright runs in a sandbox that forbids launching applications (/usr/bin/open). In McpHub, add "allowExec": ["open"] to the sandbox of the rocketwright server, ' +
+    'then restart it. Until then the user opens the browser, and its extension connects by itself.';
 }
 
 async function connectAgent(): Promise<Driven> {

@@ -404,15 +404,29 @@ class ExtensionBridge {
     else this.toView(tab.owner, event);
   }
 
+  /**
+   * Where a tab of this client is right now: its window (id and name) and its place in that window, counted from
+   * the left (1 = leftmost). null: not this client's tab, or an extension too old to say.
+   */
+  async where(client: ClientConn, targetId: string): Promise<{ windowKey: string; windowName: string; index: number } | null> {
+    if (this.legacy) return null;
+    const tab = [...this.tabsById.values()].find((t) => t.targetInfo.targetId === targetId && t.owner?.client === client);
+    if (!tab) return null;
+    const listed = await this.request('listTabs', {}, 5000) as { id?: number; index?: number; windowKey?: string; windowName?: string }[];
+    const found = Array.isArray(listed) ? listed.find((t) => t.id === tab.tabId) : undefined;
+    if (!found || typeof found.index !== 'number') return null;
+    return { windowKey: found.windowKey || '', windowName: found.windowName || '', index: found.index };
+  }
+
   /** Gives a tab the user shared (URL containing match) to this client. */
-  async claim(client: ClientConn, match: string, mode: MatchMode = 'contains', tabId?: number): Promise<{ url: string; rocketwrightWindow?: string; rocketwrightWindowName?: string } | null> {
+  async claim(client: ClientConn, match: string, mode: MatchMode = 'contains', tabId?: number): Promise<{ url: string; targetId?: string; rocketwrightWindow?: string; rocketwrightWindowName?: string } | null> {
     const view = this.viewOf(client);
     const fits = (t: Tab) => (tabId !== undefined ? t.tabId === tabId : urlMatches(String(t.targetInfo.url || ''), match, mode));
     const shared = [...this.tabsById.values()].filter((t) => !t.owner && fits(t)).at(-1);
     if (shared) {
       shared.owner = view;
       if (view.autoAttach) this.announce(shared);
-      return { url: String(shared.targetInfo.url || '') };
+      return { url: String(shared.targetInfo.url || ''), targetId: shared.targetInfo.targetId };
     }
     // Not shared: the extension may hand over a tab the user has open, as its settings allow (older extensions do not).
     if (this.legacy) return null;
@@ -427,7 +441,7 @@ class ExtensionBridge {
     if (typeof found.tabId !== 'number' || !found.targetInfo) return null;
     const tab = this.addTab(found.tabId, found.targetInfo, view);
     log(`${this.key}: tab ${found.tabId} taken over by a conversation`);
-    return { url: String(tab.targetInfo.url || ''), ...windowFields(found.window) };
+    return { url: String(tab.targetInfo.url || ''), targetId: tab.targetInfo.targetId, ...windowFields(found.window) };
   }
 
   /** The connected view of this client on this browser. */
@@ -726,6 +740,8 @@ export class ExtensionRelay {
       }
       case 'claim':
         return this.bridgeFor(p.key).claim(client, String(p.match || ''), p.mode === 'prefix' || p.mode === 'origin' ? p.mode : 'contains', typeof p.tabId === 'number' ? p.tabId : undefined);
+      case 'where':
+        return this.bridgeFor(p.key).where(client, String(p.targetId || ''));
       case 'tabs': {
         const bridge = this.bridgeFor(p.key);
         if (bridge.legacy) throw new Error(`${bridge.key}: extension ${bridge.info.version} cannot list its tabs, reload it to update.`);

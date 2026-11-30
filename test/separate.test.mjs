@@ -74,7 +74,7 @@ test('a profile is copied into an instance of its own, the original kept and ren
     const found = matchProfiles('Soflution', localProfiles());
     assert.equal(found.length, 1);
     assert.equal(found[0].separate, true);
-    assert.deepEqual(openCommand(found[0]), ['open', ['-na', 'Brave Browser', '--args', `--user-data-dir=${target}`, '--profile-directory=Default']]);
+    assert.deepEqual(openCommand(found[0]), ['open', ['-gna', 'Brave Browser', '--args', `--user-data-dir=${target}`, '--profile-directory=Default']]);
   } finally {
     process.env.HOME = saved;
   }
@@ -98,7 +98,7 @@ test('an instance Flintrail made before the rename is still found and opened, an
     assert.ok(separateInstancesDirs().includes(join(home, 'Library/Application Support/Flintrail/Browsers')));
     const found = localProfiles().filter((p) => p.separate && p.name === 'Soflution');
     assert.equal(found.length, 1);
-    assert.deepEqual(openCommand(found[0]), ['open', ['-na', 'Brave Browser', '--args', `--user-data-dir=${old}`, '--profile-directory=Default']]);
+    assert.deepEqual(openCommand(found[0]), ['open', ['-gna', 'Brave Browser', '--args', `--user-data-dir=${old}`, '--profile-directory=Default']]);
   } finally {
     process.env.HOME = saved;
     if (savedDir !== undefined) process.env.ROCKETWRIGHT_INSTANCES_DIR = savedDir;

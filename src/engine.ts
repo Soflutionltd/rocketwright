@@ -88,6 +88,8 @@ interface PageState {
   window?: string;
   /** That window's name, for people ("Cloudflare"). */
   windowName?: string;
+  /** The tab's target id in a user browser (opened or taken over by this conversation), to ask the relay where it is. */
+  targetId?: string;
   viaExtension: boolean;
   /**
    * The agent ran JavaScript in this tab. Kept for the tab's whole life: a window it opened from the page
@@ -296,7 +298,7 @@ export interface Placement {
   evenIfSiteOpen?: boolean;
   /** The address about to be opened: the new tab goes next to the user's tabs of that site. */
   near?: string;
-  /** A browser profile of this computer that is not open may be opened for this tab (the user asked for it). */
+  /** A browser profile of this computer that is not open is opened for this tab, in the background (default true; false: never). */
   launch?: boolean;
 }
 
@@ -388,12 +390,13 @@ function ownTabOn(where: Driven, site: string): { id: string; page: Page } | nul
  * Docix"): its next tabs open there without naming it again. Until a window is named, tabs open as they always
  * did: the user's own tab of the site is taken over wherever it is, and a new one goes next to it.
  */
-const boundWindows = new Map<string, string>();
+const boundWindows = new Map<string, { key: string; windowId?: number }>();
 
 /** A window of a user browser as the relay tells it: its id ("W7") and its name. */
-interface WindowFields { rocketwrightWindow?: string; rocketwrightWindowName?: string }
+interface WindowFields { rocketwrightWindow?: string; rocketwrightWindowName?: string; targetId?: string }
 
 function setWindow(page: Page, w: WindowFields | null | undefined) {
+  if (typeof w?.targetId === 'string' && w.targetId) stateOf(page).targetId = w.targetId;
   if (typeof w?.rocketwrightWindow !== 'string' || !w.rocketwrightWindow) return;
   stateOf(page).window = w.rocketwrightWindow;
   stateOf(page).windowName = w.rocketwrightWindowName || w.rocketwrightWindow;
@@ -404,10 +407,31 @@ export function windowLabel(key: string, name?: string): string {
   return name && name.toLowerCase() !== key.toLowerCase() ? `${key} "${name}"` : key;
 }
 
-/** The window a tab is in (W7 "Cloudflare"): '' in the dedicated browser, or with an extension that names none. */
-export function tabWindow(id: string): string {
-  const s = stateOf(getTab(id));
-  return s.window ? windowLabel(s.window, s.windowName) : '';
+/** "window 1" for W1, the id itself for any other (a name given by an extension of 2.2.0). */
+function windowWords(key: string, name?: string): string {
+  const n = /^w(\d+)$/i.exec(key)?.[1];
+  const own = name && name.toLowerCase() !== key.toLowerCase() ? ` "${name}"` : '';
+  return n ? `window ${n}${own} (id ${key.toUpperCase()})` : `window ${windowLabel(key, name)}`;
+}
+
+/**
+ * Where a tab is, for people: browser, window, and the tab's place in it counted from the left, as of now
+ * ("brave-soflution, window 1 \"Github\" (id W1), tab 3 from the left"). '' in the dedicated browser. Without an
+ * answer from the extension (older, or a tab opened by a click), the window known when the tab was opened.
+ */
+export async function tabWhere(id: string): Promise<string> {
+  const page = getTab(id);
+  const s = stateOf(page);
+  if (!s.viaExtension) return '';
+  const now = s.targetId
+    ? await getRelayClient()?.request('where', { key: s.browser, targetId: s.targetId }, 5000).catch(() => null) as { windowKey?: string; windowName?: string; index?: number } | null | undefined
+    : null;
+  if (now?.windowKey) {
+    s.window = now.windowKey;
+    s.windowName = now.windowName || now.windowKey;
+    return `${s.browser}, ${windowWords(now.windowKey, now.windowName)}, tab ${now.index} from the left`;
+  }
+  return s.window ? `${s.browser}, ${windowWords(s.window, s.windowName)}` : '';
 }
 
 /** A tab of a user browser as the extension lists it. */
@@ -421,11 +445,18 @@ const inWindow = (t: ListedTab, wanted: string) => {
 /** The window this conversation was told to work in, while the browser still has it: forgotten once it is closed,
  * so the conversation opens its tabs as it did before any window was named. */
 async function keptWindow(where: Driven): Promise<string | undefined> {
-  const kept = boundWindows.get(where.name);
-  if (kept === undefined) return undefined;
+  const bound = boundWindows.get(where.name);
+  if (bound === undefined) return undefined;
   const listed = await getRelayClient()?.request('tabs', { key: where.name }, 5000).catch(() => null) as ListedTab[] | null | undefined;
   // No answer is no proof the window is gone: the extension decides when the tab opens.
-  if (!Array.isArray(listed) || listed.some((t) => inWindow(t, kept))) return kept;
+  if (!Array.isArray(listed)) return bound.key;
+  // The browser's own window id is never reused while it runs, a window number is (the smallest free one): once
+  // the window is known, a new window that took its number is not this conversation's window.
+  const here = listed.filter((t) => inWindow(t, bound.key) && (bound.windowId === undefined || t.window === bound.windowId));
+  if (here.length) {
+    if (bound.windowId === undefined && typeof here[0]!.window === 'number') bound.windowId = here[0]!.window;
+    return bound.key;
+  }
   boundWindows.delete(where.name);
   return undefined;
 }
@@ -460,7 +491,7 @@ async function siteOpenIn(where: Driven, site: string): Promise<boolean> {
 
 /** Opens a tab in the named browser (see getDriven), optionally on a URL. */
 export async function openTab(url?: string, browserName?: string, placement: Placement = {}, reuse = true): Promise<string> {
-  const where = await getDriven(browserName, { launch: placement.launch });
+  const where = await getDriven(browserName, { launch: placement.launch !== false });
   if ((placement.window !== undefined || placement.newWindow) && !where.viaExtension) {
     throw new Error('window and newWindow apply to the user\'s browsers only (set browser, see fl_extension).');
   }
@@ -482,14 +513,18 @@ export async function openTab(url?: string, browserName?: string, placement: Pla
   }
   // A window named by the agent is where this conversation works from now on; without one, it stays in the
   // window its tabs went to before.
-  if (typeof placement.window === 'string') boundWindows.set(where.name, placement.window);
+  if (typeof placement.window === 'string') boundWindows.set(where.name, { key: placement.window });
   const bound = where.viaExtension && placement.window === undefined && !placement.newWindow ? await keptWindow(where) : undefined;
   const windowName = typeof placement.window === 'string' ? placement.window : bound;
   const id = await openIn(where, url, placement, reuse, wanted, windowName);
   const s = stateOf(getTab(id));
   if (s.viaExtension && s.window) {
     // From now on, by its id: renaming the window does not lose it. A new window becomes this conversation's window.
-    if (windowName !== undefined || placement.newWindow) boundWindows.set(where.name, s.window);
+    if (windowName !== undefined || placement.newWindow) {
+      boundWindows.set(where.name, { key: s.window });
+      // Its browser id, from where the tab is now: a later window that takes the same number is another window.
+      await keptWindow(where);
+    }
   }
   if (said) openNotes.set(id, said);
   return id;

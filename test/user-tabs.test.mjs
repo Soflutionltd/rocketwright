@@ -61,7 +61,7 @@ test('fl_tabs all lists the user\'s open tabs with an id, and fl_adopt takes one
   const id = Number(/#(\d+)/.exec(line)[1]);
   await assert.rejects(mcp.call('fl_adopt', { browser: 'chromium', id, url: '/search' }), /Give url or id/);
   const snap = await mcp.call('fl_adopt', { browser: 'chromium', id, text: 0 });
-  assert.match(snap, /^Tab (t\d+) \[chromium\]\nWindow: W\d+(?: "[^"]+")?\nURL: .*\/search\?user=1/);
+  assert.match(snap, /^Tab (t\d+) \[chromium\]\nWhere: chromium, window \d+(?: "[^"]+")? \(id W\d+\), tab \d+ from the left\nURL: .*\/search\?user=1/);
   const tab = /Tab (t\d+)/.exec(snap)[1];
   const after = await mcp.call('fl_tabs', { browser: 'chromium' });
   assert.match(after, new RegExp(`Driven by you:\\n  ${tab}  \\[chromium\\]  .*\\/search\\?user=1`));
