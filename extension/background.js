@@ -35,18 +35,42 @@ async function setStatus(status, detail = '') {
   refreshBadge();
 }
 
+// The badge of each window shows that window's number ("1" for W1), so the user sees at a glance which window an
+// agent means by "window 1"; the tooltip adds its name and how many tabs are driven. A recording shows REC
+// everywhere instead, and a browser that is not connected shows nothing.
 async function refreshBadge() {
   const { status, recording } = await store.get(['status', 'recording']);
+  const connected = status === 'connected' && !recording;
+  const tabs = await chrome.tabs.query({});
+  const wins = connected ? new Map((await windowNames()).map((w) => [w.id, w])) : new Map();
+  for (const t of tabs) {
+    const w = wins.get(t.windowId);
+    const n = w && WINDOW_KEY.test(w.key) ? w.key.slice(1) : null;
+    // null: this tab shows the badge of the whole browser again.
+    chrome.action.setBadgeText({ tabId: t.id, text: n }).catch(() => {});
+    chrome.action.setTitle({ tabId: t.id, title: n ? `Rocketwright: window ${n}${w.name !== w.key ? ` "${w.name}"` : ''}, ${attached.size} tab${attached.size === 1 ? '' : 's'} driven` : null }).catch(() => {});
+  }
   if (recording) {
     chrome.action.setBadgeBackgroundColor({ color: '#E5262B' });
     chrome.action.setBadgeText({ text: 'REC' });
   } else if (status === 'connected') {
     chrome.action.setBadgeBackgroundColor({ color: '#FF6A1A' });
-    chrome.action.setBadgeText({ text: attached.size ? String(attached.size) : 'ON' });
+    chrome.action.setBadgeText({ text: 'ON' });
   } else {
     chrome.action.setBadgeText({ text: '' });
   }
 }
+
+// A tab opened, moved to another window, or loading a page (the browser then forgets the tab's own badge) takes
+// the number of the window it is in. Many at once (a session restored) make one pass.
+let badgeSoon = null;
+function refreshBadgeSoon() {
+  if (badgeSoon) return;
+  badgeSoon = setTimeout(() => { badgeSoon = null; refreshBadge(); }, 200);
+}
+chrome.tabs.onCreated.addListener(refreshBadgeSoon);
+chrome.tabs.onAttached.addListener(refreshBadgeSoon);
+chrome.tabs.onUpdated.addListener((_tabId, change) => { if (change.status) refreshBadgeSoon(); });
 
 function send(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
@@ -878,7 +902,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       case 'setWindowName':
         try {
-          return reply({ name: await renameWindow(msg.windowId, msg.name), text: 'Saved.' });
+          const name = await renameWindow(msg.windowId, msg.name);
+          refreshBadge();
+          return reply({ name, text: 'Saved.' });
         } catch (e) {
           return reply({ text: `Error: ${e.message}` });
         }

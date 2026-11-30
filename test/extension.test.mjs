@@ -160,6 +160,9 @@ test('each window has an id no other window gets and a name, and the agent works
   // Browser, window and the tab's place counted from the left: after the window's blank tab.
   assert.match(first, new RegExp(`^Tab t\\d+ \\[chromium\\]\\nWhere: chromium, window ${n} "Accounting" \\(id ${mine.key}\\), tab 2 from the left\\n`));
   assert.equal(await windowOf('/search'), other);
+  // The extension's icon shows the window's number on the tabs of that window.
+  const badgeOf = (path) => sw.evaluate(async (u) => chrome.action.getBadgeText({ tabId: (await chrome.tabs.query({ url: u }))[0].id }), site.url + path);
+  await waitFor(async () => (await badgeOf('/search')) === n);
   // Renamed since: the conversation keeps to the window by its id.
   await sw.evaluate((id) => renameWindow(id, 'Books'), other);
   const next = await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', evenIfSiteOpen: true, newTab: true, text: 0 });
