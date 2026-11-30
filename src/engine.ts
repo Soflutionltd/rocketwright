@@ -10,8 +10,9 @@ import { maskUrl, redact, rememberUrlTokens } from './secrets.js';
 import { urlMatches, type MatchMode } from './relay-protocol.js';
 import { describeScript, dialogOverrideScript, domQuietScript, fetchScript, snapshotScript, type TargetDescriptor } from './page-scripts.js';
 import { recorder } from './recorder.js';
-import { conversationById, conversationLine, currentConversation, LOCAL } from './conversation.js';
+import { conversationById, conversationLine, currentConversation, LOCAL, runAs, type Conversation } from './conversation.js';
 import type { DesktopStep } from './desktop.js';
+import { holdsState } from './hub.js';
 
 export type ActionKind =
   | 'click' | 'dblclick' | 'hover' | 'drag' | 'fill' | 'type' | 'select' | 'check' | 'uncheck' | 'press' | 'download' | 'upload'
@@ -241,13 +242,14 @@ function register(page: Page, where: Driven, owner = currentConversation().id): 
   for (const [id, p] of tabs) if (p === page) return id;
   const id = 't' + nextTab++;
   tabs.set(id, page);
+  holdsState(true);
   Object.assign(stateOf(page), { browser: where.name, viaExtension: where.viaExtension, owner });
   announce(page);
   sealIfCaptured(page);
   page.on('close', () => {
     // Its owner at that moment: a tab may have gone to another conversation since (see takeFromQuiet).
     goneTabs.set(id, { url: page.url(), browser: stateOf(page).browser, owner: stateOf(page).owner ?? owner });
-    tabs.delete(id);
+    forgetTab(id);
   });
   // A new document: the secrets filled in the previous one are gone (the agent's scripts may not be, see agentJs),
   // unless a secret was just captured from or pasted into this site: the next page may show it again.
@@ -728,7 +730,7 @@ export async function releaseTab(id: string) {
     await cdp.detach().catch(() => {});
   }
   for (let i = 0; i < 50 && !page.isClosed(); i++) await new Promise((r) => setTimeout(r, 100));
-  tabs.delete(id);
+  forgetTab(id);
 }
 
 /** The id this conversation drives a page under, if it does. */
@@ -758,7 +760,26 @@ export async function letGo(id: string) {
   const page = tabs.get(id);
   if (!page || page.isClosed() || !mine(page)) return;
   if (stateOf(page).viaExtension) await releaseTab(id);
-  else tabs.delete(id);
+  else forgetTab(id);
+}
+
+/** A tab is no longer driven. With none left, Rocketwright holds nothing a hub should keep it alive for. */
+function forgetTab(id: string) {
+  tabs.delete(id);
+  holdsState(tabs.size > 0);
+}
+
+/**
+ * A conversation has ended (its hub says so): its tabs are let go now, as when they are replaced. Those Rocketwright
+ * opened are closed, those of the user are given back, and no one waits config.orphanMs to take them over.
+ */
+export async function endConversation(conversation: Conversation): Promise<void> {
+  await runAs(conversation, async () => {
+    for (const [id, page] of [...tabs]) {
+      if (page.isClosed() || !mine(page)) continue;
+      await retireTab(id).catch((e) => console.error(`rocketwright: tab ${id} of an ended conversation was not let go: ${(e as Error).message}`));
+    }
+  });
 }
 
 /**

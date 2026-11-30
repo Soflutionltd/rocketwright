@@ -146,6 +146,27 @@ Windows: every window has a short number, the smallest that no open window has (
 
 Several conversations at once. Launched by your agent app (one Rocketwright per conversation) or over HTTP (one MCP session each), conversations are already apart, and each is named by the MCP protocol alone: the app's name (`clientInfo`) and its project folder (`roots/list`). Behind a hub that runs one Rocketwright for all your agents, the hub says which conversation each tool call comes from, in the call's `_meta`: `com.soflution.mcphub/session` (`{ "id": "...", "client": "claude-code" }`, any hub may send it; McpHub does), else the project folder in `com.soflution.mcphub/roots` (a `roots/list` answer). A conversation sees and drives its own tabs only: another one's tab is refused, with the name of the conversation it belongs to. The agent names its task (`fl_open` with `task: "Entra sign-in"`), and the popup lists *Who drives what*: for each driven tab, the conversation (`Claude Code · Courly: Entra sign-in`), the window, the tab's place from the left and the site; a click goes to the tab. A recording (`fl_record_start`) and the captured requests (`fl_network`) belong to the conversation that made them. A tab stays with its conversation while it works: another one that asks for it by id (`fl_adopt`) gets it only once that conversation has released it or been quiet for 5 minutes (`ROCKETWRIGHT_ORPHAN_MS`), which is how a conversation whose agent restarted finds its tabs again. This keeps agents out of each other's way; it is not a security boundary, since the caller states who it is.
 
+Behind a hub. A hub that runs one Rocketwright for every agent can do three more things for it, each offered in the `experimental` capabilities of its `initialize` (McpHub's keys; any hub may speak them, and without them Rocketwright works as described above):
+
+- **It keeps Rocketwright alive while tabs are driven** (`com.soflution.mcphub/state`). Rocketwright sends `notifications/com.soflution.mcphub/state` with `holdsState: true` at its first driven tab and `false` when the last one is gone, so a hub that stops idle servers does not stop it, and lose every conversation's tabs, in between.
+- **It says when a conversation has ended** (`com.soflution.mcphub/session`, which Rocketwright asks for in its own capabilities). On `notifications/com.soflution.mcphub/session/closed`, that conversation's tabs are let go at once: those Rocketwright opened are closed, those of yours are given back, instead of staying held for 5 minutes.
+- **It opens the browser for Rocketwright** (`com.soflution.mcphub/launch`), when a sandbox forbids Rocketwright to. Rocketwright asks the hub for the entry whose `app` is the browser's, with the arguments it would have used itself. In McpHub, that is a `launch` list on the rocketwright server; write the folder of your installation in place of the `--load-extension` one (`fl_extension` prints it):
+
+```json
+"launch": {
+  "brave": {
+    "app": "Brave Browser",
+    "args": [
+      "--profile-directory=*",
+      "--load-extension=/path/to/rocketwright/extension",
+      "--disable-features=DisableLoadExtensionCommandLineSwitch"
+    ]
+  }
+}
+```
+
+A browser instance of its own (a separate data folder) also needs `"--user-data-dir=~/Library/Application Support/Rocketwright/Browsers/*"`. With no entry for a browser, Rocketwright runs `open` itself as before.
+
 Rocketwright never restarts one of your browsers. When an open profile's extension is not connected, `fl_open` and `fl_adopt` fail and say why, from that profile's own preferences (read only): the extension is not installed, turned off, loaded unpacked from a folder that moved (with the folder it should be loaded from now), or set to *Site access: On click*. A profile of this computer that is not open (`fl_extension` lists them) is opened by `fl_open` when it names it (`launch: false` prevents it): on macOS the browser starts in the background (`open -g`, your current app stays in front) on that profile with the Rocketwright extension of this installation loaded (`--load-extension`, which Chrome 137 and later otherwise ignore), unless the Chrome Web Store copy is installed and on there. Instances made by `flintrail --separate-profile` (in `~/Library/Application Support/Flintrail/Browsers`) are still found.
 
 Your open tabs: `fl_tabs` with `all: true` (or `browser`) lists the tabs open in your browsers, driven or not (site and title, never the full address) with an `#id`, and `fl_adopt` with `browser` and `id` takes one directly. A tab the agent's click opens (a link with `target="_blank"`, `window.open`) is driven at once by the same conversation and named in the answer, its one-time parts masked.
@@ -335,7 +356,7 @@ Each recorded step stores a fingerprint, not a fragile selector: test id, stable
 - A tab with any `fl_mock` rule counts as one the agent ran JavaScript in: a fake answer can carry a script, and a blocked one changes what a sign-in form does. `fl_login` and `fl_paste_secret` refuse it for the rest of its life. Rules are matched on the masked address and stand aside while Rocketwright fills a secret in the tab.
 - `fl_login` fills but never sends a form marked to send by GET: the password would land in the page address.
 - `fl_mail_code` and `fl_mail_link` never return a code or a token: the code is masked everywhere from the moment it is read, and only typed in a one-time code field of the sender's own site, over HTTPS; a link is only followed to the sender's organisation, and its tab is closed again if it lands elsewhere.
-- Rocketwright never restarts a browser of yours. It opens one that is closed only when `fl_open` names it, in the background (`launch: false` prevents it). Under McpHub's "shield" sandbox, opening needs `"allowExec": ["open"]` in the rocketwright server's sandbox.
+- Rocketwright never restarts a browser of yours. It opens one that is closed only when `fl_open` names it, in the background (`launch: false` prevents it). Under a hub's sandbox Rocketwright cannot run `open` itself: with McpHub, give the rocketwright server a `launch` list naming the browser (see *Behind a hub* above), and McpHub opens it for Rocketwright; `"allowExec": ["open"]` in its sandbox works too, but allows it to open anything.
 - Flows are plain JSON in `~/.rocketwright/flows`, easy to review and version.
 - The HTTP transport requires a bearer token (constant-time comparison) and binds to `127.0.0.1` by default.
 - `eval` and `request` run inside the page with the page's own privileges, nothing more.

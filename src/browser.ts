@@ -192,7 +192,7 @@ async function findOrOpen(relay: RelayClient, name: string | undefined, launch: 
     );
   }
   try {
-    openProfile(profile);
+    await openProfile(profile);
   } catch (e) {
     throw new Error(`Could not open ${profile.brand} profile "${profile.name}"${where}: ${(e as Error).message}${launchHint(e as NodeJS.ErrnoException)}`);
   }
@@ -206,8 +206,9 @@ async function findOrOpen(relay: RelayClient, name: string | undefined, launch: 
 /** Why spawning open was refused: a sandbox around Rocketwright (McpHub "shield" forbids /usr/bin/open by default). */
 function launchHint(e: NodeJS.ErrnoException): string {
   if (e.code !== 'EPERM' && e.code !== 'EACCES') return '';
-  return '. Rocketwright runs in a sandbox that forbids launching applications (/usr/bin/open). In McpHub, add "allowExec": ["open"] to the sandbox of the rocketwright server, ' +
-    'then restart it. Until then the user opens the browser, and its extension connects by itself.';
+  return '. Rocketwright runs in a sandbox that forbids launching applications (/usr/bin/open). In McpHub, give the rocketwright server a "launch" list naming this browser ' +
+    '(McpHub then opens it for Rocketwright, and nothing else), or add "allowExec": ["open"] to its sandbox, then restart it. ' +
+    'Until then the user opens the browser, and its extension connects by itself.';
 }
 
 async function connectAgent(): Promise<Driven> {

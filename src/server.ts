@@ -2,7 +2,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, adoptTab, announceMine, adoptTabById, agentRanJs, reopenTab, retireTab, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, type Action, type Step } from './engine.js';
+import { act, endConversation, adoptTab, announceMine, adoptTabById, agentRanJs, reopenTab, retireTab, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, type Action, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { getDriven } from './browser.js';
 import { actDesktop, listApps, snapshotApp, type DesktopAction } from './desktop.js';
@@ -25,7 +25,8 @@ import { slug } from './relay-protocol.js';
 import { bindVariable, describeShortcut } from './api-shortcut.js';
 import { listFlows, loadFlow, saveFlow } from './store.js';
 
-import { conversationFrom, nameTask, ROOTS_META, runAs, SESSION_META, type ClientIdentity } from './conversation.js';
+import { conversationById, conversationFrom, forgetConversation, nameTask, ROOTS_META, runAs, SESSION_META, type ClientIdentity } from './conversation.js';
+import { attachHub } from './hub.js';
 import { VERSION } from './version.js';
 
 export { VERSION };
@@ -122,6 +123,11 @@ const windowLine = async (id: string) => {
 
 export function buildServer(): McpServer {
   const s = new McpServer({ name: 'rocketwright', version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
+  // Behind a hub: told when a conversation has ended, its tabs are let go at once (see hub.ts).
+  attachHub(s, (sessionId) => {
+    const ended = conversationById(`session:${sessionId}`);
+    if (ended) void endConversation(ended).finally(() => forgetConversation(ended.id));
+  });
   // Every tool runs as the conversation its call comes from (see conversation.ts): the last argument of a handler
   // is the call's context, whether the tool takes arguments or not.
   const registerTool = s.registerTool.bind(s) as (...a: unknown[]) => unknown;

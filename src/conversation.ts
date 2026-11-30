@@ -36,6 +36,11 @@ export function conversationById(id: string): Conversation | undefined {
   return id === LOCAL.id ? LOCAL : known.get(id);
 }
 
+/** A conversation that has ended: its name is free again, and its id starts afresh if it ever calls back. */
+export function forgetConversation(id: string) {
+  known.delete(id);
+}
+
 export function runAs<T>(conversation: Conversation, fn: () => T): T {
   conversation.lastCall = Date.now();
   return store.run(conversation, fn);

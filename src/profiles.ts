@@ -10,6 +10,7 @@ import { homedir, platform } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { slug } from './relay-protocol.js';
+import { launchViaHub } from './hub.js';
 
 /** ID fixed by the "key" in extension/manifest.json (unpacked and packed builds). */
 export const EXTENSION_ID = 'hgkglidmccenjlhdcplcpkgbadonplnb';
@@ -273,25 +274,33 @@ export function extensionInstall(p: LocalProfile): ExtensionInstall {
  */
 export function openCommand(p: LocalProfile, o: { loadExtension?: string } = {}): [string, string[]] | null {
   if (!p.app || platform() !== 'darwin') return null;
+  return ['open', ['-gna', p.app, '--args', ...browserArgs(p, o)]];
+}
+
+/** The arguments the browser itself is started with, whoever starts it (Rocketwright with open, or a hub). */
+export function browserArgs(p: LocalProfile, o: { loadExtension?: string } = {}): string[] {
   const load = o.loadExtension ? [`--load-extension=${o.loadExtension}`, '--disable-features=DisableLoadExtensionCommandLineSwitch'] : [];
   // A separate instance: its own data folder, so its own process (an instance already open takes the window).
-  if (p.separate) return ['open', ['-gna', p.app, '--args', `--user-data-dir=${p.dataDir}`, `--profile-directory=${p.dir}`, ...load]];
-  return ['open', ['-gna', p.app, '--args', `--profile-directory=${p.dir}`, ...load]];
+  return [...(p.separate ? [`--user-data-dir=${p.dataDir}`] : []), `--profile-directory=${p.dir}`, ...load];
 }
 
 /**
  * Opens a window of this profile in the background (open -g: the user's current app stays in front), when fl_open
  * names a profile that is not open: the browser starts with the extension of this installation loaded unless the
- * store's copy is installed and on there.
+ * store's copy is installed and on there. Behind a hub that offers to open this browser (Rocketwright in a sandbox
+ * cannot run open), the hub is asked; else Rocketwright runs open itself, and a refusal to run it is thrown.
  */
-export function openProfile(p: LocalProfile): void {
+export async function openProfile(p: LocalProfile): Promise<void> {
   const ext = extensionInstall(p);
   const dir = extensionDir();
   const fromStore = ext.status === 'ok' && !!ext.store;
   if (!fromStore && !existsSync(join(dir, 'manifest.json'))) throw new Error(`The Rocketwright extension folder of this installation is missing (${dir}): reinstall Rocketwright. Nothing was opened.`);
-  const cmd = openCommand(p, fromStore ? {} : { loadExtension: dir });
-  if (!cmd) throw new Error(`Rocketwright cannot open ${p.brand} profile "${p.name}" by itself on this system: open it, the extension then connects.`);
+  const load = fromStore ? {} : { loadExtension: dir };
+  const cmd = openCommand(p, load);
+  if (!cmd || !p.app) throw new Error(`Rocketwright cannot open ${p.brand} profile "${p.name}" by itself on this system: open it, the extension then connects.`);
+  if (await launchViaHub(p.app, browserArgs(p, load))) return;
   const child = spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore' });
-  child.on('error', (e) => console.error(`rocketwright: could not open ${p.brand} profile "${p.name}": ${e.message}`));
+  // A refused spawn (EPERM under a sandbox) comes as an event, not as an exception: wait for one or the other.
+  await new Promise<void>((started, refused) => { child.once('spawn', started); child.once('error', refused); });
   child.unref();
 }
