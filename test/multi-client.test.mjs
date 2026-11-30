@@ -99,6 +99,25 @@ test('two conversations drive the same browser, each sees only its own tabs', as
   await b.call('fl_close', { tab: tb });
 });
 
+test('a conversation kept to a list of sites closes no tab outside it, even by its id', async () => {
+  // Same relay, same browser: this conversation's user allowed one site only, and the tab is on another.
+  const kept = await connect({ ...env, ROCKETWRIGHT_ALLOWED_DOMAINS: 'example.com' });
+  const own = await ctx.newPage();
+  await own.goto(site.url + '/details');
+  const id = await sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, site.url + '/details');
+  await assert.rejects(kept.call('fl_close', { id, browser: 'chromium' }), /Blocked: tab #\d+ of chromium is not the agent's to close\. 127\.0\.0\.1 is outside the sites the user allowed/);
+  assert.ok(!own.isClosed());
+  // Nor takes it by its name, and the error names no tab outside the list.
+  const tabName = await sw.evaluate(async (tid) => (await tabNames())[tid].name, id);
+  const refused = await kept.call('fl_adopt', { name: tabName, browser: 'chromium' }).then(() => '', (e) => e.message);
+  assert.match(refused, new RegExp(`No tab "${tabName.replace(/[.]/g, '\\.')}" in chromium`));
+  assert.ok(!refused.includes(`"${tabName}",`) && !refused.endsWith(`"${tabName}".`), refused);
+  // A conversation with no such list closes it.
+  assert.match(await a.call('fl_close', { id, browser: 'chromium' }), /Tab #\d+ of chromium closed\./);
+  await waitFor(async () => own.isClosed());
+  await kept.client.close();
+});
+
 test('a tab the user shares goes to the first conversation that adopts it', async () => {
   await sw.evaluate(async (url) => {
     const tab = await chrome.tabs.create({ url, active: false });

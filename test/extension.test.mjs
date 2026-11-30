@@ -87,8 +87,11 @@ test('the extension pairs by itself and is listed by name', async () => {
 test('the popup shows the browser\'s name, ready to change, and a name typed whole is kept as it is', async () => {
   const popup = await ctx.newPage();
   await popup.goto(`chrome-extension://${new URL(sw.url()).host}/popup.html`);
-  await popup.waitForFunction(() => document.getElementById('label').value !== '');
-  assert.equal(await popup.inputValue('#label'), 'chromium');
+  // Neither a name typed by the user nor a profile name: agents only see the brand, so the popup asks for a name
+  // instead of showing "chromium" as if it were one.
+  await popup.waitForFunction(() => document.getElementById('labelCard').classList.contains('ask'));
+  assert.equal(await popup.inputValue('#label'), '');
+  assert.match(await popup.textContent('#nameInfo'), /no name yet: agents only see "chromium"/);
   await popup.close();
   const rename = async (label, expected) => {
     await sw.evaluate(async (l) => { await chrome.storage.local.set({ label: l }); ws?.close(); ws = null; await connect(); }, label);
@@ -158,7 +161,7 @@ test('each window has an id no other window gets and a name, and the agent works
   const n = mine.key.slice(1);
   const first = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', window: mine.key.toLowerCase(), text: 0 });
   // Browser, window and the tab's place counted from the left: after the window's blank tab.
-  assert.match(first, new RegExp(`^Tab t\\d+ \\[chromium\\]\\nWhere: chromium, window ${n} "Accounting" \\(id ${mine.key}\\), tab 2 from the left\\n`));
+  assert.match(first, new RegExp(`^Tab t\\d+ \\[chromium\\]\\nWhere: chromium, window ${n} "Accounting" \\(id ${mine.key}\\), tab 2 from the left "[^"]+"\\n`));
   assert.equal(await windowOf('/search'), other);
   // The extension's icon shows the window's number on the tabs of that window.
   const badgeOf = (path) => sw.evaluate(async (u) => chrome.action.getBadgeText({ tabId: (await chrome.tabs.query({ url: u }))[0].id }), site.url + path);
@@ -166,7 +169,7 @@ test('each window has an id no other window gets and a name, and the agent works
   // Renamed since: the conversation keeps to the window by its id.
   await sw.evaluate((id) => renameWindow(id, 'Books'), other);
   const next = await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', evenIfSiteOpen: true, newTab: true, text: 0 });
-  assert.match(next, new RegExp(`^Where: chromium, window ${n} "Books" \\(id ${mine.key}\\), tab 3 from the left$`, 'm'));
+  assert.match(next, new RegExp(`^Where: chromium, window ${n} "Books" \\(id ${mine.key}\\), tab 3 from the left "[^"]+"$`, 'm'));
   assert.equal(await windowOf('/login'), other, 'the next tab follows without naming the window again');
   assert.match(await mcp.call('fl_tabs', { all: true }), new RegExp(`window ${mine.key} "Books": `));
   await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'chromium', window: 'Nowhere', evenIfSiteOpen: true, newTab: true }), new RegExp(`No window "Nowhere" \\(closed\\?\\)\\. Windows: .*${mine.key} "Books"`));
@@ -241,7 +244,7 @@ test('the popup says which conversation drives which tab, by window and place', 
   await popup.goto(`chrome-extension://${new URL(sw.url()).host}/popup.html`);
   await popup.waitForSelector('#driven button.driven');
   const text = await popup.locator('#driven').innerText();
-  assert.match(text, /Claude Code · Courly: Entra sign-in\s+Window \d+.*, tab \d+ · 127\.0\.0\.1/);
+  assert.match(text, /Claude Code · Courly: Entra sign-in\s+Window \d+.*, tab \d+ "[^"]+" · 127\.0\.0\.1/);
   assert.match(text, /Claude Code · Shop: Invoices/);
   assert.match(text, /<b>bold<\/b>\s+Window 9, tab 4 · example\.com/);
   assert.equal(await popup.locator('#driven b').count(), 0);
@@ -377,6 +380,91 @@ test('an agent takes over a tab the user has open, unless the settings say no', 
   await assert.rejects(mcp.call('fl_adopt', { url: '/details', browser: 'chromium' }), /127\.0\.0\.1 is in the Rocketwright extension's list of sites agents never take over/);
   await settings({});
   await again.close();
+});
+
+test('a tab no conversation drives is closed by its id, by the rules the user set for taking tabs over', async () => {
+  const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ adoptSettings: s }), v);
+  const browserId = (url) => sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
+  const own = await ctx.newPage();
+  await own.goto(site.url + '/details');
+  const id = await browserId(site.url + '/details');
+
+  await assert.rejects(mcp.call('fl_close', {}), /Give tab .* or id/);
+  await assert.rejects(mcp.call('fl_close', { tab: 't1', id, browser: 'chromium' }), /Give tab .* or id/);
+  // What the agent may not take over, it may not close either.
+  await settings({ adoptOpenTabs: false });
+  await assert.rejects(mcp.call('fl_close', { id, browser: 'chromium' }), /taking over open tabs is turned off in the Rocketwright extension settings, and closing them goes with it/);
+  await settings({ adoptOpenTabs: true, neverAdopt: ['127.0.0.1'] });
+  await assert.rejects(mcp.call('fl_close', { id, browser: 'chromium' }), /127\.0\.0\.1 is in the Rocketwright extension's list of sites agents never take over/);
+  await settings({});
+  // A tab a conversation drives is closed by that conversation, under its own tab id.
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_adopt', { id, browser: 'chromium', text: 0 }))[1];
+  await assert.rejects(mcp.call('fl_close', { id, browser: 'chromium' }), new RegExp(`Tab #${id} of chromium is driven by a conversation`));
+  await mcp.call('fl_release', { tab });
+  assert.ok(!own.isClosed(), 'refused every time so far: the tab is still open');
+
+  assert.equal(await mcp.call('fl_close', { id, browser: 'chromium' }), `Tab #${id} of chromium closed.`);
+  await waitFor(async () => own.isClosed());
+  await assert.rejects(mcp.call('fl_close', { id, browser: 'chromium' }), new RegExp(`No tab #${id} in chromium that can be closed`));
+  // Never a page of the browser itself, nor an empty tab (fl_adopt takes neither).
+  for (const url of ['chrome://version', 'about:blank']) {
+    const other = await sw.evaluate(async (u) => (await chrome.tabs.create({ url: u, active: false })).id, url);
+    await assert.rejects(mcp.call('fl_close', { id: other, browser: 'chromium' }), /that can be closed/, url);
+    await sw.evaluate((tabId) => chrome.tabs.remove(tabId), other);
+  }
+  // A tab the user shared from the popup and no conversation took yet: taken first, then closed.
+  const shared = await ctx.newPage();
+  await shared.goto(site.url + '/dialogs');
+  const sharedId = await browserId(site.url + '/dialogs');
+  await sw.evaluate(async (tabId) => { send({ type: 'shared', tabId, targetInfo: await attach(tabId) }); }, sharedId);
+  await assert.rejects(mcp.call('fl_close', { id: sharedId, browser: 'chromium' }), /is shared with agents by its user and not taken yet: take it with fl_adopt/);
+  await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(await mcp.call('fl_adopt', { id: sharedId, browser: 'chromium', text: 0 }))[1] });
+});
+
+test('a tab the agent drove and the browser cut off is still closed by its tab id, unless it went elsewhere or was let go on purpose', async () => {
+  const browserId = (url) => sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
+  const count = () => sw.evaluate(async () => (await chrome.tabs.query({})).length);
+  // What the extension reports when the browser itself stops the debugging of a tab that stays open (the page
+  // became one no extension may script): the tab's address comes with it.
+  const cutOff = (id, url) => sw.evaluate(async (t) => {
+    attached.delete(t.id);
+    await saveAttached();
+    await chrome.debugger.detach({ tabId: t.id }).catch(() => {});
+    send({ type: 'detached', tabId: t.id, reason: 'the browser stopped debugging this tab (it is still open): The extensions gallery cannot be scripted.', url: t.url });
+  }, { id, url });
+  const open = async (path) => {
+    const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + path, browser: 'chromium', evenIfSiteOpen: true, newTab: true, text: 0 }))[1];
+    return { tab, id: await browserId(site.url + path) };
+  };
+  const lost = (tab) => waitFor(async () => !new RegExp(`${tab} `).test(await mcp.call('fl_tabs')));
+
+  // Lost, still on the same site: closed, so nothing is left behind.
+  const first = await open('/search');
+  await cutOff(first.id, site.url + '/search');
+  await lost(first.tab);
+  await assert.rejects(mcp.call('fl_snapshot', { tab: first.tab }), /no longer driven: the browser stopped debugging this tab/);
+  const before = await count();
+  assert.equal(await mcp.call('fl_close', { tab: first.tab }), `Tab ${first.tab} closed.`);
+  await waitFor(async () => (await count()) === before - 1);
+  await assert.rejects(mcp.call('fl_close', { tab: first.tab }), new RegExp(`Tab ${first.tab} not found`));
+
+  // Lost, then the user took it to another site: it is theirs.
+  const second = await open('/login');
+  await cutOff(second.id, site.url + '/login');
+  await lost(second.tab);
+  const page = ctx.pages().find((p) => p.url() === site.url + '/login');
+  await page.goto(site.url.replace('127.0.0.1', 'localhost') + '/login');
+  await assert.rejects(mcp.call('fl_close', { tab: second.tab }), /was not closed: it went on to another site since Rocketwright stopped driving it/);
+  assert.ok(!page.isClosed());
+  await page.close();
+
+  // Let go on purpose: the user keeps it, and its old tab id closes nothing.
+  const third = await open('/upload');
+  await mcp.call('fl_release', { tab: third.tab });
+  const kept = await count();
+  await assert.rejects(mcp.call('fl_close', { tab: third.tab }), new RegExp(`Tab ${third.tab} not found`));
+  assert.equal(await count(), kept);
+  await ctx.pages().find((p) => p.url() === site.url + '/upload').close();
 });
 
 test('fl_open takes over the tab already showing the address, and fl_release lets it go without closing it', async () => {

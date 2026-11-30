@@ -75,7 +75,7 @@ export interface Step extends Omit<Action, 'ref'> {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const tabs = new Map<string, Page>();
 /** Last address and browser of tabs no longer driven, to tell the agent why when it calls them again, or open the page again. */
-const goneTabs = new Map<string, { url: string; browser: string; owner: string }>();
+const goneTabs = new Map<string, { url: string; browser: string; owner: string; targetId?: string }>();
 let nextTab = 1;
 
 interface ConsoleEntry { level: 'error' | 'warning' | 'info' | 'pageerror'; text: string; at: string }
@@ -248,7 +248,7 @@ function register(page: Page, where: Driven, owner = currentConversation().id): 
   sealIfCaptured(page);
   page.on('close', () => {
     // Its owner at that moment: a tab may have gone to another conversation since (see takeFromQuiet).
-    goneTabs.set(id, { url: page.url(), browser: stateOf(page).browser, owner: stateOf(page).owner ?? owner });
+    goneTabs.set(id, { url: page.url(), browser: stateOf(page).browser, owner: stateOf(page).owner ?? owner, ...(stateOf(page).viaExtension && stateOf(page).targetId ? { targetId: stateOf(page).targetId } : {}) });
     forgetTab(id);
   });
   // A new document: the secrets filled in the previous one are gone (the agent's scripts may not be, see agentJs),
@@ -455,18 +455,18 @@ export async function tabWhere(id: string): Promise<string> {
   const s = stateOf(page);
   if (!s.viaExtension) return '';
   const now = s.targetId
-    ? await getRelayClient()?.request('where', { key: s.browser, targetId: s.targetId }, 5000).catch(() => null) as { windowKey?: string; windowName?: string; index?: number } | null | undefined
+    ? await getRelayClient()?.request('where', { key: s.browser, targetId: s.targetId }, 5000).catch(() => null) as { windowKey?: string; windowName?: string; index?: number; name?: string } | null | undefined
     : null;
   if (now?.windowKey) {
     s.window = now.windowKey;
     s.windowName = now.windowName || now.windowKey;
-    return `${s.browser}, ${windowWords(now.windowKey, now.windowName)}, tab ${now.index} from the left`;
+    return `${s.browser}, ${windowWords(now.windowKey, now.windowName)}, tab ${now.index} from the left${now.name ? ` "${now.name}"` : ''}`;
   }
   return s.window ? `${s.browser}, ${windowWords(s.window, s.windowName)}` : '';
 }
 
 /** A tab of a user browser as the extension lists it. */
-interface ListedTab { id?: number; window?: number; windowKey?: string; windowName?: string; origin?: string; title?: string; attached?: boolean }
+interface ListedTab { id?: number; window?: number; windowKey?: string; windowName?: string; name?: string; origin?: string; title?: string; attached?: boolean }
 
 const inWindow = (t: ListedTab, wanted: string) => {
   const w = wanted.toLowerCase();
@@ -694,6 +694,29 @@ export async function adoptTabById(tabId: number, browserName?: string): Promise
   return register(page, where);
 }
 
+/**
+ * A tab of the user's browser taken by its name ("Github 2", from fl_tabs all:true or the extension popup): the
+ * exact name whatever the case, else the only name starting with it.
+ */
+export async function adoptTabByName(name: string, browserName?: string): Promise<string> {
+  const where = await getDriven(browserName);
+  if (!where.viaExtension) throw new Error('name names a tab of one of the user\'s browsers (from fl_tabs all:true). In the dedicated browser, use url.');
+  const asked = name.trim().toLowerCase();
+  if (!asked) throw new Error('Give the tab\'s name (fl_tabs all:true lists them).');
+  const all = await getRelayClient()?.request('tabs', { key: where.name }, 5000) as ListedTab[] | null | undefined;
+  if (!Array.isArray(all)) throw new Error(`${where.name} did not list its tabs: try again.`);
+  // Tabs on sites outside the user's list are neither found nor named in the error, as fl_tabs leaves them out.
+  const listed = config.allowedDomains.length ? all.filter((t) => t.origin && !domainProblem(t.origin)) : all;
+  const exact = listed.filter((t) => (t.name || '').toLowerCase() === asked);
+  const found = exact.length ? exact : listed.filter((t) => asked && (t.name || '').toLowerCase().startsWith(asked));
+  const names = listed.filter((t) => t.name).map((t) => `"${t.name}"`).join(', ');
+  if (!all.some((t) => t.name)) throw new Error(`${where.name} does not name its tabs: its Rocketwright extension is older than 2.8.0, reload it to update. Use id instead.`);
+  if (found.length !== 1 || typeof found[0]!.id !== 'number') {
+    throw new Error(found.length > 1 ? `Several tabs of ${where.name} start with "${name}": give the whole name. Tabs: ${names}.` : `No tab "${name}" in ${where.name} (closed or renamed?).${names ? ` Tabs: ${names}.` : ''}`);
+  }
+  return adoptTabById(found[0]!.id!, browserName);
+}
+
 /** A tab open in this browser whose address contains match, now driven by this conversation; null when there is none. */
 async function takeOver(where: Driven, match: string, mode: MatchMode = 'contains'): Promise<Page | null> {
   const owned = new Set(tabs.values());
@@ -843,9 +866,49 @@ export function listTabs(): string[] {
 
 export async function closeTab(id: string) {
   const page = tabs.get(id);
-  if (!page || page.isClosed()) throw new Error(`Tab ${id} not found.`);
+  if (!page || page.isClosed()) {
+    if (await closeLostTab(id)) return;
+    throw new Error(`Tab ${id} not found.`);
+  }
   assertMine(id, page);
   await page.close();
+}
+
+/**
+ * A tab of a user's browser this conversation drove and lost while it stayed open (its page became one no extension
+ * may script, the extensions gallery for one): it can no longer be driven, and is still closed, so that no tab is
+ * left behind. false when there is no such tab; a tab gone to another site since is the user's, and is refused.
+ */
+async function closeLostTab(id: string): Promise<boolean> {
+  const gone = goneTabs.get(id);
+  if (!gone?.targetId || gone.owner !== currentConversation().id) return false;
+  const done = await getRelayClient()?.request('closeLost', { key: gone.browser, targetId: gone.targetId }, 8000) as { closed?: boolean; refused?: string } | undefined;
+  if (done?.refused) throw new Error(`Tab ${id} was not closed: ${done.refused}.`);
+  if (!done?.closed) return false;
+  goneTabs.delete(id);
+  return true;
+}
+
+/**
+ * Closes a tab of a user's browser that no conversation drives, by the browser's own id (fl_tabs all:true): one an
+ * agent cannot take over because its page cannot be scripted, or one opened from outside Rocketwright. The extension
+ * applies the rules its user set for taking tabs over.
+ */
+export async function closeOpenTabById(tabId: number, browserName?: string): Promise<string> {
+  const where = await getDriven(browserName);
+  if (!where.viaExtension) throw new Error('id names a tab of one of the user\'s browsers (from fl_tabs all:true). In the dedicated browser, close a tab with its tab id.');
+  const none = `No tab #${tabId} in ${where.name} that can be closed: already closed, or a browser page. List them again with fl_tabs all:true.`;
+  // What the agent may not work on, it may not close: a tab outside the sites the user allowed is not even listed to it.
+  if (config.allowedDomains.length) {
+    const listed = await getRelayClient()?.request('tabs', { key: where.name }, 5000) as { id?: number; origin?: string }[] | undefined;
+    const tab = (listed || []).find((t) => t.id === tabId);
+    if (!tab) throw new Error(none);
+    const why = !tab.origin ? 'Its site is not known.' : domainProblem(tab.origin);
+    if (why) throw new Error(`Blocked: tab #${tabId} of ${where.name} is not the agent's to close. ${why}`);
+  }
+  const done = await getRelayClient()?.request('closeOpen', { key: where.name, tabId }, 8000) as { closed?: boolean } | undefined;
+  if (!done?.closed) throw new Error(none);
+  return where.name;
 }
 
 export async function gotoFast(page: Page, url: string) {

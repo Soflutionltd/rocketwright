@@ -184,6 +184,11 @@ class ExtensionBridge {
   private tabsById = new Map<number, Tab>();
   private childSessions = new Map<string, number>();
   readonly views = new Set<CdpView>();
+  /**
+   * Tabs a client drove and lost while they stayed open (their page became one no extension may script), by
+   * target id, with the site they were on then: the client that lost one may still close it (see closeLost).
+   */
+  private lost = new Map<string, { tabId: number; client: ClientConn; origin: string }>();
   /** The client that last drove this browser: it receives the recordings made by demonstration. */
   lastClient: ClientConn | null = null;
   private demoClient: ClientConn | null = null;
@@ -301,11 +306,19 @@ class ExtensionBridge {
           const reason = String(m.reason || 'unknown');
           log(`${this.key}: tab ${m.tabId} detached (${reason})`);
           // The conversation that drove it learns why, for its next call on that tab.
-          tab.owner?.client.send({ type: 'tabLost', url: String(m.url || tab.targetInfo.url || ''), reason });
+          const url = String(m.url || tab.targetInfo.url || '');
+          tab.owner?.client.send({ type: 'tabLost', url, reason });
+          // Lost to the browser itself (it sends the tab's address then), not let go on purpose: a tab released,
+          // left idle, or whose debugging the user cancelled stays the user's, and is not for the agent to close.
+          const cutByBrowser = typeof m.url === 'string' && reason !== 'tab closed' && !reason.startsWith('debugging cancelled');
+          if (tab.owner && cutByBrowser) this.rememberLost(tab, tab.owner.client, url);
         }
         return this.dropTab(m.tabId);
       }
-      case 'tabClosed': return this.dropTab(m.tabId);
+      case 'tabClosed': {
+        for (const [targetId, lost] of this.lost) if (lost.tabId === Number(m.tabId)) this.lost.delete(targetId);
+        return this.dropTab(m.tabId);
+      }
       case 'foreignExtension': {
         const tab = this.tabsById.get(m.tabId);
         // An extension id or "1password", nothing else: the page cannot slip its own words into the warning.
@@ -409,14 +422,14 @@ class ExtensionBridge {
    * Where a tab of this client is right now: its window (id and name) and its place in that window, counted from
    * the left (1 = leftmost). null: not this client's tab, or an extension too old to say.
    */
-  async where(client: ClientConn, targetId: string): Promise<{ windowKey: string; windowName: string; index: number } | null> {
+  async where(client: ClientConn, targetId: string): Promise<{ windowKey: string; windowName: string; index: number; name: string } | null> {
     if (this.legacy) return null;
     const tab = [...this.tabsById.values()].find((t) => t.targetInfo.targetId === targetId && t.owner?.client === client);
     if (!tab) return null;
-    const listed = await this.request('listTabs', {}, 5000) as { id?: number; index?: number; windowKey?: string; windowName?: string }[];
+    const listed = await this.request('listTabs', {}, 5000) as { id?: number; index?: number; windowKey?: string; windowName?: string; name?: string }[];
     const found = Array.isArray(listed) ? listed.find((t) => t.id === tab.tabId) : undefined;
     if (!found || typeof found.index !== 'number') return null;
-    return { windowKey: found.windowKey || '', windowName: found.windowName || '', index: found.index };
+    return { windowKey: found.windowKey || '', windowName: found.windowName || '', index: found.index, name: found.name || '' };
   }
 
   /**
@@ -434,6 +447,53 @@ class ExtensionBridge {
       if (/Unknown method labelTab/.test((e as Error).message)) return false;
       throw e;
     }
+  }
+
+  private rememberLost(tab: Tab, client: ClientConn, url: string) {
+    let origin = '';
+    try { origin = new URL(url).origin; } catch { /* no address: nothing to compare later, so nothing to close */ }
+    if (!origin || origin === 'null') return;
+    this.lost.set(tab.targetInfo.targetId, { tabId: tab.tabId, client, origin });
+    // A browser left open for weeks: only the latest losses are worth closing.
+    while (this.lost.size > 100) this.lost.delete(this.lost.keys().next().value as string);
+  }
+
+  /**
+   * Closes a tab this client drove and lost while it stayed open: it can no longer drive it, and would leave it
+   * behind. Only while the tab is still on the site it was lost on: gone elsewhere since, it is the user's again.
+   */
+  async closeLost(client: ClientConn, targetId: string): Promise<{ closed: boolean; refused?: string }> {
+    const lost = this.lost.get(targetId);
+    if (!lost || lost.client !== client || this.legacy) return { closed: false };
+    this.lost.delete(targetId);
+    const listed = await this.request('listTabs', {}, 5000) as { id?: number; origin?: string }[];
+    const now = Array.isArray(listed) ? listed.find((t) => t.id === lost.tabId) : undefined;
+    if (!now) return { closed: false };
+    if ((now.origin || '') !== lost.origin) return { closed: false, refused: 'it went on to another site since Rocketwright stopped driving it: it is the user\'s tab now' };
+    await this.request('closeTab', { tabId: lost.tabId }, 5000);
+    return { closed: true };
+  }
+
+  /**
+   * Closes a tab of the user's browser no conversation drives, by the browser's own tab id (fl_tabs all:true lists
+   * them): the extension decides, by the rules its user set for taking tabs over.
+   */
+  async closeOpen(tabId: number): Promise<{ closed: boolean }> {
+    const held = this.tabsById.get(tabId);
+    if (held) {
+      throw new Error(held.owner
+        ? `Tab #${tabId} of ${this.key} is driven by a conversation: that conversation closes it with fl_close and its own tab id.`
+        : `Tab #${tabId} of ${this.key} is shared with agents by its user and not taken yet: take it with fl_adopt, then close it.`);
+    }
+    let done: { closed?: boolean; refused?: string };
+    try {
+      done = await this.request('closeOpenTab', { tabId }, 5000);
+    } catch (e) {
+      if (/Unknown method closeOpenTab/.test((e as Error).message)) throw new Error(`${this.key}: its Rocketwright extension (${this.info.version || '?'}) is too old to close a tab it does not drive, reload it to update it.`);
+      throw e;
+    }
+    if (done.refused) throw new Error(`Refused by the Rocketwright extension settings in ${this.key}: ${done.refused}.`);
+    return { closed: !!done.closed };
   }
 
   /** The target id of a tab this client already drives, by the browser's own tab id: null when it drives no such tab. */
@@ -775,6 +835,10 @@ export class ExtensionRelay {
         return this.bridgeFor(p.key).targetOf(client, Number(p.tabId));
       case 'where':
         return this.bridgeFor(p.key).where(client, String(p.targetId || ''));
+      case 'closeLost':
+        return this.bridgeFor(p.key).closeLost(client, String(p.targetId || ''));
+      case 'closeOpen':
+        return this.bridgeFor(p.key).closeOpen(Number(p.tabId));
       case 'tabs': {
         const bridge = this.bridgeFor(p.key);
         if (bridge.legacy) throw new Error(`${bridge.key}: extension ${bridge.info.version} cannot list its tabs, reload it to update.`);
@@ -849,7 +913,8 @@ export class ExtensionRelay {
         clearTimeout(kick);
         bridge = this.register(ws, hello, legacy);
         ws.send(JSON.stringify({
-          type: 'welcome', name: bridge.key, recording: null,
+          // named: whether the user or the browser profile gave it a name; without one the popup asks for it.
+          type: 'welcome', name: bridge.key, named: !!(bridge.info.label || bridge.info.profile), profile: bridge.info.profile || '', recording: null,
           ...(legacy ? {} : { mac: macFor(this.token, 'relay:' + String(hello.cnonce || '')) }),
         }));
         this.broadcastBrowsers();

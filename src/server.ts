@@ -2,7 +2,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, endConversation, adoptTab, announceMine, adoptTabById, agentRanJs, reopenTab, retireTab, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, type Action, type Step } from './engine.js';
+import { act, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, agentRanJs, reopenTab, retireTab, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, type Action, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { getDriven } from './browser.js';
 import { actDesktop, listApps, snapshotApp, type DesktopAction } from './desktop.js';
@@ -105,7 +105,7 @@ export const SERVER_INSTRUCTIONS = [
   'Before the first browser task of a conversation, call fl_extension to see which user browsers are connected and which profiles are installed but not open.',
   '- Several user browsers connected: ask the user which one to work in (each is named after its profile or the name set in the extension, e.g. "brave-soflution"), unless they already named it. Remember the answer for the rest of the conversation.',
   '- Exactly one connected: use it, and say which one in one line.',
-  '- A user browser with several windows: each window has a short number that it keeps while it is open (W1, W2: the smallest number no open window has) and a name ("Cloudflare"); fl_tabs all:true lists them, and the user sees both in the extension popup. fl_open and fl_adopt answer where the tab is: "Where: brave-soflution, window 1 \"Github\" (id W1), tab 3 from the left". Tell the user that way, in their language ("navigateur Soflution, fenêtre 1, onglet 3"). Keep to windows by their id. When the user names a window ("work in window 1", "work in Docix"), pass window:"W1" to fl_open once: this conversation then stays in that window. Never pick another window than the one the user named. One task, one window: newWindow:true opens a window only once per conversation (the next ones go to it), and never while the site is already open in a window (that window is used).',
+  '- A user browser with several windows: each window has a short number that it keeps while it is open (W1, W2: the smallest number no open window has) and a name ("Cloudflare"); fl_tabs all:true lists them, and the user sees both in the extension popup. fl_open and fl_adopt answer where the tab is: "Where: brave-soflution, window 1 \"Github\" (id W1), tab 3 from the left". Tell the user that way, in their language ("navigateur Soflution, fenêtre 1, onglet 3"). Keep to windows by their id. When the user names a window ("work in window 1", "work in Docix"), pass window:"W1" to fl_open once: this conversation then stays in that window. Never pick another window than the one the user named. Each tab has a name too, its own in its browser ("Github", "Github 2", or one the user gave it in the popup), shown by fl_tabs all:true and in the Where line: when the user names a tab ("take the Invoices tab"), fl_adopt {browser, name:"Invoices"}. One task, one window: newWindow:true opens a window only once per conversation (the next ones go to it), and never while the site is already open in a window (that window is used).',
   '- None connected: right away, tell the user to install the Rocketwright extension in the browser and profile they use, and give them its link: ' + EXTENSION_URL + ' (Chrome, Edge, Brave, Arc; or Load unpacked from the release zip in <brand>://extensions with Developer mode on). Then they open its popup, check it shows "Connected to Rocketwright" with a green dot (otherwise click Connect), and optionally give the browser a name. Until one is connected, a task that needs their sessions (an account they are signed in to) waits for it; any other task runs in the dedicated "agent" browser.',
   'Never switch to another profile of the user than the one agreed, and never sign in for them by typing a password: use fl_login (their password manager) or let them sign in by hand.',
   '- Each conversation sees and drives its own tabs only: a tab of another conversation is refused, and the user sees who drives which tab in the extension popup. Name your task with fl_open task:"..." (a few words, in the user\'s language) at your first fl_open, so the user knows which conversation is yours.',
@@ -171,15 +171,16 @@ export function buildServer(): McpServer {
   }));
 
   s.registerTool('fl_adopt', {
-    description: 'Take control of a tab the user already has open in the browser (first match on a URL substring, or its id from fl_tabs all:true), e.g. a site they just signed in to by hand. Returns its snapshot.',
+    description: 'Take control of a tab the user already has open in the browser (first match on a URL substring, its id from fl_tabs all:true, or its name), e.g. a site they just signed in to by hand. Returns its snapshot.',
     inputSchema: {
       url: z.string().min(3).optional().describe('Substring of the tab URL (at least 3 characters), e.g. "github.com/settings"'),
       id: z.number().int().optional().describe('Instead of url: the tab\'s #id listed by fl_tabs all:true, with its browser.'),
+      name: z.string().min(1).optional().describe('Instead of url: the tab\'s name, as fl_tabs all:true lists it or as the user calls it ("Github 2", "Invoices"), with its browser.'),
       browser: browserOpt, ...snapOpts,
     },
-  }, guard(async ({ url, id: tabId, browser, text: t, max, within }) => {
-    if ((url === undefined) === (tabId === undefined)) throw new Error('Give url or id (from fl_tabs all:true), one of the two.');
-    const id = tabId !== undefined ? await adoptTabById(tabId, browser) : await adoptTab(url!, browser);
+  }, guard(async ({ url, id: tabId, name, browser, text: t, max, within }) => {
+    if ([url, tabId, name].filter((x) => x !== undefined).length !== 1) throw new Error('Give url, id or name (from fl_tabs all:true), one of the three.');
+    const id = tabId !== undefined ? await adoptTabById(tabId, browser) : name !== undefined ? await adoptTabByName(name, browser) : await adoptTab(url!, browser);
     return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}` + (await snapshot(getTab(id), { text: t, max, within }));
   }));
 
@@ -344,7 +345,7 @@ export function buildServer(): McpServer {
     const out = [...own];
     let ids = false;
     for (const b of wanted ? [wanted] : relay.browsers) {
-      let open: { id?: number; origin: string; title: string; window: number; windowKey?: string; windowName?: string; attached: boolean }[];
+      let open: { id?: number; origin: string; title: string; window: number; windowKey?: string; windowName?: string; name?: string; attached: boolean }[];
       try {
         open = await relay.request('tabs', { key: b.key });
       } catch (e) {
@@ -357,16 +358,26 @@ export function buildServer(): McpServer {
       out.push(`${b.key}: ${open.length} tab(s)${hidden ? `, ${hidden} on sites outside the allowed list, not shown` : ''}`);
       for (const x of open.filter((y) => !offList(y))) {
         if (typeof x.id === 'number') ids = true;
-        out.push(`  ${typeof x.id === 'number' ? `#${x.id} ` : ''}window ${x.windowKey ? windowLabel(x.windowKey, x.windowName) : x.windowName ? `"${x.windowName}"` : x.window}: ${x.origin || '(blank)'}  ${x.title}${x.attached ? '  [driven]' : ''}`);
+        out.push(`  ${typeof x.id === 'number' ? `#${x.id} ` : ''}${x.name ? `"${x.name}" ` : ''}window ${x.windowKey ? windowLabel(x.windowKey, x.windowName) : x.windowName ? `"${x.windowName}"` : x.window}: ${x.origin || '(blank)'}  ${x.title}${x.attached ? '  [driven]' : ''}`);
       }
     }
     if (!relay.browsers.length) out.push('No user browser connected.');
-    out.push(ids ? 'Take one over with fl_adopt {browser:"<name>", id:<#id>} (one marked [driven] belongs to a conversation already).' : 'Take one over with fl_adopt {browser:"<name>", url:"<part of its address>"} (reload the extension in that browser to get ids).');
+    out.push(ids ? 'Take one over with fl_adopt {browser:"<name>", id:<#id>} or {browser:"<name>", name:"<tab name>"} (one marked [driven] belongs to a conversation already).' : 'Take one over with fl_adopt {browser:"<name>", url:"<part of its address>"} (reload the extension in that browser to get ids).');
     return out.join('\n');
   }));
 
-  s.registerTool('fl_close', { description: 'Close a Rocketwright tab.', inputSchema: { tab: z.string() } },
-    guard(async ({ tab }) => {
+  s.registerTool('fl_close', {
+    description: 'Close a Rocketwright tab. A tab of yours that can no longer be driven (its page became one no extension may script, such as the Chrome Web Store) is still closed by its tab id. In a user browser, id closes a tab you do not drive, by its #id from fl_tabs all:true (a page you cannot take over, or a tab opened outside Rocketwright), by the same rules as fl_adopt: never a tab another conversation drives, never a site the user listed as never taken over.',
+    inputSchema: {
+      tab: z.string().optional(),
+      id: z.number().int().optional().describe('Instead of tab: the #id of a tab you do not drive, listed by fl_tabs all:true, with its browser.'),
+      browser: browserOpt,
+    },
+  },
+    guard(async ({ tab, id, browser }) => {
+      if ((tab === undefined) === (id === undefined)) throw new Error('Give tab (a tab you drive, "t3") or id (the #id of a tab you do not drive, from fl_tabs all:true), one of them.');
+      if (id !== undefined) return `Tab #${id} of ${await closeOpenTabById(id, browser)} closed.`;
+      if (tab === undefined) throw new Error('tab is missing.');
       // A tab of the user's browser keeps living if closing fails: its own look comes back first. A tab that left
       // the allowed sites is closed all the same.
       const said: string[] = [];
