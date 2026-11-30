@@ -25,7 +25,7 @@ import { slug } from './relay-protocol.js';
 import { bindVariable, describeShortcut } from './api-shortcut.js';
 import { listFlows, loadFlow, saveFlow } from './store.js';
 
-import { conversationFrom, nameTask, runAs } from './conversation.js';
+import { conversationFrom, nameTask, runAs, type ClientIdentity } from './conversation.js';
 import { VERSION } from './version.js';
 
 export { VERSION };
@@ -126,10 +126,19 @@ export function buildServer(): McpServer {
   // is the call's context, whether the tool takes arguments or not.
   const registerTool = s.registerTool.bind(s) as (...a: unknown[]) => unknown;
   (s as { registerTool: unknown }).registerTool = (name: unknown, cfg: unknown, handler: (...a: unknown[]) => unknown) =>
-    registerTool(name, cfg, (...a: unknown[]) => {
+    registerTool(name, cfg, async (...a: unknown[]) => {
       const extra = a[a.length - 1] as { _meta?: Record<string, unknown>; sessionId?: string } | undefined;
-      return runAs(conversationFrom(extra?._meta, extra?.sessionId), () => handler(...a));
+      return runAs(conversationFrom(extra?._meta, extra?.sessionId, await (self ??= identity())), () => handler(...a));
     });
+  // Who the connected client is, asked once, by the protocol alone: its name, and its project folders when it
+  // offers them (a client that says it does and never answers is not waited for).
+  let self: Promise<ClientIdentity> | undefined;
+  const identity = async (): Promise<ClientIdentity> => {
+    const client = s.server.getClientVersion()?.name;
+    if (!s.server.getClientCapabilities()?.roots) return { client };
+    const roots = await s.server.listRoots(undefined, { timeout: 2000 }).then((r) => r.roots, () => undefined);
+    return { client, roots };
+  };
 
   s.registerTool('fl_open', {
     description: 'Open a URL in a new tab (logged-in sessions kept). In a user browser, the tab opens behind the one the user is on, so they keep working: they go to it when they want to follow. By default in the dedicated browser; set browser to drive one of the user\'s own browsers instead: a name from fl_extension ("brave-soflution"), the browser profile\'s name ("Soflution"), or a brand ("brave"). A profile of this computer that is not open is opened by itself in the background, with the Rocketwright extension loaded (launch:false prevents it); one that is open but whose extension does not connect is never restarted: the call fails and says why (extension off, site access "On click", extension folder moved). In a user browser, a tab already showing this address, or any tab of the same site, is taken over and brought to the address instead of opening another one. newTab is refused while the site is already open there, unless evenIfSiteOpen is set. newWindow opens a new window only when this conversation has none yet and the site is not open in a window: otherwise the tab goes to that window, and the answer says so. window picks one of its open windows by id ("W1", from fl_tabs all:true): a choice of yours, so the tab opens there even when the site is open elsewhere. The answer says where the tab is: browser, window number and name, and the tab\'s place in the window counted from the left. Returns a compact snapshot whose [eN] refs can be used directly in fl_act.',

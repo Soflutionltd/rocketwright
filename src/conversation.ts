@@ -68,18 +68,34 @@ function folderOf(roots: unknown): { uri: string; name: string } | null {
 }
 
 /**
- * The conversation a tool call comes from: the session its hub names, else the project folder its hub names (an
- * older hub: conversations of one project then share their tabs), else the HTTP session, else LOCAL.
+ * What the MCP client connected to this server says of itself, by the protocol alone: its name (`clientInfo` of
+ * `initialize`) and its project folders (`roots/list`, when it offers them). Any agent app gives the first, most
+ * give the second: no hub is needed for a conversation to be told to the user by name.
  */
-export function conversationFrom(meta: Record<string, unknown> | undefined, httpSession?: string): Conversation {
+export interface ClientIdentity { client?: string; roots?: unknown }
+
+/**
+ * The conversation a tool call comes from: the session its hub names, else the project folder its hub names (an
+ * older hub: conversations of one project then share their tabs), else the HTTP session, else LOCAL. Without a
+ * hub, the connected client is the conversation's agent, and names it.
+ */
+export function conversationFrom(meta: Record<string, unknown> | undefined, httpSession?: string, self: ClientIdentity = {}): Conversation {
   const session = meta?.[SESSION_META] as { id?: unknown; client?: unknown } | undefined;
-  const folder = folderOf(meta?.[ROOTS_META]);
+  const hubFolder = folderOf(meta?.[ROOTS_META]);
   const sessionId = clean(session?.id, 100);
-  const id = /^[\w.:-]{1,100}$/.test(sessionId) ? `session:${sessionId}` : folder ? `folder:${folder.uri}` : httpSession ? `http:${httpSession}` : '';
-  if (!id) return LOCAL;
+  const byHub = /^[\w.:-]{1,100}$/.test(sessionId) ? `session:${sessionId}` : hubFolder ? `folder:${hubFolder.uri}` : '';
+  // Behind a hub, the connected client is the hub: the agent's app and folder are the ones the hub names.
+  const client = byHub ? clean(session?.client, 40) : clean(self.client, 40);
+  const folder = byHub ? hubFolder : folderOf(self.roots);
+  const named = [appName(client), folder?.name ?? ''].filter(Boolean).join(' · ');
+  const id = byHub || (httpSession ? `http:${httpSession}` : '');
+  if (!id) {
+    if (!LOCAL.label && named) LOCAL.label = named;
+    return LOCAL;
+  }
   const found = known.get(id);
   if (found) return found;
-  const base = [appName(clean(session?.client, 40)), folder?.name ?? ''].filter(Boolean).join(' · ') || 'Agent';
+  const base = named || 'Agent';
   // Two conversations of the same app in the same project: the second one says so.
   const same = [...known.values()].filter((c) => c.label === base || c.label.startsWith(`${base} (`)).length;
   const made: Conversation = { id, label: same ? `${base} (${same + 1})` : base };

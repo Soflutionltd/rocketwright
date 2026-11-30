@@ -2,7 +2,10 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startFixture } from './fixture.mjs';
-import { connect } from './helpers.mjs';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { cli, connect, testEnv } from './helpers.mjs';
 
 const SESSION = 'com.soflution.mcphub/session';
 const ROOTS = 'com.soflution.mcphub/roots';
@@ -90,4 +93,22 @@ test('a recording belongs to the conversation that started it: the others add no
   assert.match(await mcp.call('fl_record_stop', { save: false }, b), /Recording discarded/);
   await mcp.call('fl_close', { tab: mineTab }, a);
   await mcp.call('fl_close', { tab: theirTab }, b);
+});
+
+test('without any hub, the agent app and its project folder name the conversation, by the MCP protocol alone', async () => {
+  // An agent app connected directly: it says its name at initialize and answers roots/list.
+  const client = new Client({ name: 'cursor', version: '1' }, { capabilities: { roots: {} } });
+  client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: [{ uri: 'file:///Users/me/Projects/Garage', name: 'Garage' }] }));
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [cli], env: testEnv(), stderr: 'inherit' }));
+  const call = async (name, args, meta) => {
+    const r = await client.callTool({ name, arguments: args, ...(meta ? { _meta: meta } : {}) });
+    return r.content.map((c) => c.text).join('\n');
+  };
+  const tab = tabOf(await call('fl_open', { url: site.url + '/search', task: 'Invoices', text: 0 }));
+  assert.match(await call('fl_tabs', {}), new RegExp(`${tab}  \\[agent\\]`));
+  // Told by name to whoever may not touch its tab.
+  const refused = await call('fl_snapshot', { tab }, from('z1', 'claude-code', '/Users/me/Projects/Other'));
+  assert.match(refused, /belongs to another conversation \(Cursor · Garage: Invoices\)/);
+  await call('fl_close', { tab });
+  await client.close();
 });
