@@ -422,14 +422,14 @@ class ExtensionBridge {
    * Where a tab of this client is right now: its window (id and name) and its place in that window, counted from
    * the left (1 = leftmost). null: not this client's tab, or an extension too old to say.
    */
-  async where(client: ClientConn, targetId: string): Promise<{ windowKey: string; windowName: string; index: number } | null> {
+  async where(client: ClientConn, targetId: string): Promise<{ windowKey: string; windowName: string; index: number; name: string } | null> {
     if (this.legacy) return null;
     const tab = [...this.tabsById.values()].find((t) => t.targetInfo.targetId === targetId && t.owner?.client === client);
     if (!tab) return null;
-    const listed = await this.request('listTabs', {}, 5000) as { id?: number; index?: number; windowKey?: string; windowName?: string }[];
+    const listed = await this.request('listTabs', {}, 5000) as { id?: number; index?: number; windowKey?: string; windowName?: string; name?: string }[];
     const found = Array.isArray(listed) ? listed.find((t) => t.id === tab.tabId) : undefined;
     if (!found || typeof found.index !== 'number') return null;
-    return { windowKey: found.windowKey || '', windowName: found.windowName || '', index: found.index };
+    return { windowKey: found.windowKey || '', windowName: found.windowName || '', index: found.index, name: found.name || '' };
   }
 
   /**
@@ -913,7 +913,8 @@ export class ExtensionRelay {
         clearTimeout(kick);
         bridge = this.register(ws, hello, legacy);
         ws.send(JSON.stringify({
-          type: 'welcome', name: bridge.key, recording: null,
+          // named: whether the user or the browser profile gave it a name; without one the popup asks for it.
+          type: 'welcome', name: bridge.key, named: !!(bridge.info.label || bridge.info.profile), profile: bridge.info.profile || '', recording: null,
           ...(legacy ? {} : { mac: macFor(this.token, 'relay:' + String(hello.cnonce || '')) }),
         }));
         this.broadcastBrowsers();

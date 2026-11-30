@@ -56,20 +56,55 @@ test('fl_tabs all lists the user\'s open tabs with an id, and fl_adopt takes one
   assert.match(listed, /^Driven by you: none\.$/m);
   const line = listed.split('\n').find((l) => / Search$/.test(l));
   assert.ok(line, listed);
-  assert.match(line, new RegExp(`^  #(\\d+) window W\\d+(?: "[^"]+")?: ${site.url.replace(/[.]/g, '\\.')}  Search$`));
+  assert.match(line, new RegExp(`^  #(\\d+) "[^"]+" window W\\d+(?: "[^"]+")?: ${site.url.replace(/[.]/g, '\\.')}  Search$`));
   assert.match(listed, /fl_adopt \{browser:"<name>", id:<#id>\}/);
   const id = Number(/#(\d+)/.exec(line)[1]);
-  await assert.rejects(mcp.call('fl_adopt', { browser: 'chromium', id, url: '/search' }), /Give url or id/);
+  await assert.rejects(mcp.call('fl_adopt', { browser: 'chromium', id, url: '/search' }), /Give url, id or name/);
   const snap = await mcp.call('fl_adopt', { browser: 'chromium', id, text: 0 });
-  assert.match(snap, /^Tab (t\d+) \[chromium\]\nWhere: chromium, window \d+(?: "[^"]+")? \(id W\d+\), tab \d+ from the left\nURL: .*\/search\?user=1/);
+  assert.match(snap, /^Tab (t\d+) \[chromium\]\nWhere: chromium, window \d+(?: "[^"]+")? \(id W\d+\), tab \d+ from the left "[^"]+"\nURL: .*\/search\?user=1/);
   const tab = /Tab (t\d+)/.exec(snap)[1];
   const after = await mcp.call('fl_tabs', { browser: 'chromium' });
   assert.match(after, new RegExp(`Driven by you:\\n  ${tab}  \\[chromium\\]  .*\\/search\\?user=1`));
-  assert.match(after, /#\d+ window W\d+(?: "[^"]+")?: .*  Search  \[driven\]/);
+  assert.match(after, /#\d+ "[^"]+" window W\d+(?: "[^"]+")?: .*  Search  \[driven\]/);
   // Asked for again by the conversation that drives it: the same tab, not a second one.
   assert.match(await mcp.call('fl_adopt', { browser: 'chromium', id, text: 0 }), new RegExp(`^Tab ${tab} \\[chromium\\]`));
   await mcp.call('fl_release', { tab });
   await mine.close();
+});
+
+test('each tab has a name of its own in its browser, the user can change it, and fl_adopt takes a tab by its name', async () => {
+  const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+  // A browser with neither a name typed by the user nor a profile name is told so: the popup asks for one.
+  assert.equal(await waitFor(async () => (await sw.evaluate(() => chrome.storage.local.get('named'))).named === false), true);
+  // Browser pages name a window that shows no site; a new tab page names nothing.
+  assert.deepEqual(await sw.evaluate(() => [pageLabel('chrome://extensions/'), pageLabel('brave://settings/search'), pageLabel('chrome://newtab/'), pageLabel('https://www.github.com/x')]),
+    ['Extensions', 'Settings', '', 'Github']);
+  const a = await ctx.newPage();
+  await a.goto(site.url + '/search?first=1');
+  const b = await ctx.newPage();
+  await b.goto(site.url + '/search?second=1');
+  const named = async () => Object.values(await sw.evaluate(async () => {
+    const all = await tabNames();
+    const tabs = await chrome.tabs.query({});
+    return Object.fromEntries(tabs.filter((t) => /first=1|second=1/.test(t.url)).map((t) => [t.url.includes('first') ? 'a' : 'b', all[t.id].name]));
+  }));
+  const [na, nb] = await named();
+  assert.notEqual(na, nb);
+  assert.equal(nb, `${na} 2`);
+  // The name the user gives wins and must be its own.
+  const idB = await sw.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url.includes('second=1')).id);
+  assert.equal(await sw.evaluate((id) => renameTab(id, 'Invoices'), idB), 'Invoices');
+  await assert.rejects(sw.evaluate(async () => renameTab((await chrome.tabs.query({})).find((t) => t.url.includes('first=1')).id, 'invoices')), /already named/);
+  const listed = await mcp.call('fl_tabs', { all: true });
+  assert.match(listed, /#\d+ "Invoices" window W\d+/);
+  await assert.rejects(mcp.call('fl_adopt', { browser: 'chromium', name: 'Nope' }), /No tab "Nope" in chromium .*"Invoices"/);
+  const snap = await mcp.call('fl_adopt', { browser: 'chromium', name: 'invoices', text: 0 });
+  assert.match(snap, /^Tab (t\d+) \[chromium\]\nWhere: chromium, window \d+(?: "[^"]+")? \(id W\d+\), tab \d+ from the left "Invoices"\nURL: .*second=1/);
+  await mcp.call('fl_release', { tab: /Tab (t\d+)/.exec(snap)[1] });
+  // Cleared, it gets its automatic name back.
+  assert.equal(await sw.evaluate((id) => renameTab(id, ''), idB), nb);
+  await a.close();
+  await b.close();
 });
 
 test('a tab opened by a click (target=_blank, window.open) is driven at once and named in the answer', async () => {

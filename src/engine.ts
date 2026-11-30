@@ -455,18 +455,18 @@ export async function tabWhere(id: string): Promise<string> {
   const s = stateOf(page);
   if (!s.viaExtension) return '';
   const now = s.targetId
-    ? await getRelayClient()?.request('where', { key: s.browser, targetId: s.targetId }, 5000).catch(() => null) as { windowKey?: string; windowName?: string; index?: number } | null | undefined
+    ? await getRelayClient()?.request('where', { key: s.browser, targetId: s.targetId }, 5000).catch(() => null) as { windowKey?: string; windowName?: string; index?: number; name?: string } | null | undefined
     : null;
   if (now?.windowKey) {
     s.window = now.windowKey;
     s.windowName = now.windowName || now.windowKey;
-    return `${s.browser}, ${windowWords(now.windowKey, now.windowName)}, tab ${now.index} from the left`;
+    return `${s.browser}, ${windowWords(now.windowKey, now.windowName)}, tab ${now.index} from the left${now.name ? ` "${now.name}"` : ''}`;
   }
   return s.window ? `${s.browser}, ${windowWords(s.window, s.windowName)}` : '';
 }
 
 /** A tab of a user browser as the extension lists it. */
-interface ListedTab { id?: number; window?: number; windowKey?: string; windowName?: string; origin?: string; title?: string; attached?: boolean }
+interface ListedTab { id?: number; window?: number; windowKey?: string; windowName?: string; name?: string; origin?: string; title?: string; attached?: boolean }
 
 const inWindow = (t: ListedTab, wanted: string) => {
   const w = wanted.toLowerCase();
@@ -692,6 +692,29 @@ export async function adoptTabById(tabId: number, browserName?: string): Promise
   assertAllowed(page.url());
   setWindow(page, claimed);
   return register(page, where);
+}
+
+/**
+ * A tab of the user's browser taken by its name ("Github 2", from fl_tabs all:true or the extension popup): the
+ * exact name whatever the case, else the only name starting with it.
+ */
+export async function adoptTabByName(name: string, browserName?: string): Promise<string> {
+  const where = await getDriven(browserName);
+  if (!where.viaExtension) throw new Error('name names a tab of one of the user\'s browsers (from fl_tabs all:true). In the dedicated browser, use url.');
+  const asked = name.trim().toLowerCase();
+  if (!asked) throw new Error('Give the tab\'s name (fl_tabs all:true lists them).');
+  const all = await getRelayClient()?.request('tabs', { key: where.name }, 5000) as ListedTab[] | null | undefined;
+  if (!Array.isArray(all)) throw new Error(`${where.name} did not list its tabs: try again.`);
+  // Tabs on sites outside the user's list are neither found nor named in the error, as fl_tabs leaves them out.
+  const listed = config.allowedDomains.length ? all.filter((t) => t.origin && !domainProblem(t.origin)) : all;
+  const exact = listed.filter((t) => (t.name || '').toLowerCase() === asked);
+  const found = exact.length ? exact : listed.filter((t) => asked && (t.name || '').toLowerCase().startsWith(asked));
+  const names = listed.filter((t) => t.name).map((t) => `"${t.name}"`).join(', ');
+  if (!all.some((t) => t.name)) throw new Error(`${where.name} does not name its tabs: its Rocketwright extension is older than 2.8.0, reload it to update. Use id instead.`);
+  if (found.length !== 1 || typeof found[0]!.id !== 'number') {
+    throw new Error(found.length > 1 ? `Several tabs of ${where.name} start with "${name}": give the whole name. Tabs: ${names}.` : `No tab "${name}" in ${where.name} (closed or renamed?).${names ? ` Tabs: ${names}.` : ''}`);
+  }
+  return adoptTabById(found[0]!.id!, browserName);
 }
 
 /** A tab open in this browser whose address contains match, now driven by this conversation; null when there is none. */

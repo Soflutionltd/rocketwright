@@ -182,7 +182,8 @@ async function openConnection() {
       if (m.mac !== await hmac(token, 'relay:' + cnonce)) { sock.close(); await setStatus('error', 'The program on the relay port is not Rocketwright.'); return; }
       welcomed = true;
       quickRetries = 0;
-      await store.set({ name: m.name || '' });
+      // named: false while neither the user nor the browser profile gave this browser a name (the popup then asks).
+      await store.set({ name: m.name || '', named: m.named !== false, profileName: m.profile || '' });
       await chrome.storage.session.remove('relayLostAt');
       // Tabs restored after a service worker restart have no use time: count it from now.
       for (const tabId of attached) if (!lastUsed.has(tabId)) lastUsed.set(tabId, Date.now());
@@ -317,6 +318,29 @@ function siteLabel(host) {
   return parts[parts.length - (TWO_PART_SUFFIXES.has(parts.slice(-2).join('.')) ? 3 : 2)] || bare;
 }
 
+const BROWSER_PAGE = /^(chrome|brave|edge|opera|vivaldi|arc):$/;
+const BLANK_PAGES = new Set(['newtab', 'new-tab-page', 'startpageshared']);
+
+/** What a tab shows, in a word: its site ("Github"), a browser page ("Extensions", "Settings"), else ''. */
+function pageLabel(url) {
+  let u;
+  try { u = new URL(url || ''); } catch { return ''; }
+  const word = u.protocol === 'http:' || u.protocol === 'https:' ? siteLabel(u.hostname)
+    : BROWSER_PAGE.test(u.protocol) && !BLANK_PAGES.has(u.hostname) ? u.hostname.replace(/-/g, ' ') : '';
+  return word ? word.charAt(0).toUpperCase() + word.slice(1) : '';
+}
+
+/** A window showing no site is called after the browser page most of its tabs show ("Extensions"); '' when none. */
+function browserPageName(tabs) {
+  const counts = new Map();
+  for (const t of tabs) {
+    if (/^https?:/.test(t.url || '')) continue;
+    const label = pageLabel(t.url);
+    if (label) counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+}
+
 function hostsOf(tabs) {
   const hosts = [];
   for (const t of tabs) {
@@ -369,7 +393,7 @@ async function nameWindows() {
     const back = saved.find((x) => WINDOW_KEY.test(x.key || '') && !takenKeys.has(x.key.toLowerCase()) && !taken.has(String(x.name || '').toLowerCase())
       && x.hosts?.length && x.hosts.filter((h) => here.has(h)).length * 2 >= x.hosts.length);
     if (!back) continue;
-    live[w.id] = { key: back.key, name: back.name || back.key, manual: !!back.manual };
+    live[w.id] = { key: back.key, name: back.name || back.key, manual: !!back.manual, ...(back.page ? { page: true } : {}) };
     takenKeys.add(live[w.id].key.toLowerCase());
     taken.add(live[w.id].name.toLowerCase());
   }
@@ -379,18 +403,23 @@ async function nameWindows() {
     let n = 1;
     while (takenKeys.has(`w${n}`)) n++;
     const key = `W${n}`;
-    live[w.id] = { key, name: freeName(siteName(hosts.get(w.id)) || key, taken), manual: false };
+    const site = siteName(hosts.get(w.id));
+    const page = site ? '' : browserPageName(tabs.filter((t) => t.windowId === w.id));
+    live[w.id] = { key, name: freeName(site || page || key, taken), manual: false, ...(page ? { page: true } : {}) };
     takenKeys.add(key.toLowerCase());
     taken.add(live[w.id].name.toLowerCase());
   }
-  // A window named after its id while it showed nothing takes the name of its site once it shows one.
+  // A window named after its id while it showed nothing takes the name of its site once it shows one; a window
+  // named after a browser page ("Extensions") too, and a window showing only browser pages takes the page's name.
   for (const w of wins) {
     const x = live[w.id];
-    if (x.manual || x.name !== x.key) continue;
+    if (x.manual || (x.name !== x.key && !x.page)) continue;
     const site = siteName(hosts.get(w.id));
-    if (!site) continue;
+    const page = site ? '' : browserPageName(tabs.filter((t) => t.windowId === w.id));
+    if (!site && (!page || x.page)) continue;
     taken.delete(x.name.toLowerCase());
-    x.name = freeName(site, taken);
+    x.name = freeName(site || page, taken);
+    if (site) delete x.page; else x.page = true;
     taken.add(x.name.toLowerCase());
   }
   await chrome.storage.session.set({ windowNames: live });
@@ -413,7 +442,7 @@ async function drivenTabs() {
   const kept = Object.fromEntries(Object.entries(tabLabels).filter(([id]) => attached.has(Number(id))));
   if (Object.keys(kept).length !== Object.keys(tabLabels).length) await chrome.storage.session.set({ tabLabels: kept });
   // Read as they are, without naming windows again: the popup redraws on every storage change.
-  const { windowNames: wins = {} } = await chrome.storage.session.get('windowNames');
+  const { windowNames: wins = {}, tabNames: names = {} } = await chrome.storage.session.get(['windowNames', 'tabNames']);
   const tabs = (await chrome.tabs.query({})).filter((t) => attached.has(t.id));
   return tabs.map((t) => {
     const w = wins[t.windowId];
@@ -421,9 +450,62 @@ async function drivenTabs() {
     try { site = new URL(t.url).host; } catch { /* a blank tab */ }
     return {
       tabId: t.id, windowId: t.windowId, windowKey: w?.key || '', windowName: w?.name || '', index: t.index + 1,
-      site, title: t.title || '', label: kept[t.id] ?? kept[t.openerTabId] ?? '',
+      tabName: names[t.id]?.name || '', site, title: t.title || '', label: kept[t.id] ?? kept[t.openerTabId] ?? '',
     };
   }).sort((a, b) => a.windowKey.localeCompare(b.windowKey, undefined, { numeric: true }) || a.index - b.index);
+}
+
+// ---- Tab names --------------------------------------------------------------------------------------
+// Each tab has a name, one of its own in this browser: after what it shows ("Github", then "Github 2" for a second
+// Github tab), or the one the user gave it in the popup. An automatic name follows the tab to a new site; a name
+// the user gave stays. Agents can take a tab by its name (fl_adopt name:"Github 2"). Browser tab ids change when
+// the browser restarts: names last as long as the browser runs.
+const TAB_NAME_MAX = 40;
+
+let tabNaming = Promise.resolve();
+function tabNames() {
+  const run = tabNaming.then(nameTabs, nameTabs);
+  tabNaming = run.catch(() => {});
+  return run;
+}
+
+/** Every tab's name by tab id, giving one to the tabs that have none or whose automatic name no longer fits. */
+async function nameTabs() {
+  const tabs = (await chrome.tabs.query({})).sort((a, b) => a.windowId - b.windowId || a.index - b.index);
+  const { tabNames: stored = {} } = await chrome.storage.session.get('tabNames');
+  const live = {};
+  const taken = new Set();
+  const keep = (t, x) => { live[t.id] = x; taken.add(x.name.toLowerCase()); };
+  for (const t of tabs) if (stored[t.id]?.manual) keep(t, stored[t.id]);
+  // An automatic name stays while the tab shows the same thing: "Github 2" does not become "Github" when the
+  // first Github tab closes, so an agent that read it still finds it.
+  const base = (t) => pageLabel(t.url) || 'New tab';
+  for (const t of tabs) {
+    const x = stored[t.id];
+    if (!live[t.id] && x && !x.manual && x.base === base(t) && !taken.has(x.name.toLowerCase())) keep(t, x);
+  }
+  for (const t of tabs) if (!live[t.id]) keep(t, { name: freeName(base(t), taken), base: base(t), manual: false });
+  if (JSON.stringify(live) !== JSON.stringify(stored)) await chrome.storage.session.set({ tabNames: live });
+  return live;
+}
+
+async function renameTab(tabId, wanted) {
+  const name = String(wanted || '').replace(/\s+/g, ' ').trim().slice(0, TAB_NAME_MAX);
+  const all = await tabNames();
+  if (!all[tabId]) throw new Error('That tab is closed.');
+  const { tabNames: stored = {} } = await chrome.storage.session.get('tabNames');
+  // An empty name gives the tab back its automatic name.
+  if (!name) {
+    delete stored[tabId];
+    await chrome.storage.session.set({ tabNames: stored });
+    return (await tabNames())[tabId].name;
+  }
+  if (Object.entries(all).some(([id, x]) => Number(id) !== tabId && x.name.toLowerCase() === name.toLowerCase())) throw new Error(`Another tab is already named "${name}".`);
+  if (WINDOW_KEY.test(name)) throw new Error(`"${name}" looks like a window id: choose another name.`);
+  stored[tabId] = { name, base: all[tabId].base, manual: true };
+  await chrome.storage.session.set({ tabNames: stored });
+  await tabNames();
+  return name;
 }
 
 /** How a window is told to agents and to the user: its id, and its name when it has one of its own. */
@@ -587,11 +669,12 @@ async function handle(method, p) {
       // Site and title only (no path, no query string): enough to find the window where an account is open.
       const all = await chrome.tabs.query({});
       const named = new Map((await windowNames()).map((w) => [w.id, w]));
+      const tabNamed = await tabNames();
       return all.map((t) => {
         let origin = '';
         try { origin = t.url ? new URL(t.url).origin : ''; } catch { /* chrome:// and the like */ }
         const w = named.get(t.windowId);
-        return { id: t.id, window: t.windowId, index: t.index + 1, windowKey: w?.key || '', windowName: w?.name || '', origin: origin === 'null' ? '' : origin, title: t.title || '', attached: attached.has(t.id) };
+        return { id: t.id, window: t.windowId, index: t.index + 1, windowKey: w?.key || '', windowName: w?.name || '', name: tabNamed[t.id]?.name || '', origin: origin === 'null' ? '' : origin, title: t.title || '', attached: attached.has(t.id) };
       });
     }
     case 'windows':
@@ -955,6 +1038,16 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           const name = await renameWindow(msg.windowId, msg.name);
           refreshBadge();
           return reply({ name, text: 'Saved.' });
+        } catch (e) {
+          return reply({ text: `Error: ${e.message}` });
+        }
+      case 'tabName': {
+        const x = (await tabNames())[msg.tabId];
+        return reply({ name: x?.name || '', manual: !!x?.manual });
+      }
+      case 'setTabName':
+        try {
+          return reply({ name: await renameTab(msg.tabId, msg.name), text: 'Saved.' });
         } catch (e) {
           return reply({ text: `Error: ${e.message}` });
         }

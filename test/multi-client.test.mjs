@@ -107,6 +107,11 @@ test('a conversation kept to a list of sites closes no tab outside it, even by i
   const id = await sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, site.url + '/details');
   await assert.rejects(kept.call('fl_close', { id, browser: 'chromium' }), /Blocked: tab #\d+ of chromium is not the agent's to close\. 127\.0\.0\.1 is outside the sites the user allowed/);
   assert.ok(!own.isClosed());
+  // Nor takes it by its name, and the error names no tab outside the list.
+  const tabName = await sw.evaluate(async (tid) => (await tabNames())[tid].name, id);
+  const refused = await kept.call('fl_adopt', { name: tabName, browser: 'chromium' }).then(() => '', (e) => e.message);
+  assert.match(refused, new RegExp(`No tab "${tabName.replace(/[.]/g, '\\.')}" in chromium`));
+  assert.ok(!refused.includes(`"${tabName}",`) && !refused.endsWith(`"${tabName}".`), refused);
   // A conversation with no such list closes it.
   assert.match(await a.call('fl_close', { id, browser: 'chromium' }), /Tab #\d+ of chromium closed\./);
   await waitFor(async () => own.isClosed());
