@@ -403,10 +403,19 @@ test('a tab no conversation drives is closed by its id, by the rules the user se
   assert.equal(await mcp.call('fl_close', { id, browser: 'chromium' }), `Tab #${id} of chromium closed.`);
   await waitFor(async () => own.isClosed());
   await assert.rejects(mcp.call('fl_close', { id, browser: 'chromium' }), new RegExp(`No tab #${id} in chromium that can be closed`));
-  // Never a page of the browser itself.
-  const internal = await sw.evaluate(async () => (await chrome.tabs.create({ url: 'chrome://version', active: false })).id);
-  await assert.rejects(mcp.call('fl_close', { id: internal, browser: 'chromium' }), /that can be closed/);
-  await sw.evaluate((tabId) => chrome.tabs.remove(tabId), internal);
+  // Never a page of the browser itself, nor an empty tab (fl_adopt takes neither).
+  for (const url of ['chrome://version', 'about:blank']) {
+    const other = await sw.evaluate(async (u) => (await chrome.tabs.create({ url: u, active: false })).id, url);
+    await assert.rejects(mcp.call('fl_close', { id: other, browser: 'chromium' }), /that can be closed/, url);
+    await sw.evaluate((tabId) => chrome.tabs.remove(tabId), other);
+  }
+  // A tab the user shared from the popup and no conversation took yet: taken first, then closed.
+  const shared = await ctx.newPage();
+  await shared.goto(site.url + '/dialogs');
+  const sharedId = await browserId(site.url + '/dialogs');
+  await sw.evaluate(async (tabId) => { send({ type: 'shared', tabId, targetInfo: await attach(tabId) }); }, sharedId);
+  await assert.rejects(mcp.call('fl_close', { id: sharedId, browser: 'chromium' }), /is shared with agents by its user and not taken yet: take it with fl_adopt/);
+  await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(await mcp.call('fl_adopt', { id: sharedId, browser: 'chromium', text: 0 }))[1] });
 });
 
 test('a tab the agent drove and the browser cut off is still closed by its tab id, unless it went elsewhere or was let go on purpose', async () => {

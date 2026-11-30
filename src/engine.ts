@@ -874,8 +874,17 @@ async function closeLostTab(id: string): Promise<boolean> {
 export async function closeOpenTabById(tabId: number, browserName?: string): Promise<string> {
   const where = await getDriven(browserName);
   if (!where.viaExtension) throw new Error('id names a tab of one of the user\'s browsers (from fl_tabs all:true). In the dedicated browser, close a tab with its tab id.');
+  const none = `No tab #${tabId} in ${where.name} that can be closed: already closed, or a browser page. List them again with fl_tabs all:true.`;
+  // What the agent may not work on, it may not close: a tab outside the sites the user allowed is not even listed to it.
+  if (config.allowedDomains.length) {
+    const listed = await getRelayClient()?.request('tabs', { key: where.name }, 5000) as { id?: number; origin?: string }[] | undefined;
+    const tab = (listed || []).find((t) => t.id === tabId);
+    if (!tab) throw new Error(none);
+    const why = !tab.origin ? 'Its site is not known.' : domainProblem(tab.origin);
+    if (why) throw new Error(`Blocked: tab #${tabId} of ${where.name} is not the agent's to close. ${why}`);
+  }
   const done = await getRelayClient()?.request('closeOpen', { key: where.name, tabId }, 8000) as { closed?: boolean } | undefined;
-  if (!done?.closed) throw new Error(`No tab #${tabId} in ${where.name} that can be closed: already closed, or a browser page. List them again with fl_tabs all:true.`);
+  if (!done?.closed) throw new Error(none);
   return where.name;
 }
 

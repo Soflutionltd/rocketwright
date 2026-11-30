@@ -479,7 +479,12 @@ class ExtensionBridge {
    * them): the extension decides, by the rules its user set for taking tabs over.
    */
   async closeOpen(tabId: number): Promise<{ closed: boolean }> {
-    if (this.tabsById.has(tabId)) throw new Error(`Tab #${tabId} of ${this.key} is driven by a conversation: that conversation closes it with fl_close and its own tab id.`);
+    const held = this.tabsById.get(tabId);
+    if (held) {
+      throw new Error(held.owner
+        ? `Tab #${tabId} of ${this.key} is driven by a conversation: that conversation closes it with fl_close and its own tab id.`
+        : `Tab #${tabId} of ${this.key} is shared with agents by its user and not taken yet: take it with fl_adopt, then close it.`);
+    }
     let done: { closed?: boolean; refused?: string };
     try {
       done = await this.request('closeOpenTab', { tabId }, 5000);

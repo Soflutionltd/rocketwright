@@ -697,7 +697,7 @@ async function closeOpenTab(p) {
   const settings = await adoptSettings();
   if (!settings.adoptOpenTabs) return { refused: 'taking over open tabs is turned off in the Rocketwright extension settings, and closing them goes with it' };
   const tab = await chrome.tabs.get(p.tabId).catch(() => null);
-  if (!tab || !tab.url || !webUrl(tab.url)) return { closed: false };
+  if (!tab || !tab.url || !webUrl(tab.url) || tab.url === 'about:blank') return { closed: false };
   if (attached.has(tab.id)) return { refused: 'a conversation drives this tab: it closes it itself' };
   let host = '';
   try { host = new URL(tab.url).hostname.toLowerCase(); } catch { /* no host: not in any list */ }
