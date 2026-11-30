@@ -63,7 +63,7 @@ before(async () => {
 });
 
 after(async () => {
-  await ctx?.close();
+  await ctx?.close().catch(() => {});
   await mcp?.client.close();
   site?.server.close();
 });
@@ -145,4 +145,19 @@ test('on macOS a profile opens with its own application and profile folder', { s
 test('the extension folder of this installation is the one next to dist/', async () => {
   const { extensionDir } = await import('../dist/profiles.js');
   assert.equal(extensionDir().replace(/\/$/, ''), extPath.replace(/\/$/, ''));
+});
+
+// Last: it quits the browser.
+test('a browser the user quit is opened again by the very next fl_open, not answered "extension not connected"', async () => {
+  // This conversation drives a tab there, then the user quits the browser.
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + '/search', browser: 'Soflution', text: 0 }))[1];
+  assert.ok(tab);
+  await ctx.close();
+  // The browser rewrote its own files as it quit: the profile names of this test go back in.
+  nameProfiles();
+  // The relay keeps the browser for a minute in case its extension comes back; Rocketwright sees it no longer runs
+  // and goes straight to opening it (test browsers have no application to open: it says so, at the first call).
+  await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'Soflution' }), /cannot open chromium profile "Soflution" by itself/);
+  // Asked not to open anything: told it is not open.
+  await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'Soflution', launch: false }), /chromium profile "Soflution" is not open, and this call does not open browsers/);
 });

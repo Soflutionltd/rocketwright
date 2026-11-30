@@ -251,6 +251,21 @@ export class RelayClient {
     });
   }
 
+  /** Waits for a browser by name whose extension is connected right now (not one kept while it is away). */
+  async waitForLive(key: string, ms: number): Promise<BrowserInfo> {
+    await this.ensure();
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const t = setTimeout(() => { done = true; reject(new Error(`Browser "${key}" is not connected to Rocketwright.`)); }, ms);
+      const check = () => {
+        if (done) return;
+        const b = this.find(key);
+        if (b && !b.away) { done = true; clearTimeout(t); resolve(b); } else this.waiters.push(check);
+      };
+      check();
+    });
+  }
+
   /** A private CDP endpoint on that browser, for this process only. */
   async open(key: string): Promise<{ key: string; cdpUrl: string }> {
     await this.ensure();

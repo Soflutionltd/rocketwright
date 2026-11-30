@@ -17,6 +17,11 @@ export interface BrowserInfo {
   version: string;
   /** Extension older than 1.4: it sends the token in clear and cannot release tabs one by one. */
   legacy: boolean;
+  /**
+   * Its extension is not connected right now: kept for a minute in case it comes back (the browser restarts its
+   * service worker now and then). Absent from a relay that does not say.
+   */
+  away?: boolean;
 }
 
 /** HMAC-SHA256 of message with the shared token: proves knowledge of the token without sending it. */

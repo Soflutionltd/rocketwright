@@ -206,6 +206,7 @@ class ExtensionBridge {
     return {
       key: this.key, label: this.info.label || '', profile: this.info.profile || '', browser: this.info.browser || 'browser',
       version: this.info.version || '?', legacy: this.legacy,
+      ...(this.connected ? {} : { away: true }),
     };
   }
 

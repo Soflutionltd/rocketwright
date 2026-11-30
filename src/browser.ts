@@ -6,6 +6,7 @@
 // In every mode, the user's own browsers where the Rocketwright extension is installed are reachable by
 // name ("brave", "brave-ideekdo", "chrome"...) through the shared relay daemon, several at once, and from
 // several Rocketwright processes (one per conversation) at the same time.
+import type { BrowserInfo } from './relay-protocol.js';
 import { chromium, type Browser, type BrowserContext } from 'playwright-core';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
@@ -125,7 +126,8 @@ async function connectExtension(name: string | undefined, launch: boolean): Prom
   const found = await findOrOpen(relay, name, launch);
   const { key, cdpUrl } = await relay.open(found.key);
   const browser = await chromium.connectOverCDP(cdpUrl, { timeout: 15000 });
-  browser.on('disconnected', () => driven.delete(key));
+  // Only its own entry: a connection replaced after the browser was quit must not drop the new one.
+  browser.on('disconnected', () => { void driven.get(key)?.then((d) => { if (d.browser === browser) driven.delete(key); }, () => {}); });
   const ctx = browser.contexts()[0];
   if (!ctx) throw new Error(`${key}: the extension exposes no context.`);
   return { name: key, ctx, browser, viaExtension: true };
@@ -159,13 +161,26 @@ export function whyNotConnected(profile: LocalProfile): string {
  * opened in the background, with the extension of this installation loaded. A profile that is open but whose
  * extension is not connected is never restarted (the user's work would be lost): the call fails and says why.
  */
+/**
+ * A browser the relay still lists while its extension is away, though the browser itself is no longer running: the
+ * user quit it. (An extension away in a browser that runs is its service worker restarting: it comes back.)
+ */
+function wasQuit(b: BrowserInfo): boolean {
+  if (!b.away) return false;
+  const profiles = matchProfiles(b.key);
+  return profiles.length === 1 && !profileOpen(profiles[0]!);
+}
+
 async function findOrOpen(relay: RelayClient, name: string | undefined, launch: boolean) {
   await relay.ensure();
   const connected = name ? relay.matching(name) : [];
   if (connected.length > 1) throw new Error(`Several browsers answer to "${name}": ${connected.map((b) => b.key).join(', ')}. Use one of these names.`);
   const now = relay.find(name);
-  if (now || !name) return now ?? relay.waitFor(name, config.extensionWaitMs);
-  const matches = matchProfiles(name);
+  // Its browser was quit: the relay still keeps it for a minute, but nothing will answer until it is opened again.
+  const quit = !!now && !!name && wasQuit(now);
+  if ((now && !quit) || !name) return now ?? relay.waitFor(name, config.extensionWaitMs);
+  const live = (ms: number) => (quit ? relay.waitForLive(name, ms) : relay.waitFor(name, ms));
+  const matches = matchProfiles(quit ? now!.key : name);
   if (matches.length > 1) {
     throw new Error(`Several profiles are called "${name}": ${matches.map((p) => `${p.brand}-${p.name}`).join(', ')}. Name the browser too, e.g. "${matches[0]!.brand} ${matches[0]!.name}".`);
   }
@@ -173,7 +188,7 @@ async function findOrOpen(relay: RelayClient, name: string | undefined, launch: 
   if (!profile) return relay.waitFor(name, config.extensionWaitMs);
   const open = profileOpen(profile);
   // Open but still reconnecting (the extension retries every 30 s after Rocketwright restarts): give it that time.
-  const soon = await relay.waitFor(name, open ? config.extensionWaitMs : Math.min(3000, config.extensionWaitMs)).catch(() => null);
+  const soon = await live(open ? config.extensionWaitMs : Math.min(3000, config.extensionWaitMs)).catch(() => null);
   if (soon) return soon;
   const others = relay.connectedNames();
   const where = profile.separate ? ` (its own instance, ${profile.dataDir})` : '';
@@ -197,7 +212,7 @@ async function findOrOpen(relay: RelayClient, name: string | undefined, launch: 
     throw new Error(`Could not open ${profile.brand} profile "${profile.name}"${where}: ${(e as Error).message}${launchHint(e as NodeJS.ErrnoException)}`);
   }
   try {
-    return await relay.waitFor(name, Math.max(config.extensionWaitMs, 45000));
+    return await live(Math.max(config.extensionWaitMs, 45000));
   } catch {
     throw new Error(`Opened ${profile.brand} profile "${profile.name}"${where} with the Rocketwright extension loaded, but it did not connect: ${whyNotConnected(profile)}${alternatives}`);
   }
@@ -256,7 +271,12 @@ export async function getDriven(name?: string, o: { launch?: boolean } = {}): Pr
   // "Soflution", "brave" or no name at all: look the connection up under the browser's real name.
   const known = getRelayClient()?.find(wanted);
   const key = known?.key ?? wanted;
-  if (key && driven.has(key)) return driven.get(key)!;
+  if (key && driven.has(key)) {
+    if (!known || !wasQuit(known)) return driven.get(key)!;
+    // The browser was quit since: its connection leads nowhere. Opened again below, when the call may open it.
+    void driven.get(key)!.then((d) => d.browser?.close(), () => {});
+    driven.delete(key);
+  }
   const request = key ?? '';
   // Calls made at the same time for the same browser share one connection.
   if (!connecting.has(request)) {
