@@ -4,9 +4,9 @@
   "display_name": "Rocketwright",
   "version": "0.0.0",
   "description": "Drive a real Chrome live, record a flow once, replay it in milliseconds without an LLM.",
-  "long_description": "Rocketwright is a fast browser MCP server. It attaches to your own Chrome (or launches one), acts on pages through compact accessibility snapshots, records a flow once and replays it in milliseconds without calling a model, and can skip the UI entirely by replaying the site's own API calls. A companion Chrome extension lets it drive your everyday browser profile.",
+  "long_description": "Rocketwright is a browser automation MCP server. It attaches to a Chrome kept for the agent (or launches one), acts on pages through compact accessibility snapshots, records a flow once and replays it in milliseconds without calling a model, and can skip the UI entirely by replaying the site's own API calls. A companion Chrome extension lets it drive your everyday browser profile.",
   "author": {
-    "name": "Soflution Ltd",
+    "name": "Soflution",
     "email": "contact@soflution.com",
     "url": "https://github.com/Soflutionltd"
   },
