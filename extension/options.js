@@ -1,6 +1,6 @@
 // Settings page: the only place where the password filling settings change.
 const $ = (id) => document.getElementById(id);
-const DEFAULTS = { enabled: true, confirm: false, allDomains: true, domains: [], totp: true, capture: true, askSecrets: true, vaultsAllow: [], vaultsDeny: [] };
+const DEFAULTS = { enabled: true, confirm: false, allDomains: true, domains: [], totp: true, capture: true, askSecrets: true, vaultsAllow: [], vaultsDeny: [], sensitive: 'block', sensitiveSites: [], sensitiveOpen: [] };
 
 // Bare domains only: "https://www.GitHub.com/login" becomes "github.com".
 function cleanDomain(line) {
@@ -35,18 +35,27 @@ async function load() {
   $('domains').disabled = s.allDomains;
   $('vaultsAllow').value = s.vaultsAllow.join('\n');
   $('vaultsDeny').value = s.vaultsDeny.join('\n');
+  $('sensitiveFill').checked = s.sensitive !== 'block';
+  $('sensitiveAsk').checked = s.sensitive === 'ask';
+  $('sensitiveAsk').disabled = s.sensitive === 'block';
+  $('sensitiveOpen').value = s.sensitiveOpen.join('\n');
+  $('sensitiveSites').value = s.sensitiveSites.join('\n');
 }
+
+const domainList = (id) => [...new Set($(id).value.split('\n').map(cleanDomain).filter(Boolean))];
 
 // Vault names as the password manager shows them, one per line.
 const vaultList = (id) => [...new Set($(id).value.split('\n').map((v) => v.trim()).filter(Boolean))].slice(0, 100);
 
 async function save() {
-  const domains = [...new Set($('domains').value.split('\n').map(cleanDomain).filter(Boolean))];
-  const fillSettings = { enabled: $('enabled').checked, confirm: $('confirm').checked, totp: $('totp').checked, capture: $('capture').checked, askSecrets: $('askSecrets').checked, allDomains: $('allDomains').checked, domains, vaultsAllow: vaultList('vaultsAllow'), vaultsDeny: vaultList('vaultsDeny') };
+  const domains = domainList('domains');
+  const sensitive = !$('sensitiveFill').checked ? 'block' : $('sensitiveAsk').checked ? 'ask' : 'allow';
+  const fillSettings = { enabled: $('enabled').checked, confirm: $('confirm').checked, totp: $('totp').checked, capture: $('capture').checked, askSecrets: $('askSecrets').checked, allDomains: $('allDomains').checked, domains, vaultsAllow: vaultList('vaultsAllow'), vaultsDeny: vaultList('vaultsDeny'), sensitive, sensitiveSites: domainList('sensitiveSites'), sensitiveOpen: domainList('sensitiveOpen') };
   await chrome.storage.local.set({ fillSettings });
   $('domains').disabled = fillSettings.allDomains;
-  $('saved').textContent = 'Saved.';
-  setTimeout(() => { $('saved').textContent = ''; }, 1500);
+  $('sensitiveAsk').disabled = sensitive === 'block';
+  for (const id of ['saved', 'savedSensitive']) $(id).textContent = 'Saved.';
+  setTimeout(() => { for (const id of ['saved', 'savedSensitive']) $(id).textContent = ''; }, 1500);
 }
 
 function cell(text) {
@@ -60,7 +69,7 @@ async function renderHistory() {
   const body = $('history');
   body.replaceChildren(...fillHistory.map((h) => {
     const tr = document.createElement('tr');
-    tr.append(cell(new Date(h.at).toLocaleString()), cell(h.domain), cell(`${h.item} (${h.source})`), cell(h.filled.join(', ')), cell(h.approval));
+    tr.append(cell(new Date(h.at).toLocaleString()), cell(h.domain), cell(`${h.item} (${h.source})`), cell(h.filled.join(', ')), cell(h.sensitive ? `${h.approval}, bank, payment or crypto site` : h.approval));
     return tr;
   }));
   $('empty').hidden = fillHistory.length > 0;
@@ -71,7 +80,7 @@ async function renderHistory() {
 let gestureAt = 0;
 for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, (e) => { if (e.isTrusted) gestureAt = Date.now(); }, true);
 const guarded = (fn) => () => (Date.now() - gestureAt < 2000 ? fn() : Promise.all([load(), loadTabs()]));
-for (const id of ['enabled', 'confirm', 'totp', 'capture', 'askSecrets', 'allDomains']) $(id).addEventListener('change', guarded(save));
+for (const id of ['enabled', 'confirm', 'totp', 'capture', 'askSecrets', 'allDomains', 'sensitiveFill', 'sensitiveAsk', 'sensitiveOpen', 'sensitiveSites']) $(id).addEventListener('change', guarded(save));
 $('domains').addEventListener('change', guarded(save));
 $('vaultsAllow').addEventListener('change', guarded(save));
 $('vaultsDeny').addEventListener('change', guarded(save));

@@ -11,7 +11,7 @@ import { config } from './config.js';
 import { domainProblem } from './domains.js';
 import { agentRanJs, beforeSecret, elementByRef, loginRunning, markSecretFilled, pageBrowser, sealSite, withNavigation } from './engine.js';
 import { siteOf } from './login.js';
-import { vaultAllowed, vaultRules } from './fill-policy.js';
+import { sensitiveSite, vaultAllowed, vaultRules } from './fill-policy.js';
 import { hostOf } from './passwords.js';
 import { getRelayClient } from './relay-client.js';
 import { remember } from './secrets.js';
@@ -112,7 +112,7 @@ export async function pasteSecret(page: Page, o: { ref?: string; selector?: stri
     await beforeSecret(page);
     let answer: { refused?: string; confirmed?: boolean; asked?: boolean };
     try {
-      answer = await relay.request('pastePolicy', { key: where.browser, domain: siteOf(host), host, origin, item: describe(source), source: 'vault', ...(source.kind === '1password' ? { vault: source.vault } : {}), fields: [`into the ${kind} field the page calls "${name}"`] }, 130_000);
+      answer = await relay.request('pastePolicy', { key: where.browser, domain: siteOf(host), host, origin, sensitive: sensitiveSite({ domain: siteOf(host), host }), item: describe(source), source: 'vault', ...(source.kind === '1password' ? { vault: source.vault } : {}), fields: [`into the ${kind} field the page calls "${name}"`] }, 130_000);
     } catch (e) {
       if (/Unknown method pastePolicy/.test((e as Error).message)) throw new Error(`Refused: the Rocketwright extension in ${where.browser} is too old to ask before pasting a secret. Reload it to update it.`);
       throw e;
@@ -134,7 +134,7 @@ export async function pasteSecret(page: Page, o: { ref?: string; selector?: stri
     loginRunning(page, false);
     await handle.dispose().catch(() => {});
   }
-  const entry = { at: new Date().toISOString(), browser: where.browser, domain: host, pasted: describe(source), field: name, approval };
+  const entry = { at: new Date().toISOString(), browser: where.browser, domain: host, pasted: describe(source), field: name, approval, ...(sensitiveSite({ domain: siteOf(host), host }) ? { sensitive: true } : {}) };
   try {
     mkdirSync(config.home, { recursive: true });
     appendFileSync(join(config.home, 'fill-audit.log'), JSON.stringify(entry) + '\n', { mode: 0o600 });

@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkLocalNames, fillProblem, keysOf, siteOf } from '../dist/login.js';
 import { assertLoginItem, savedHostOf } from '../dist/passwords.js';
+import { dedicatedSensitiveRefusal, sensitiveSite } from '../dist/fill-policy.js';
+import { isMoneySite } from '../dist/money-sites.js';
 
 test('secrets are sent over HTTPS only, or to this computer', () => {
   assert.equal(fillProblem('https://github.com/sessions/sudo'), null);
@@ -64,4 +66,29 @@ test('the desktop tools never drive browsers, password managers, terminals or sy
     ['Terminal', 'com.apple.Terminal'], ['Réglages Système', 'com.apple.systempreferences'], ['Trousseau d’accès', 'com.apple.keychainaccess'], ['Cursor', undefined]]) {
     assert.throws(() => assertDesktopAllowed(name, bundle), /never drives browsers/, name);
   }
+});
+
+test('bank, payment and crypto sites are recognised by name or by list, never an app on this computer', () => {
+  for (const site of ['paypal.com', 'stripe.com', 'boursobank.com', 'coinbase.com', 'my-bank.example', 'pay.example.org', 'cryptowallet-invest.io']) {
+    assert.equal(isMoneySite(site), true, site);
+  }
+  for (const site of ['github.com', 'cloudflare.com', 'paypal.com.evil.example', 'bankrupt.example', 'display.example']) assert.equal(isMoneySite(site), false, site);
+  assert.equal(sensitiveSite({ domain: 'stripe.com', host: 'dashboard.stripe.com' }), true);
+  assert.equal(sensitiveSite({ domain: 'github.com', host: 'github.com' }), false);
+  // A development app named like a payment service is the user's own.
+  assert.equal(sensitiveSite({ domain: 'pay.localhost', host: 'pay.localhost' }), false);
+  assert.equal(sensitiveSite({ domain: 'bank.test', host: 'bank.test' }), false);
+});
+
+test('the dedicated browser blocks bank, payment and crypto sites unless the user opened them', () => {
+  assert.match(dedicatedSensitiveRefusal('dashboard.stripe.com', 'block'), /dashboard\.stripe\.com is a bank, payment or crypto site.*ROCKETWRIGHT_SENSITIVE_SITES.*Only the user changes it/);
+  assert.equal(dedicatedSensitiveRefusal('dashboard.stripe.com', 'allow'), null);
+  // A listed site opens itself and its subdomains, never its parent or another site.
+  assert.equal(dedicatedSensitiveRefusal('dashboard.stripe.com', 'stripe.com, qonto.com'), null);
+  assert.equal(dedicatedSensitiveRefusal('www.qonto.com', 'stripe.com, qonto.com'), null);
+  assert.match(dedicatedSensitiveRefusal('paypal.com', 'stripe.com, qonto.com'), /paypal\.com is a bank/);
+  assert.match(dedicatedSensitiveRefusal('stripe.com', 'dashboard.stripe.com'), /stripe\.com is a bank/);
+  assert.match(dedicatedSensitiveRefusal('notstripe.com', 'stripe.com'), /notstripe\.com is a bank/);
+  // A value that is neither is a list of sites: nothing opens by mistake.
+  assert.match(dedicatedSensitiveRefusal('paypal.com', 'yes'), /paypal\.com is a bank/);
 });

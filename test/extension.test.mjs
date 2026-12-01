@@ -359,6 +359,68 @@ test('password filling follows the extension settings, and only the user answers
   await mcp.call('fl_close', { tab });
 });
 
+test('a bank, payment or crypto site is blocked until the user opens it, asked or filled as they chose, and marked in the history', async () => {
+  const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ fillSettings: s }), v);
+  const saved = async () => (await sw.evaluate(() => chrome.storage.local.get('fillSettings'))).fillSettings;
+  const history = async () => (await sw.evaluate(() => chrome.storage.local.get('fillHistory'))).fillHistory || [];
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', text: 0 }))[1];
+  const empty = () => mcp.call('fl_act', { tab, actions: [{ do: 'goto', url: site.url + '/login' }] });
+  // The fixture site stands for a bank: the user's own list adds it to Rocketwright's.
+  const bank = { sensitiveSites: ['127.0.0.1'] };
+
+  // A new installation: blocked, and the refusal names the setting only the user changes.
+  await settings(bank);
+  await assert.rejects(mcp.call('fl_login', { tab }), /Refused by the Rocketwright extension settings in chromium: 127\.0\.0\.1 is a bank, payment or crypto site, and those are blocked\. The user can open it in the Rocketwright extension settings \(Banks, payment and crypto sites\); no agent can/);
+  await settings({ ...bank, sensitive: 'block', confirm: false });
+  await assert.rejects(mcp.call('fl_login', { tab }), /those are blocked/);
+
+  // Opened by the user, that one site is filled like any other; a subdomain in the list never opens its parent.
+  await settings({ ...bank, sensitiveOpen: ['sub.127.0.0.1'] });
+  await assert.rejects(mcp.call('fl_login', { tab }), /those are blocked/);
+  await settings({ ...bank, sensitiveOpen: ['127.0.0.1'] });
+  assert.match(await mcp.call('fl_login', { tab, submit: false }), /filled username, password, one-time code\./);
+  assert.equal((await waitFor(async () => { const h = await history(); return h[0]?.approval === 'silent' ? h : null; }))[0].sensitive, undefined);
+
+  // "Ask": the user's click every time, though the question for the other sites is off.
+  await settings({ ...bank, sensitive: 'ask', confirm: false });
+  for (const [button, expected] of [['#deny', /the user declined/], ['#allow', /confirmed by the user/]]) {
+    await empty();
+    const asked = ctx.waitForEvent('page', (p) => p.url().includes('/confirm.html'));
+    const pending = mcp.call('fl_login', { tab, submit: false }).then((out) => out, (e) => e.message);
+    const win = await asked;
+    await win.waitForSelector('#allow:not([disabled])');
+    await win.click(button);
+    assert.match(await pending, expected);
+  }
+  const confirmed = await waitFor(async () => { const h = await history(); return h[0]?.approval === 'confirmed by the user' ? h : null; });
+  assert.equal(confirmed[0].sensitive, true);
+
+  // "Allow": no question, and the fill is still marked.
+  await empty();
+  await settings({ ...bank, sensitive: 'allow' });
+  assert.match(await mcp.call('fl_login', { tab, submit: false }), /filled username, password, one-time code\./);
+  const silent = await waitFor(async () => { const h = await history(); return h[0]?.approval === 'silent' ? h : null; });
+  assert.equal(silent[0].sensitive, true);
+
+  // An extension updated from before the setting keeps filling those sites; a later update or a new installation changes nothing.
+  await settings({ confirm: true });
+  await sw.evaluate(() => keepSensitiveSitesOpen({ reason: 'update', previousVersion: '2.8.0' }));
+  assert.deepEqual(await saved(), { confirm: true, sensitive: 'allow' });
+  await sw.evaluate(() => chrome.storage.local.remove('fillSettings'));
+  await sw.evaluate(() => keepSensitiveSitesOpen({ reason: 'update', previousVersion: '1.4.0' }));
+  assert.deepEqual(await saved(), { sensitive: 'allow' });
+  await settings({ sensitive: 'block' });
+  await sw.evaluate(() => keepSensitiveSitesOpen({ reason: 'update', previousVersion: '2.8.0' }));
+  assert.deepEqual(await saved(), { sensitive: 'block' });
+  await sw.evaluate(() => chrome.storage.local.remove('fillSettings'));
+  for (const details of [{ reason: 'install' }, { reason: 'update', previousVersion: '2.9.0' }, { reason: 'update', previousVersion: '2.10.1' }, { reason: 'update', previousVersion: '3.0.0' }]) {
+    await sw.evaluate((d) => keepSensitiveSitesOpen(d), details);
+    assert.equal(await saved(), undefined, JSON.stringify(details));
+  }
+  await settings({});
+  await mcp.call('fl_close', { tab });
+});
+
 test('an agent takes over a tab the user has open, unless the settings say no', async () => {
   const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ adoptSettings: s }), v);
   // The user's own tab, never shared from the extension.
@@ -787,6 +849,38 @@ test('a trace is saved when the user closes the last tab it recorded', async () 
   await assert.rejects(mcp.call('fl_trace', { tab: other, action: 'stop' }), /No trace is running/);
   await mcp.call('fl_release', { tab: other });
   await page2.close();
+});
+
+test('the settings page sets the bank, payment and crypto rule, and keeps it when another setting changes', async () => {
+  const saved = async () => (await sw.evaluate(() => chrome.storage.local.get('fillSettings'))).fillSettings || {};
+  await sw.evaluate(() => chrome.storage.local.remove('fillSettings'));
+  const page = await ctx.newPage();
+  await page.goto(`chrome-extension://${new URL(sw.url()).host}/options.html`);
+  // A new installation: blocked, so the question has nothing to ask about.
+  assert.equal(await page.isChecked('#sensitiveFill'), false);
+  assert.equal(await page.isDisabled('#sensitiveAsk'), true);
+  await page.click('#sensitiveFill');
+  await waitFor(async () => (await saved()).sensitive === 'allow');
+  await page.click('#sensitiveAsk');
+  await waitFor(async () => (await saved()).sensitive === 'ask');
+  await page.fill('#sensitiveOpen', 'https://www.Stripe.com/login\nnot a site');
+  await page.fill('#sensitiveSites', 'mybank.example');
+  await page.click('h1');
+  await waitFor(async () => (await saved()).sensitiveSites?.[0] === 'mybank.example');
+  assert.deepEqual((await saved()).sensitiveOpen, ['stripe.com']);
+  // Another switch saves the whole page: the rule stays as the user set it.
+  await page.click('#totp');
+  await waitFor(async () => (await saved()).totp === false);
+  assert.equal((await saved()).sensitive, 'ask');
+  await page.click('#sensitiveFill');
+  await waitFor(async () => (await saved()).sensitive === 'block');
+  // A change without a real press (an app driving the accessibility tree) is undone.
+  await page.waitForTimeout(2300);
+  await page.evaluate(() => { const box = document.getElementById('sensitiveFill'); box.checked = true; box.dispatchEvent(new Event('change', { bubbles: true })); });
+  await waitFor(async () => !(await page.isChecked('#sensitiveFill')));
+  assert.equal((await saved()).sensitive, 'block');
+  await page.close();
+  await sw.evaluate(() => chrome.storage.local.remove('fillSettings'));
 });
 
 test('browser and extension pages, the settings included, are never driven', async () => {

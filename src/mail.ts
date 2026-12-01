@@ -8,6 +8,7 @@ import { adoptTab, agentRanJs, drivenPages, getTab, idOf, letGo, markSecretFille
 import { fillProblem, siteOf } from './login.js';
 import { hostOf } from './passwords.js';
 import { recorder } from './recorder.js';
+import { isMoneySite } from './money-sites.js';
 import { maskUrl, remember, rememberUrlTokens } from './secrets.js';
 
 export type MailProvider = 'gmail' | 'outlook';
@@ -47,24 +48,10 @@ export function mailProviderOf(url: string): MailProvider | null {
 
 // ---------- sites never served ----------
 
-/** Payment, bank and crypto services: a code or link of theirs can approve a payment, so the user handles it. */
-const MONEY_SITES = new Set([
-  'paypal.com', 'paypal.me', 'stripe.com', 'wise.com', 'revolut.com', 'klarna.com', 'adyen.com', 'squareup.com', 'square.com',
-  'braintreegateway.com', 'checkout.com', 'mollie.com', 'gocardless.com', 'payoneer.com', 'venmo.com', 'cash.app', 'zelle.com',
-  'skrill.com', 'neteller.com', 'paysafecard.com', 'lydia-app.com', 'sumup.com', 'payplug.com', 'lemonway.com', 'qonto.com',
-  'n26.com', 'monzo.com', 'starlingbank.com', 'bunq.com', 'boursorama.com', 'boursobank.com', 'fortuneo.fr', 'hellobank.fr',
-  'labanquepostale.fr', 'credit-agricole.fr', 'ca-paris.fr', 'lcl.fr', 'bnpparibas', 'mabanque.bnpparibas', 'societegenerale.fr',
-  'sg.fr', 'creditmutuel.fr', 'cic.fr', 'caisse-epargne.fr', 'banquepopulaire.fr', 'hsbc.com', 'hsbc.fr', 'barclays.co.uk',
-  'lloydsbank.com', 'natwest.com', 'santander.com', 'ing.com', 'americanexpress.com', 'visa.com', 'mastercard.com',
-  'coinbase.com', 'binance.com', 'kraken.com', 'bitstamp.net', 'crypto.com', 'gemini.com', 'bitpanda.com', 'blockchain.com',
-  'metamask.io', 'ledger.com', 'etoro.com', 'degiro.com', 'tradingview.com', 'interactivebrokers.com', 'robinhood.com', 'trade-republic.com', 'traderepublic.com',
-]);
-const MONEY_WORDS = /(?:^|[.-])(?:bank|banks|banque|banca|banco|bancaire|bancaria|sparkasse|volksbank|pay|paiement|paiements|payment|payments|pago|pagos|card|cards|carte|credit|crypto|wallet|invest|broker|bourse|trading)(?:[.-]|$)/;
-
 /** Why this site is never served by the mail tools, or null. */
 export function moneySite(site: string): string | null {
   const s = site.toLowerCase();
-  if (MONEY_SITES.has(s) || MONEY_WORDS.test(s.replace(/\.[a-z]+$/, ''))) {
+  if (isMoneySite(s)) {
     return `${s} looks like a payment, bank or crypto service: its codes and links can approve a payment, so Rocketwright never reads or uses them. The user does this step by hand`;
   }
   return null;

@@ -827,7 +827,12 @@ async function adoptOpenTab(p) {
 // ---------- password filling ----------
 // The user's settings for the passwords and codes Rocketwright fills from their password manager. Only the
 // options page writes them; Rocketwright asks before every fill, and no Rocketwright tool can change them.
-const FILL_DEFAULTS = { enabled: true, confirm: false, allDomains: true, domains: [], totp: true, capture: true, askSecrets: true, vaultsAllow: [], vaultsDeny: [] };
+// sensitive: what happens on a bank, payment or crypto site ("block", "ask" or "allow"); sensitiveSites: the sites
+// the user adds to Rocketwright's own list; sensitiveOpen: the ones the user opened, filled like any other site.
+const FILL_DEFAULTS = { enabled: true, confirm: false, allDomains: true, domains: [], totp: true, capture: true, askSecrets: true, vaultsAllow: [], vaultsDeny: [], sensitive: 'block', sensitiveSites: [], sensitiveOpen: [] };
+// The first version with the setting above. An extension updated from an older one keeps filling those sites as it
+// did (see onInstalled): only a new installation starts with them blocked.
+const SENSITIVE_SINCE = [2, 9, 0];
 const CONFIRM_MS = 2 * 60 * 1000;
 const HISTORY_MAX = 200;
 const pendingFills = new Map();
@@ -849,6 +854,15 @@ function vaultOk(vault, settings) {
 // "github.com" also allows "gist.github.com", never the other way round.
 const hostAllowed = (host, list) => list.some((d) => host === d || host.endsWith('.' + d));
 
+// Rocketwright says when the site is on its list (p.sensitive); the user's own lists add sites and open others.
+function sensitiveRule(p, host, settings) {
+  const sensitive = (p.sensitive === true || hostAllowed(host, settings.sensitiveSites)) && !hostAllowed(host, settings.sensitiveOpen);
+  if (!sensitive) return { sensitive: false };
+  if (settings.sensitive === 'allow') return { sensitive: true };
+  if (settings.sensitive === 'ask') return { sensitive: true, ask: true };
+  return { sensitive: true, refused: `${host} is a bank, payment or crypto site, and those are blocked. The user can open it in the Rocketwright extension settings (Banks, payment and crypto sites); no agent can` };
+}
+
 async function fillPolicy(p) {
   if (!(await storageProtected)) return { refused: 'this browser cannot protect the extension settings from web pages, so password filling stays off' };
   const settings = await fillSettings();
@@ -857,9 +871,11 @@ async function fillPolicy(p) {
   if (!settings.enabled) return { refused: 'password filling is turned off' };
   if (!settings.allDomains && !hostAllowed(host, settings.domains)) return { refused: `${host} is not one of the allowed domains` };
   if (!vaultOk(p.vault, settings)) return { refused: `the vault "${p.vault}" is not one Rocketwright may use` };
-  if (!settings.confirm) return { totp: settings.totp };
+  const rule = sensitiveRule(p, host, settings);
+  if (rule.refused) return { refused: rule.refused };
+  if (!settings.confirm && !rule.ask) return { totp: settings.totp, sensitive: rule.sensitive };
   const ok = await askUser({ domain, item: String(p.item || ''), source: String(p.source || ''), fields: (p.fields || []).map(String), totp: settings.totp });
-  return ok ? { totp: settings.totp, confirmed: true } : { refused: 'the user declined, or did not answer within 2 minutes' };
+  return ok ? { totp: settings.totp, confirmed: true, sensitive: rule.sensitive } : { refused: 'the user declined, or did not answer within 2 minutes' };
 }
 
 // A secret from the user's vault, typed into a page: the same settings as a password (on, domains), and the
@@ -872,8 +888,11 @@ async function pastePolicy(p) {
   if (!settings.enabled) return { refused: 'password filling is turned off' };
   if (!settings.allDomains && !hostAllowed(host, settings.domains)) return { refused: `${host} is not one of the allowed domains` };
   if (!vaultOk(p.vault, settings)) return { refused: `the vault "${p.vault}" is not one Rocketwright may use` };
+  const rule = sensitiveRule(p, host, settings);
+  if (rule.refused) return { refused: rule.refused };
   // The user chose, in these settings only, not to be asked: the paste goes ahead, and is still in the history.
-  if (settings.askSecrets === false) return { confirmed: true, asked: false };
+  // On a bank, payment or crypto site set to "ask", the question comes all the same.
+  if (settings.askSecrets === false && !rule.ask) return { confirmed: true, asked: false };
   // The full origin is shown (scheme and port), the domain lists are matched on the host alone.
   const ok = await askUser({ title: 'Rocketwright wants to paste a secret from your vault', labels: ['Website', 'Secret', 'Where'], note: 'The agent never sees the secret. No answer within 2 minutes means no.', domain: p.origin ? `${host} (${String(p.origin)})` : host, item: String(p.item || 'secret'), source: 'vault', fields: (p.fields || []).map(String), totp: true });
   return ok ? { confirmed: true, asked: true } : { refused: 'the user declined, or did not answer within 2 minutes' };
@@ -935,7 +954,7 @@ async function captureSecret(p) {
 async function fillAudit(p) {
   const entry = {
     at: String(p.at || new Date().toISOString()), domain: String(p.domain || ''), item: String(p.item || ''), source: String(p.source || ''),
-    filled: (p.filled || []).map(String), approval: String(p.approval || ''),
+    filled: (p.filled || []).map(String), approval: String(p.approval || ''), ...(p.sensitive === true ? { sensitive: true } : {}),
   };
   const { fillHistory = [] } = await store.get('fillHistory');
   await store.set({ fillHistory: [entry, ...fillHistory].slice(0, HISTORY_MAX) });
@@ -1121,7 +1140,24 @@ async function autoConnect() {
 }
 const ensureAlarm = () => chrome.alarms.create('rocketwright-reconnect', { periodInMinutes: 0.5 });
 chrome.runtime.onStartup.addListener(() => { ensureAlarm(); autoConnect(); });
-chrome.runtime.onInstalled.addListener(async () => {
+// Whether an update comes from a version older than the bank, payment and crypto setting.
+function beforeSensitiveSetting(previousVersion) {
+  const v = String(previousVersion || '').split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if ((v[i] || 0) !== SENSITIVE_SINCE[i]) return (v[i] || 0) < SENSITIVE_SINCE[i];
+  }
+  return false;
+}
+
+// What the user had keeps working: before this setting existed, every site was filled.
+async function keepSensitiveSitesOpen(details) {
+  if (details.reason !== 'update' || !beforeSensitiveSetting(details.previousVersion)) return;
+  const { fillSettings: saved } = await store.get('fillSettings');
+  if (!saved || saved.sensitive === undefined) await store.set({ fillSettings: { ...(saved || {}), sensitive: 'allow' } });
+}
+
+chrome.runtime.onInstalled.addListener(async (details) => {
+  await keepSensitiveSitesOpen(details);
   await chrome.storage.local.remove('recording');
   ensureAlarm();
   autoConnect();

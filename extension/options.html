@@ -63,6 +63,23 @@
   </section>
 
   <section class="group">
+    <h2>Banks, payment and crypto sites</h2>
+    <div class="card">
+      <label class="row"><span class="text"><span class="title">Fill on bank, payment and crypto sites</span><small>Off: Rocketwright fills no password, code or secret on those sites (PayPal, Stripe, your bank, an exchange…), except the ones you open below.</small></span><input type="checkbox" class="switch" id="sensitiveFill"></label>
+      <label class="row"><span class="text"><span class="title">Ask me before each fill on those sites</span><small>A Rocketwright window asks you every time, even when the other questions are off.</small></span><input type="checkbox" class="switch" id="sensitiveAsk"></label>
+      <div class="block">
+        <p class="note">Filled like any other site, one per line (example.com also covers its subdomains).</p>
+        <textarea id="sensitiveOpen" aria-label="Bank, payment and crypto sites filled like any other site" placeholder="stripe.com"></textarea>
+      </div>
+      <div class="block">
+        <p class="note">Also treated as bank, payment or crypto sites, one per line. Add a bank Rocketwright does not know.</p>
+        <textarea id="sensitiveSites" aria-label="Sites also treated as bank, payment or crypto sites"></textarea>
+        <div id="savedSensitive" class="status ok" role="status"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="group">
     <h2>Password manager vaults</h2>
     <div class="card">
       <div class="block">
@@ -97,6 +114,7 @@
         <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>Only in password and code fields, never in a free text field.</li>
         <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>Never a payment card or bank details.</li>
         <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>The agent never receives a password or a code.</li>
+        <li><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>Every fill is written to the history below, and marked when the site is a bank, payment or crypto site.</li>
       </ul>
     </div>
   </section>

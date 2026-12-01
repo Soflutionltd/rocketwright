@@ -65,4 +65,6 @@ export const config = {
   /** Password manager vaults (1Password) searched in the dedicated browser: only these, and never those. Empty: every vault. */
   vaultsAllow: (env.ROCKETWRIGHT_VAULTS || '').split(',').map((c) => c.trim()).filter(Boolean),
   vaultsDeny: (env.ROCKETWRIGHT_EXCLUDE_VAULTS || '').split(',').map((c) => c.trim()).filter(Boolean),
+  /** Bank, payment and crypto sites in the dedicated browser: "block" (the default), "allow", or the sites to open, comma separated. */
+  sensitiveSites: (env.ROCKETWRIGHT_SENSITIVE_SITES || 'block').trim().toLowerCase(),
 };
