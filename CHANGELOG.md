@@ -1,0 +1,127 @@
+# Changelog
+
+What changed for users, newest first. Rebuilt from the commit history and the [releases](https://github.com/Soflutionltd/rocketwright/releases). Dates are those of the release tag. A version number that has no entry of its own was never published: its changes are listed under the next published version.
+
+The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
+
+## 2.8.0 (2026-11-30)
+
+Includes 2.7.0 and 2.7.1, which were not published separately.
+
+- **Browsers, windows and tabs have names.** Each tab has a name of its own in its browser, after what it shows (`Github`, then `Github 2`) or the one you give it in the popup, and `fl_adopt` takes a tab by that name. The popup's top line reads browser, window, tab. A browser Rocketwright cannot name is shown as *Unnamed browser* and its popup asks for a name.
+- **`fl_close` closes a tab the agent does not drive**, or can no longer drive (a page no extension may script), by the same rules as taking a tab over: off when taking over open tabs is off, never a site you listed, never a tab another conversation drives. It also respects `ROCKETWRIGHT_ALLOWED_DOMAINS`.
+- **Fix: an extension loaded from the installation's folder takes the new code when its browser restarts.** Until now the browser kept the code it had first loaded, and the extension had to be reloaded by hand.
+
+## 2.6.0 (2026-11-30)
+
+- **Behind a hub** that runs one Rocketwright for every agent: Rocketwright tells the hub while it drives tabs (so the hub does not stop it), lets a conversation's tabs go when the hub says it has ended, and asks the hub to open a browser when a sandbox forbids Rocketwright to.
+- **Fix: a browser you just quit is opened again at the first `fl_open`** instead of waiting for a connection that cannot come.
+
+## 2.5.0 (2026-11-30)
+
+Includes 2.4.0, which was not published separately.
+
+- **Each conversation sees and drives its own tabs only.** A tab of another conversation is refused, with the name of the conversation it belongs to. The popup lists who drives what. Recordings and captured requests belong to the conversation that made them. A tab left without a conversation can be taken back after 5 minutes.
+- **`fl_open` opens a browser profile that is not running**, in the background (macOS), with the extension of the installation loaded. A browser that is open is still never restarted.
+- **Windows have short numbers** (`W1`, `W2`), the extension's icon shows the number of the window you are looking at, and every answer says where the tab is (browser, window, place from the left).
+- Without a hub, the MCP protocol alone names the conversation (the client's name and its project folder).
+
+## 2.3.1 (2026-11-28)
+
+Includes 2.3.0, which was not published separately.
+
+- **Each window has a stable identifier, and one task stays in one window**: `newWindow` opens a window only once per conversation, and never while the site is already open in a window.
+- **Fix: a page with frames from another site** (a Microsoft Entra sign-in) no longer blocks `fl_snapshot` or `fl_adopt`.
+- **Fix: no more WebSocket error in the extension's page** when Rocketwright is not running.
+- Dependency fixes: tldts 7.6.3, ws 8.23.1.
+
+## 2.2.0 (2026-11-27)
+
+- **Each window has a name**, after the site most of its tabs show or the one you type in the popup, and a conversation works in the window you name (`fl_open` with `window`).
+
+## 2.1.0 (2026-11-27)
+
+- **`fl_mail_code` and `fl_mail_link`**: a verification code or link sent by e-mail is read from your webmail open in the same browser (Gmail, Outlook on the web) and typed or opened, without being returned to the agent. The Outlook sender is the real address, never a display name, and no token is returned in the list of links.
+- **`fl_reopen`** opens the page of a tab again in a fresh tab, when a tab was cut off by another extension or the agent ran JavaScript in it.
+- **`fl_tabs` with `all: true`** lists the tabs already open in your browsers, and `fl_adopt` takes one by its id.
+- **A tab opened by a click** of the agent is driven at once and named in the answer.
+- **`fl_login` with `username`** types a username other than the saved login's.
+- **Rocketwright no longer starts one of your browsers by itself** when its extension is not connected: it says why instead. (2.5.0 brought back opening a closed profile, only when `fl_open` names it.)
+- Fix: browser instances made by `flintrail --separate-profile` are found again.
+
+## 2.0.1 (2026-11-27)
+
+- **Fix: the agent's tab opens in the background**, without taking the screen.
+
+## 2.0.0 (2026-11-27)
+
+- **Flintrail is renamed Rocketwright.** The npm package is now `rocketwright`. The `flintrail` command and `FLINTRAIL_*` variables still work, `~/.flintrail` is moved to `~/.rocketwright` with a link left where it was, and the native messaging host keeps its old name (`com.soflution.flintrail`) so that an extension and a server of different versions still find each other. The `flintrail` npm package is deprecated.
+- `fl_open` no longer opens a new tab or window for a site you already have open: it takes that tab, and says so.
+
+## 1.5.15 (2026-11-26)
+
+- The server gives agents instructions at connection on how to choose the browser, with the link of the extension.
+- `fl_login` works on local development addresses, a saved login being tied to its host and port.
+
+## 1.5.14 (2026-11-25)
+
+Includes 1.5.4 to 1.5.13, which were not published separately.
+
+- **`fl_capture_secret` and `fl_paste_secret`**: a token a site shows once goes straight into a vault (McpHub or 1Password), and is pasted into another site after your click. The setting *Ask me before capturing or pasting a secret* is yours alone to change.
+- **Values that look like credentials are masked in everything returned to the agent** (known token formats, then `sk-` and `AKIA` keys, and the start of a secret shown cut short).
+- **More password sources for `fl_login`**: Dashlane, LastPass, Proton Pass, KeePassXC. 1Password vaults can be allowed or excluded by the user.
+- **New tools**: `fl_mock`, `fl_trace`, `fl_video`, `fl_flow_export`, `fl_session`, `fl_emulate`, `fl_pdf`; drag and drop, `within`, waits on an element or on the network, dialogs listed by themselves, shorter snapshots. A trace or video is deleted before any secret is typed.
+- **`--separate-profile`** (macOS) gives a browser profile an instance of its own, so the debugging bar stays in its windows.
+- **Security fixes**: a form marked to send by GET is filled but never sent (the password would land in the address); Rocketwright never uploads its own files (sessions, token, profile) to a site; vault rules also apply to `fl_paste_secret`.
+- The extension no longer opens an agent window by itself; `fl_open` takes the site's tab where it is. New extension design, settings wheel in the popup. A browser profile's default name ("Person 1") no longer names the browser.
+- A second benchmark: four everyday tasks against Playwright MCP and Chrome DevTools MCP (`npm run bench:tasks`).
+
+## 1.5.3 (2026-11-24)
+
+Includes 1.5.1 and 1.5.2, which were not published separately.
+
+- **An agent can take over a tab you have open without sharing it first**, according to the extension settings.
+- **`fl_release`** lets a tab go without closing it, and `fl_open` takes the tab that is already open.
+- Each browser keeps a stable name, remembered in `browsers.json`. The popup shows the browser's name, ready to edit. The pairing host reads the profile name when the relay cannot, and logs why when it cannot either.
+- The agent is told why a tab is no longer driven when another extension takes the page.
+
+## 1.5.0 (2026-11-23)
+
+- **Password filling settings in the extension**, changed by the user only: on or off, ask before each fill, sites, one-time codes, with a history of fills.
+- **`fl_login` with `account`** refuses a saved login for anyone else than the account named, and uses the login of the account the page shows.
+- **Security fix: `fl_desktop` no longer drives browsers, password managers or terminals.**
+- Fixes: tabs stay visible and kept when the extension reconnects; tab events are held until the page's frames are known.
+
+## 1.4.0 (2026-11-23)
+
+- **A shared relay** for the extension: several conversations drive the browsers at the same time.
+- **Automatic pairing** of the extension through a native messaging host, and browsers chosen by name. Profiles are recognised, a window can be chosen, a profile can be opened.
+- **Direct replay** (`fl_run` with `direct: true`): the flow's own API request instead of the UI steps, for flows that end on a single write request.
+- **Allowed sites** (`FLINTRAIL_ALLOWED_DOMAINS`, now `ROCKETWRIGHT_ALLOWED_DOMAINS`), with fixes for ways around the list found before release.
+- **Snapshots that only say what changed** after an action.
+- **Desktop apps** through the accessibility tree (`fl_desktop`, `fl_desktop_act`).
+- A regular Chrome with its own profile can be the dedicated browser (`FLINTRAIL_DEDICATED_PROFILE`).
+- The extension is published on the Chrome Web Store. Releases are published to npm from GitHub Actions by trusted publishing.
+- Dependency security fixes: ws 8.23, playwright-core 1.65.1, agent-desktop 1.3.1.
+
+## 1.3.0 (2026-10-29)
+
+- **`fl_login`**: sign in with your own passwords without returning them to the agent. Sources: the browser's password manager, 1Password, Bitwarden, any command. One-time codes are masked too, and no Bitwarden password is kept in the login list cache.
+- First version published on npm (as `flintrail`, on 14 November 2026). Earlier versions were installed from GitHub.
+
+## 1.2.1 (2026-10-28)
+
+- **Automatic updates** without restarting the MCP client (the supervisor).
+- **`fl_adopt`** takes over a tab you opened; new tabs open in the profile you are using.
+- Published to the official MCP Registry.
+- Fix: attaching to a recent Chrome no longer hangs.
+
+## 1.2.0 (2026-10-26)
+
+- New actions in `fl_act`: `upload`, `mouse`, `dialog`, `resize`. New tool `fl_console`. `fl_screenshot` of one element.
+- Fix: the server exits when the stdio client disconnects, leaving no process attached to the browser.
+
+## 1.1.0 (2026-10-26)
+
+- **Browser extension**: drive any Chromium browser, and teach a flow by demonstration.
+- First public version (1.0, the same day): live driving with batched actions, record and replay, API replay, benchmark against Playwright MCP.
