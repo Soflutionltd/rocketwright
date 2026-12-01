@@ -859,6 +859,12 @@ test('the settings page sets the bank, payment and crypto rule, and keeps it whe
   // A new installation: blocked, so the question has nothing to ask about.
   assert.equal(await page.isChecked('#sensitiveFill'), false);
   assert.equal(await page.isDisabled('#sensitiveAsk'), true);
+  // A value the extension does not know is blocked there, and shown as blocked here.
+  await sw.evaluate(() => chrome.storage.local.set({ fillSettings: { sensitive: 'weird' } }));
+  await page.reload();
+  assert.equal(await page.isChecked('#sensitiveFill'), false);
+  await sw.evaluate(() => chrome.storage.local.remove('fillSettings'));
+  await page.reload();
   await page.click('#sensitiveFill');
   await waitFor(async () => (await saved()).sensitive === 'allow');
   await page.click('#sensitiveAsk');

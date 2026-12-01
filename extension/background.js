@@ -867,7 +867,7 @@ async function fillPolicy(p) {
   if (!(await storageProtected)) return { refused: 'this browser cannot protect the extension settings from web pages, so password filling stays off' };
   const settings = await fillSettings();
   const domain = String(p.domain || '').toLowerCase();
-  const host = String(p.host || domain).toLowerCase().replace(/^www\./, '');
+  const host = String(p.host || domain).toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
   if (!settings.enabled) return { refused: 'password filling is turned off' };
   if (!settings.allDomains && !hostAllowed(host, settings.domains)) return { refused: `${host} is not one of the allowed domains` };
   if (!vaultOk(p.vault, settings)) return { refused: `the vault "${p.vault}" is not one Rocketwright may use` };
@@ -884,7 +884,7 @@ async function pastePolicy(p) {
   if (!(await storageProtected)) return { refused: 'this browser cannot protect the extension settings from web pages, so pasting secrets stays off' };
   const settings = await fillSettings();
   const domain = String(p.domain || '').toLowerCase();
-  const host = String(p.host || domain).toLowerCase().replace(/^www\./, '');
+  const host = String(p.host || domain).toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
   if (!settings.enabled) return { refused: 'password filling is turned off' };
   if (!settings.allDomains && !hostAllowed(host, settings.domains)) return { refused: `${host} is not one of the allowed domains` };
   if (!vaultOk(p.vault, settings)) return { refused: `the vault "${p.vault}" is not one Rocketwright may use` };
@@ -892,10 +892,10 @@ async function pastePolicy(p) {
   if (rule.refused) return { refused: rule.refused };
   // The user chose, in these settings only, not to be asked: the paste goes ahead, and is still in the history.
   // On a bank, payment or crypto site set to "ask", the question comes all the same.
-  if (settings.askSecrets === false && !rule.ask) return { confirmed: true, asked: false };
+  if (settings.askSecrets === false && !rule.ask) return { confirmed: true, asked: false, sensitive: rule.sensitive };
   // The full origin is shown (scheme and port), the domain lists are matched on the host alone.
   const ok = await askUser({ title: 'Rocketwright wants to paste a secret from your vault', labels: ['Website', 'Secret', 'Where'], note: 'The agent never sees the secret. No answer within 2 minutes means no.', domain: p.origin ? `${host} (${String(p.origin)})` : host, item: String(p.item || 'secret'), source: 'vault', fields: (p.fields || []).map(String), totp: true });
-  return ok ? { confirmed: true, asked: true } : { refused: 'the user declined, or did not answer within 2 minutes' };
+  return ok ? { confirmed: true, asked: true, sensitive: rule.sensitive } : { refused: 'the user declined, or did not answer within 2 minutes' };
 }
 
 // A small window of this extension asks the user. Only a click there answers: no page and no agent can reach it.

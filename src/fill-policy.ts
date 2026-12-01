@@ -58,8 +58,8 @@ export function vaultAllowed(vault: string | undefined, r: VaultRules): boolean 
   return !r.allow.length || r.allow.some((a) => norm(a) === v);
 }
 
-/** A bank, payment or crypto site, by Rocketwright's own list. An app on this computer is never one, whatever its name. */
-export const sensitiveSite = (r: { domain: string; host: string }) => !isLocalHost(r.host) && isMoneySite(r.domain);
+/** A bank, payment or crypto site, by Rocketwright's own list and by its name, subdomains included (pay.example.com). An app on this computer is never one, whatever its name. */
+export const sensitiveSite = (r: { domain: string; host: string }) => !isLocalHost(r.host) && (isMoneySite(r.domain) || isMoneySite(r.host));
 
 /**
  * The dedicated browser's rule for bank, payment and crypto sites, from ROCKETWRIGHT_SENSITIVE_SITES: "allow" opens
@@ -67,8 +67,8 @@ export const sensitiveSite = (r: { domain: string; host: string }) => !isLocalHo
  */
 export function dedicatedSensitiveRefusal(host: string, setting: string): string | null {
   if (setting === 'allow') return null;
-  const open = setting === 'block' ? [] : setting.split(',').map((d) => d.trim().replace(/^www\./, '')).filter(Boolean);
-  const h = host.toLowerCase().replace(/^www\./, '');
+  const open = setting === 'block' ? [] : setting.split(',').map((d) => d.trim().replace(/\.$/, '').replace(/^www\./, '')).filter(Boolean);
+  const h = host.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
   if (open.some((d) => h === d || h.endsWith('.' + d))) return null;
   return `${h} is a bank, payment or crypto site, and Rocketwright fills nothing there unless the user opened it: ROCKETWRIGHT_SENSITIVE_SITES="${h}" (or a comma separated list, or "allow" for all of them) in the configuration of the Rocketwright server. Only the user changes it`;
 }

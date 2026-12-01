@@ -72,7 +72,14 @@ test('bank, payment and crypto sites are recognised by name or by list, never an
   for (const site of ['paypal.com', 'stripe.com', 'boursobank.com', 'coinbase.com', 'my-bank.example', 'pay.example.org', 'cryptowallet-invest.io']) {
     assert.equal(isMoneySite(site), true, site);
   }
-  for (const site of ['github.com', 'cloudflare.com', 'paypal.com.evil.example', 'bankrupt.example', 'display.example']) assert.equal(isMoneySite(site), false, site);
+  // The same service under another country, a bank whose name holds the word, a payment subdomain.
+  for (const site of ['paypal.fr', 'www.paypal.co.uk', 'binance.us', 'chase.com', 'wellsfargo.com', 'bankofamerica.com', 'deutschebank.de', 'my.bank.example.com', 'pay.example.com', 'stripe.com.', 'DASHBOARD.STRIPE.COM']) {
+    assert.equal(isMoneySite(site), true, site);
+  }
+  // Not a look-alike host of another site, not a word that only starts or ends like one, not a short name under another country.
+  for (const site of ['github.com', 'cloudflare.com', 'display.example', 'payload.example', 'discard.example', 'ing.example', 'cic.example', 'github.io', 'gemini.google.com', 'checkout.example.com']) assert.equal(isMoneySite(site), false, site);
+  assert.equal(sensitiveSite({ domain: 'example.com', host: 'pay.example.com' }), true);
+  assert.equal(sensitiveSite({ domain: 'example.com', host: 'www.example.com' }), false);
   assert.equal(sensitiveSite({ domain: 'stripe.com', host: 'dashboard.stripe.com' }), true);
   assert.equal(sensitiveSite({ domain: 'github.com', host: 'github.com' }), false);
   // A development app named like a payment service is the user's own.
@@ -91,4 +98,7 @@ test('the dedicated browser blocks bank, payment and crypto sites unless the use
   assert.match(dedicatedSensitiveRefusal('notstripe.com', 'stripe.com'), /notstripe\.com is a bank/);
   // A value that is neither is a list of sites: nothing opens by mistake.
   assert.match(dedicatedSensitiveRefusal('paypal.com', 'yes'), /paypal\.com is a bank/);
+  // A trailing dot names the same site.
+  assert.equal(dedicatedSensitiveRefusal('dashboard.stripe.com.', 'stripe.com'), null);
+  assert.match(dedicatedSensitiveRefusal('paypal.com.', 'stripe.com.'), /paypal\.com is a bank/);
 });

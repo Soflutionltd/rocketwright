@@ -35,9 +35,11 @@ async function load() {
   $('domains').disabled = s.allDomains;
   $('vaultsAllow').value = s.vaultsAllow.join('\n');
   $('vaultsDeny').value = s.vaultsDeny.join('\n');
-  $('sensitiveFill').checked = s.sensitive !== 'block';
+  // Anything but the two open values is blocked, as the extension itself reads it.
+  const open = s.sensitive === 'allow' || s.sensitive === 'ask';
+  $('sensitiveFill').checked = open;
   $('sensitiveAsk').checked = s.sensitive === 'ask';
-  $('sensitiveAsk').disabled = s.sensitive === 'block';
+  $('sensitiveAsk').disabled = !open;
   $('sensitiveOpen').value = s.sensitiveOpen.join('\n');
   $('sensitiveSites').value = s.sensitiveSites.join('\n');
 }
