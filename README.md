@@ -5,37 +5,45 @@
   </picture>
 </p>
 
-<h3 align="center">The fastest browser for AI agents.</h3>
+<h3 align="center">A browser automation MCP server for AI agents.</h3>
 
 <p align="center"><i>Formerly Flintrail: the <code>flintrail</code> command and <code>FLINTRAIL_*</code> variables still work, and an existing install is taken up as it is.</i></p>
 
 <p align="center">
-  Drive a real Chrome live. Record a task once. Replay it in milliseconds, with no LLM in the loop.<br>
-  Or skip the page entirely and replay the site's own API calls with your session.
+  Drive a real Chromium browser live, several actions per tool call. Record a task once and replay it with no LLM in the loop.<br>
+  Or skip the page and replay the site's own API call from inside it, with your session.
 </p>
 
 <p align="center">
   <a href="https://github.com/Soflutionltd/rocketwright/actions/workflows/ci.yml"><img src="https://github.com/Soflutionltd/rocketwright/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-FF6A1A" alt="MCP">
+  <a href="https://www.npmjs.com/package/rocketwright"><img src="https://img.shields.io/npm/v/rocketwright?label=npm&color=CB3837" alt="npm"></a>
   <a href="https://chromewebstore.google.com/detail/rocketwright/amgonogobcfmneginonbkfjlbbnecchp"><img src="https://img.shields.io/chrome-web-store/v/amgonogobcfmneginonbkfjlbbnecchp?label=Chrome%20Web%20Store&color=4285F4" alt="Chrome Web Store"></a>
   <img src="https://img.shields.io/badge/node-%E2%89%A520-3FB950" alt="Node 20+">
-  <img src="https://img.shields.io/badge/license-MIT-8B95A7" alt="MIT">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8B95A7" alt="MIT"></a>
 </p>
 
 <p align="center">
-  <a href="https://chromewebstore.google.com/detail/rocketwright/amgonogobcfmneginonbkfjlbbnecchp"><b>Install the Rocketwright extension from the Chrome Web Store</b></a>: one click, and your agent drives your own browser, with your sessions.<br>
-  Works in Chrome, Edge, Brave and Arc.
+  <a href="#is-it-for-you">Is it for you?</a> ·
+  <a href="#before-you-install">Before you install</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#your-data">Your data</a> ·
+  <a href="#uninstall">Uninstall</a> ·
+  <a href="#known-limits">Known limits</a> ·
+  <a href="SECURITY.md">Security policy</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="docs/README.fr.md">Français</a>
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Rocketwright demo: record a flow, replay it in 683 ms, replay its API call in 114 ms" width="900">
+  <img src="docs/demo.gif" alt="Rocketwright demo: record a flow, replay it, then replay its API call" width="900">
 </p>
 
 ---
 
 ## Why
 
-Browser MCP servers today make the model do everything, every time: read the page, pick one element, click, read the page again. Each click is a tool call, and each tool call is a model turn that costs seconds. Do the same task tomorrow and the agent pays the full price again.
+A browser MCP server usually has the model do everything, every time: read the page, pick one element, click, read the page again. Each click is a tool call, and each tool call is a model turn that costs seconds. Do the same task tomorrow and the agent pays the full price again.
 
 Rocketwright treats the browser like a JIT compiler treats code:
 
@@ -44,40 +52,42 @@ Rocketwright treats the browser like a JIT compiler treats code:
 3. **Replay**, the flow runs at browser speed with no model between steps. When a site changes, the run stops at the exact failing step and hands the page back so the agent repairs only that part.
 4. **API replay**, Rocketwright sees the site's own fetch/XHR calls and can replay them from inside the page, with the same cookies and session. No rendering, no clicking. When a recorded flow ends on a single write request, Rocketwright finds it by itself, ties each flow variable to the place of the request that carried its value, and `fl_run(direct: true)` sends that request alone.
 
-## Benchmark
+## Is it for you?
 
-<p align="center"><img src="docs/benchmark.svg" alt="Benchmark" width="880"></p>
+- **Yes, if you use an AI agent that speaks MCP and runs on your computer** (Claude Desktop, Claude Code, Cursor, or any client that can start a local program or call a local HTTP server) and you want it to work in a real browser: your own, with the sessions you are signed in to (through the extension), or a separate browser kept for the agent. It helps most with a task you repeat: recorded once, it is replayed without a model.
+- **Probably not, if** you want a browser hosted in the cloud, an agent that plans by itself (Rocketwright is a set of tools; the agent you connect does the thinking), or a way past CAPTCHAs and bot detection (it has none). If you only need an agent to click through a page now and then, Playwright MCP (Microsoft) and Chrome DevTools MCP (Google) do that. To write a cross-browser test suite, write Playwright tests directly; `fl_flow_export` only turns a recorded flow into one.
+- **Where it runs.** On your computer, with Node.js 20 or later. macOS is where every feature works. On Linux the extension pairs by itself and browser profiles are recognised by name, but Rocketwright does not open a browser or a profile for you, and the dedicated browser must be named with `ROCKETWRIGHT_CHROME` or already listen on `ROCKETWRIGHT_CDP_URL`. On Windows the extension is paired by pasting a token and profiles are not recognised by name. The test suite runs on Linux in CI; nothing is tested on Windows there.
+- **Which browsers.** Chromium-based ones only: Chrome, Edge, Brave, Arc, Vivaldi, Opera (version 125 or later for the extension). Not Firefox, not Safari.
+- **Which assistants.** Those that run on your computer. claude.ai in a web browser and the mobile apps cannot start a program on your computer. The HTTP mode can be reached from another machine only if you expose it yourself; that setup is not tested here.
 
-Same 5-step task (fill a field, tick a box, change page, click a client-rendered button that calls an API, wait for the result), median of 10 runs, headless Chromium. The numbers are tool-side wall time only. In a real agent every tool call also costs a model turn, so going from 7 calls to 2 saves several more seconds on top.
+## Before you install
 
-The hatched bar is the floor: the same clicks as a raw Playwright script, with no MCP and no agent. Any tool that clicks through the UI is bounded by it, which is why the per-call ratios stay modest. Rocketwright adds about 50 ms per call on top of that floor, Playwright MCP about 260 ms. The only way under the floor is to stop clicking, which is what API replay does.
-
-Reproduce it: `npm run bench` (installs nothing global; Playwright MCP is a dependency of `bench/` only).
-
-### Four everyday tasks
-
-Signing in with a password manager and a one-time code, creating a GitHub-style fine-grained token, creating a Cloudflare-style token with three permission rows, and filling a 30-field form, on local copies of those pages that check what they receive. Median of 5 runs, headless Chromium, 25 November 2026. Each tool is scripted the way that suits it best: CSS selectors and one `browser_fill_form` for Playwright MCP, a snapshot then one `fill_form` for Chrome DevTools MCP, one `fl_act` batch for Rocketwright.
-
-| Task | Playwright MCP 0.0.86 | Chrome DevTools MCP 1.14.0 | Rocketwright |
-|---|---|---|---|
-| Sign in (password manager + code) | 1,100 ms · 4 calls | 668 ms · 5 calls | **221 ms** · 4 calls |
-| GitHub-style token | 1,668 ms · 5 calls | 1,045 ms · 7 calls | **429 ms** · 3 calls |
-| Cloudflare-style token | 2,682 ms · 7 calls | 1,869 ms · 12 calls | **712 ms** · 3 calls |
-| 30-field form | 1,300 ms · 4 calls | 1,662 ms · 5 calls | **1,112 ms** · 3 calls |
-
-Every tool succeeded 5 times out of 5 on every task. Each call is one more model turn in real use, which costs seconds on top of these numbers. Rocketwright's counts include opening and closing its own tab. What the table does not show: with Playwright MCP and Chrome DevTools MCP the agent has to be given the password and the code, and it reads the new token in the page; with Rocketwright the password and code come from the password manager, a token in a known format (GitHub, Cloudflare, Stripe…) is masked in every result, and `fl_capture_secret` stores it without the agent ever seeing it. Claude in Chrome is left out: it runs through its extension and claude.ai, and cannot be scripted.
-
-Reproduce it: `npm run bench:tasks` (the pages are in `bench/task-site.mjs`, the script in `bench/tasks.mjs`).
-
-## Architecture
-
-<p align="center"><img src="docs/architecture.svg" alt="Architecture" width="900"></p>
+- **License.** MIT ([LICENSE](LICENSE)).
+- **What an agent can do with it.** In a browser where the extension is installed, the agent acts as you. It opens pages with your signed-in sessions, reads them, clicks and types, runs JavaScript in them (`eval`, `fl_extract`), sees the site's API calls with their bodies (`fl_network`), downloads files, and can upload a file of your computer to a site (any file your account can read, except Rocketwright's own). By default it may also take over a tab you already have open: password manager sites are excluded from the start, and you add your bank or turn this off in the extension settings ([Browser extension](#browser-extension)). Rocketwright does not judge whether an action is wise, and a web page can contain text written to mislead an agent. `ROCKETWRIGHT_ALLOWED_DOMAINS` keeps the agent on the sites you list ([Allowed sites](#allowed-sites)).
+- **Passwords.** `fl_login` fills the passwords saved in your browser or your password manager, by default without asking you each time (*Ask me before each fill* is off until you turn it on in the extension settings). The agent is not given the password, but it ends up signed in to the account. `ROCKETWRIGHT_PASSWORDS=off` removes the tool ([Sign in](#sign-in)).
+- **What it installs and changes on your computer** ([Uninstall](#uninstall) removes each of them):
+  - `~/.rocketwright`: a token, recorded flows, logs, and in launch mode a browser profile;
+  - a native messaging host named `com.soflution.flintrail`, written into the `NativeMessagingHosts` folder of every Chromium browser found for your account (macOS and Linux), so the extension can pair without a token to copy;
+  - a small relay process listening on `127.0.0.1:8932`, started with Rocketwright and gone 10 minutes after the last one;
+  - its own updates, in `~/.soflution/mcp/rocketwright`;
+  - files the agent downloads or produces (PDF, traces, videos), in `~/Downloads/Rocketwright`;
+  - in attach mode on macOS, it may quit and restart **Chrome for Testing** (never another browser) to open a debugging port on `127.0.0.1:9222`;
+  - only when you run `--separate-profile` yourself: a copy of a browser profile, a launcher in `~/Applications`, and a renamed original profile.
+- **It does not install a browser.** The extension drives the browsers you already have. The dedicated browser of the default `attach` mode is a Chrome for Testing that you install; `launch` mode needs a Chromium that Playwright can find ([Browser modes](#browser-modes)).
+- **It updates itself** from npm, unless you turn that off ([Automatic updates](#automatic-updates)). The extension installed from the Chrome Web Store is updated by the browser.
+- **One maintainer, a young project, no outside audit.** The first release is from 26 October 2026 and releases are frequent ([CHANGELOG.md](CHANGELOG.md)). No audit report by an outside security firm has been published. What Rocketwright protects and what it does not is written in [SECURITY.md](SECURITY.md), and the benchmark below was run by the author.
 
 ## Install
 
-**Claude Desktop:** download [`rocketwright.mcpb`](https://github.com/Soflutionltd/rocketwright/releases/latest/download/rocketwright.mcpb) and double-click it.
+The shortest path: add Rocketwright to your agent, then install the extension in the browser you use.
 
-### Claude Desktop, Claude Code, Cursor (stdio)
+**1. Add Rocketwright to your agent.**
+
+Claude Desktop: download [`rocketwright.mcpb`](https://github.com/Soflutionltd/rocketwright/releases/latest/download/rocketwright.mcpb) and double-click it.
+
+Claude Code: `claude mcp add rocketwright -- npx -y rocketwright@latest`
+
+Cursor, Claude Desktop by hand, or any other client that starts MCP servers over stdio:
 
 ```json
 {
@@ -90,15 +100,21 @@ Reproduce it: `npm run bench:tasks` (the pages are in `bench/task-site.mjs`, the
 }
 ```
 
-Claude Code: `claude mcp add rocketwright -- npx -y rocketwright@latest`
+**2. Install the extension** from the [Chrome Web Store](https://chromewebstore.google.com/detail/rocketwright/amgonogobcfmneginonbkfjlbbnecchp) in the browser and profile you use (Chrome, Edge, Brave, Arc). Open its popup and click *Connect* once: the browser asks to allow native messaging, and the extension then pairs with Rocketwright by itself (macOS and Linux). On Windows, paste the token from `~/.rocketwright/token` in the popup instead. Details, and loading it without the store, are in [Browser extension](#browser-extension).
+
+**3. Ask the agent** to open a page in that browser. `fl_extension` lists the browsers it can drive.
+
+Without the extension, Rocketwright drives a dedicated browser that you provide: see [Browser modes](#browser-modes).
 
 From a local clone (`git clone https://github.com/Soflutionltd/rocketwright.git && cd rocketwright && npm install && npm run build`), start `node /absolute/path/to/rocketwright/bin/supervise.cjs`.
 
 ### Automatic updates
 
-Every install below keeps itself up to date, without restarting Claude or Cursor. The MCP client talks to a small supervisor (`bin/supervise.cjs`) that stays connected while the server runs behind it. At start-up and every 6 hours it asks npm for the latest `rocketwright`, installs it in the background in `~/.soflution/mcp/rocketwright/`, and switches over as soon as no request is in flight (the client is told the tool list may have changed). A version that fails to start is rolled back at once and never picked again on that machine. npm checks the integrity of every download, and releases are published from GitHub Actions with provenance.
+Started through `npx`, the `.mcpb` bundle or `bin/supervise.cjs`, Rocketwright keeps itself up to date without restarting Claude or Cursor. The MCP client talks to a small supervisor (`bin/supervise.cjs`) that stays connected while the server runs behind it. About ten seconds after start-up and every 6 hours it asks npm for the latest `rocketwright`, installs it in the background with `npm install` in `~/.soflution/mcp/rocketwright/<version>`, and switches over as soon as no request is in flight (the client is told the tool list may have changed). A version that fails to start is rolled back at once and never picked again on that machine. npm checks the integrity of every download, and releases are published from GitHub Actions with provenance; the supervisor itself does not verify that provenance.
 
-The only network call is that version check to `registry.npmjs.org`; nothing about your machine or your use is sent. Turn it off with `NO_UPDATE_NOTIFIER=1` (or `SOFLUTION_AUTO_UPDATE=0`). Started directly with `node dist/...`, rocketwright does not update itself and only mentions a newer version in its first tool result.
+That means a new release reaches your machine within hours of being published, with nobody reviewing it in between. To decide yourself when to update, set `NO_UPDATE_NOTIFIER=1` (or `SOFLUTION_AUTO_UPDATE=0`) and pin a version in the configuration (`rocketwright@2.8.0` instead of `rocketwright@latest`). Updates are also off when the `CI` variable is set.
+
+The only network call is that version check to `registry.npmjs.org` (then the download of the package when there is a new version); nothing about your machine or your use is sent. Started directly with `node dist/cli.js`, Rocketwright does not update itself: it makes the same version check once and mentions a newer version in its first tool result. The HTTP mode below does not check at all.
 
 ### Any agent, any machine (HTTP)
 
@@ -107,50 +123,168 @@ node dist/cli.js --http --host 127.0.0.1 --port 8931
 # token is generated once in ~/.rocketwright/token (or pass --token / ROCKETWRIGHT_TOKEN)
 ```
 
-Clients connect to `http://host:8931/mcp` with `Authorization: Bearer <token>`. Put it behind a tunnel or reverse proxy with TLS if it leaves the machine.
+Clients connect to `http://host:8931/mcp` with `Authorization: Bearer <token>`. Put it behind a tunnel or reverse proxy with TLS if it leaves the machine: anyone holding that token drives the browser.
+
+## Your data
+
+- **Nothing is sent to Soflution, and there is no telemetry.** Rocketwright talks to the agent that started it, to the browser, and to the sites the agent visits.
+- **The network calls it makes on its own:** the version check to `registry.npmjs.org` and the download of a new version ([Automatic updates](#automatic-updates)). Everything else is local: the relay on `127.0.0.1:8932`, the debugging port of the dedicated browser on `127.0.0.1:9222`, the HTTP mode on the address you give it.
+- **What goes to the agent, and so to the company that runs its model:** what the tools return. That is the text and elements of the pages it reads, screenshots, console messages, the site's API calls with their bodies, and the origin and title of your open tabs when it lists them (`fl_tabs all:true`, never the full address). Passwords and codes Rocketwright filled, and values that look like credentials, are masked in those results. The masking is a guard against accidents, not a guarantee ([SECURITY.md](SECURITY.md)).
+- **What it reads on your computer besides web pages:** each Chromium browser's `Local State` file (profile names) and, per profile, its preferences and the Rocketwright extension's own storage, to name browsers and to say why an extension is not connected. A password manager's command-line program when you configured one. Your webmail tab, when `fl_mail_code` or `fl_mail_link` looks for one e-mail from one sender. Files the agent uploads. With the desktop tools, the accessibility tree of the app it is asked to drive.
+- **What it stores, all in `~/.rocketwright`** (or `ROCKETWRIGHT_HOME`):
+
+| File | What it holds |
+|---|---|
+| `token` | The secret shared by the relay, the extension and the HTTP mode. Readable by you only. |
+| `flows/*.json` | Recorded flows, in clear: addresses, element fingerprints, the values typed (never a password field or a one-time code), and for some flows one API request ([Security](#security)). |
+| `sessions/` | Cookies and local storage saved by `fl_session` from the dedicated browser. Readable by you only. Anyone who gets these files is signed in as you on those sites. |
+| `profile/` | The browser profile of `launch` mode, with its cookies. |
+| `fill-audit.log` | One line per password fill, secret capture or paste: when, which browser, which site, which saved login or vault name, how it was approved. Never the value. |
+| `browsers.json` | The names given to your browsers. |
+| `relay.log`, `native-host.log` | Diagnostics of the relay and of the pairing host. |
+| `native-host` | The script the browsers start for pairing. |
+
+- **In the extension** (the browser's extension storage, on your computer): its settings, the relay port and token, the names of the browser, windows and tabs, and the history of fills.
+- **In `~/Downloads/Rocketwright`** (or `ROCKETWRIGHT_DOWNLOADS`): downloaded files, PDFs, traces and videos. A trace or a video shows what was on screen.
+- **Secrets** captured by `fl_capture_secret` go to the vault you name (the McpHub vault or 1Password), not to Rocketwright's files.
+
+## Uninstall
+
+Remove the server from each agent first, so nothing starts it again:
+
+```bash
+claude mcp remove rocketwright      # Claude Code
+```
+
+In Claude Desktop, remove the extension in **Settings > Extensions** (or the `rocketwright` entry of `claude_desktop_config.json`). In Cursor and other clients, remove the `rocketwright` entry of their MCP settings file.
+
+Remove the browser extension in each browser and profile where you installed it (`chrome://extensions`, `brave://extensions`, `edge://extensions`).
+
+Then delete what Rocketwright wrote (macOS):
+
+```bash
+pkill -f 'cli.js --relay'           # the shared relay, if it is still running (it also exits by itself after 10 minutes)
+rm -rf ~/.rocketwright              # token, flows, saved sessions, logs, launch-mode profile
+rm -f ~/.flintrail                  # the link an install from before the rename left
+rm -rf ~/.soflution/mcp/rocketwright   # downloaded updates
+rm -rf ~/Downloads/Rocketwright     # downloads, PDFs, traces and videos, if you do not want to keep them
+# the pairing host, in every Chromium browser of your account:
+find ~/Library/Application\ Support -name com.soflution.flintrail.json -path '*NativeMessagingHosts*' -delete
+```
+
+On Linux the pairing host files are under `~/.config` (`find ~/.config -name com.soflution.flintrail.json -path '*NativeMessagingHosts*' -delete`).
+
+`npx` keeps a copy of the package in npm's cache (`~/.npm/_npx`); `npm cache clean --force` empties it.
+
+If you ran `--separate-profile`: the copied profile is in `~/Library/Application Support/Rocketwright/Browsers/<brand>/<name>` and its launcher in `~/Applications`. That copy is a full browser profile with your sign-ins: move back what you need before deleting it. The original profile, renamed `<name> (old)`, is still in the browser, with a backup of `Local State` next to the original file (`Local State.rocketwright-<date>`).
+
+Chrome for Testing, when you installed one for the dedicated browser, is yours to remove.
+
+## Known limits
+
+- Chromium-based browsers only. Firefox and Safari are not driven.
+- Several features exist on macOS only: finding and starting the dedicated browser by itself, opening a closed browser profile, `--separate-profile`. Automatic pairing is for macOS and Linux. Windows is not tested in CI.
+- Rocketwright does not install a browser: the default `attach` mode fails with a clear message until a Chrome for Testing is there, while the extension works without it.
+- While a tab is driven through the extension, the browser shows its "started debugging this browser" bar in every window of that browser. The extension cannot hide it.
+- Extensions cannot use browser-level CDP: download folder, permissions and window size behave differently in extension mode, and Chrome keeps time zone and language emulation from extensions ([Teach by demonstration](#teach-by-demonstration)).
+- Another extension (a password manager's autofill menu) can make the browser stop Rocketwright from driving a tab; `fl_reopen` works around it.
+- A replay stops when a site changed too much for the recorded fingerprints; the agent then repairs the flow. Direct API replay is kept for a narrow kind of flow only ([Security](#security)).
+- One-time codes sent by SMS or a phone prompt, Apple Passwords, CAPTCHAs: the agent asks you.
+- The password manager sources and the desktop tools are tested against stand-ins of those programs (`test/fake-*.mjs`), not against the real ones.
+- Secret masking is pattern-based. It hides what Rocketwright filled and values in known formats; it cannot promise that an agent never sees a secret a page displays.
+- The separation between conversations keeps agents out of each other's way; it is not a security boundary.
+- The benchmark numbers were measured by the author, on local pages, and none was reproduced by a third party. The first chart dates from 26 October 2026 and has not been run again on later versions.
+- The extension and the server are released separately (Chrome Web Store review, npm): for a while one can be newer than the other. `fl_extension` flags an outdated extension.
+
+## Benchmark
+
+All numbers in this section were measured by the author on one machine, with headless Chromium and pages served locally. They are tool-side wall time: they do not include the model's own time, which dominates a real session. The harness is in `bench/`, with the raw results (`bench/results.json`, `bench/tasks-results.json`).
+
+<p align="center"><img src="docs/benchmark.svg" alt="Benchmark: one 5-step task, Playwright MCP 2,379 ms in 7 calls, Rocketwright live 880 ms in 7 calls, batched 777 ms in 3 calls, replay 683 ms in 2 calls, API replay 114 ms in 2 calls, raw Playwright script 549 ms" width="880"></p>
+
+Same 5-step task (fill a field, tick a box, change page, click a client-rendered button that calls an API, wait for the result), median of 10 runs, headless Chromium, 26 October 2026, with the version of that day (then called Flintrail) against Playwright MCP 0.0.83. The numbers are tool-side wall time only. In a real agent every tool call also costs a model turn, so going from 7 calls to 2 saves several more seconds on top.
+
+The hatched bar is the floor: the same clicks as a raw Playwright script, with no MCP and no agent. Any tool that clicks through the UI is bounded by it, which is why the per-call ratios stay modest. Rocketwright adds about 50 ms per call on top of that floor, Playwright MCP about 260 ms. The only way under the floor is to stop clicking, which is what API replay does.
+
+Reproduce it: `npm run bench` (installs nothing global; Playwright MCP is a dependency of `bench/` only, now pinned to 0.0.86, so today's numbers will differ from the chart).
+
+### Four everyday tasks
+
+Signing in with a password manager and a one-time code, creating a GitHub-style fine-grained token, creating a Cloudflare-style token with three permission rows, and filling a 30-field form, on local copies of those pages that check what they receive. Median of 5 runs, headless Chromium, 25 November 2026. Each tool is scripted the way that suits it best: CSS selectors and one `browser_fill_form` for Playwright MCP, a snapshot then one `fill_form` for Chrome DevTools MCP, one `fl_act` batch for Rocketwright.
+
+| Task | Playwright MCP 0.0.86 | Chrome DevTools MCP 1.14.0 | Rocketwright |
+|---|---|---|---|
+| Sign in (password manager + code) | 1,100 ms · 4 calls | 668 ms · 5 calls | **221 ms** · 4 calls |
+| GitHub-style token | 1,668 ms · 5 calls | 1,045 ms · 7 calls | **429 ms** · 3 calls |
+| Cloudflare-style token | 2,682 ms · 7 calls | 1,869 ms · 12 calls | **712 ms** · 3 calls |
+| 30-field form | 1,300 ms · 4 calls | 1,662 ms · 5 calls | **1,112 ms** · 3 calls |
+
+Every tool succeeded 5 times out of 5 on every task. Each call is one more model turn in real use, which costs seconds on top of these numbers. Rocketwright's counts include opening and closing its own tab. What the table does not show: with Playwright MCP and Chrome DevTools MCP the agent has to be given the password and the code, and it reads the new token in the page; with Rocketwright the password and code come from the password manager, a token in a known format (GitHub, Cloudflare, Stripe…) is masked in every result, and `fl_capture_secret` stores it without returning it to the agent. Claude in Chrome is left out: it runs through its extension and claude.ai, and cannot be scripted.
+
+Reproduce it: `npm run bench:tasks` (the pages are in `bench/task-site.mjs`, the script in `bench/tasks.mjs`).
+
+## Architecture
+
+<p align="center"><img src="docs/architecture.svg" alt="Architecture" width="900"></p>
 
 ## Browser modes
 
 | Mode | When | How |
 |---|---|---|
-| `attach` (default) | Your desktop. Keep your logged-in sessions. | Connects over CDP to a dedicated **Chrome for Testing**. On macOS Rocketwright finds it, restarts it with a local debugging port if needed (tabs are restored) and opens its own tabs in the background. |
-| `launch` | Servers, CI, Docker. | `ROCKETWRIGHT_MODE=launch` starts Chromium with a persistent profile in `~/.rocketwright/profile`, headless by default. |
-| `extension` | Anyone, any Chromium browser, no debugging port. | `ROCKETWRIGHT_MODE=extension`: no dedicated browser, only the user's browsers through the extension. See below. |
+| `attach` (default) | Your desktop. A browser kept for the agent, which stays signed in between runs. | Connects over CDP to a dedicated **Chrome for Testing** that you install. On macOS Rocketwright finds it, restarts it with a local debugging port if needed (tabs are restored) and opens its own tabs in the background. Elsewhere, set `ROCKETWRIGHT_CHROME`, or start the browser yourself with a debugging port. |
+| `launch` | Servers, CI, Docker. | `ROCKETWRIGHT_MODE=launch` starts Chromium with a persistent profile in `~/.rocketwright/profile`, headless by default. It needs Playwright's Chromium (`npx playwright-core install chromium`) or a browser named with `ROCKETWRIGHT_CHROME`. |
+| `extension` | Any Chromium browser, no debugging port, nothing else to install. | `ROCKETWRIGHT_MODE=extension`: no dedicated browser, only the user's browsers through the extension. See below. |
 
 In every mode, the browsers where the Rocketwright extension is installed are also reachable, several at once: `fl_open` takes `browser: "brave"`, `"chrome"`, `"edge"`... (`fl_extension` lists them), and without it uses the dedicated browser (`"agent"`). Several agents (one Rocketwright per conversation) can drive them at the same time.
 
-Rocketwright refuses to attach to a personal browser (Brave, Edge, Opera, or on macOS anything that is not Chrome for Testing) unless `ROCKETWRIGHT_ALLOW_ANY_BROWSER=1`. Your everyday browser stays yours. To drive a regular Chrome instead (for example so a password manager can connect to it), start it with its own `--user-data-dir` and set `ROCKETWRIGHT_DEDICATED_PROFILE` to that same path: only a browser running that profile is accepted.
+Rocketwright does not install Chrome for Testing. On macOS it looks for one in `/Applications`, `~/.cache/puppeteer/chrome` and `~/chrome`; one way to get it is `npx @puppeteer/browsers install chrome@stable`, then `ROCKETWRIGHT_CHROME` set to the path that command prints. Until one is found, calls to the dedicated browser fail with a message that says so, and the browsers connected through the extension keep working.
+
+In attach mode Rocketwright refuses to attach to a personal browser (Brave, Edge, Opera, or on macOS anything that is not Chrome for Testing) unless `ROCKETWRIGHT_ALLOW_ANY_BROWSER=1`: your everyday browser is only ever driven through the extension. To drive a regular Chrome instead (for example so a password manager can connect to it), start it with its own `--user-data-dir` and set `ROCKETWRIGHT_DEDICATED_PROFILE` to that same path: only a browser running that profile is accepted.
 
 ## Browser extension
 
-The extension is the easiest way in: no command-line flags, no debugging port, works in Chrome, Edge, Brave, Arc or any Chromium 125+.
+The extension is the easiest way in: no command-line flags, no debugging port, works in Chrome, Edge, Brave, Arc or any Chromium 125+. It asks for the `debugger`, `tabs`, `storage`, `alarms` and `webNavigation` permissions, for `nativeMessaging` (at the first *Connect* in the store version) and for access to every site, since the agent can be asked to work on any of them.
 
 <p align="center"><img src="docs/extension-popup.png" alt="Rocketwright extension popup" width="320"></p>
 
-1. **Install** from the [Chrome Web Store](https://chromewebstore.google.com/detail/rocketwright/amgonogobcfmneginonbkfjlbbnecchp) (works in Chrome, Edge, Brave and Arc). Or download `rocketwright-extension-<version>.zip` from the [latest release](https://github.com/Soflutionltd/rocketwright/releases/latest), unzip it, open `chrome://extensions`, enable *Developer mode*, click *Load unpacked* and pick the folder.
+1. **Install** from the [Chrome Web Store](https://chromewebstore.google.com/detail/rocketwright/amgonogobcfmneginonbkfjlbbnecchp) (works in Chrome, Edge, Brave and Arc). Or load it without the store: open `chrome://extensions`, enable *Developer mode*, click *Load unpacked* and pick the `extension` folder of a clone of this repository, or of the installed package (when a browser's extension is not connected, the message of `fl_open` names that folder).
 2. **Run Rocketwright**, for example in Claude Desktop (any mode works; `extension` if you have no dedicated browser):
    ```json
    { "mcpServers": { "rocketwright": { "command": "npx", "args": ["-y", "rocketwright@latest"], "env": { "ROCKETWRIGHT_MODE": "extension" } } } }
    ```
-3. **That's it.** The extension pairs with Rocketwright by itself and reconnects whenever both are running. Ask the agent to "open this in Brave" and it drives Brave.
+3. **Connect.** Installed from the store, open the popup and click *Connect* once: the browser asks to allow native messaging (the store version asks for that permission only then). Loaded unpacked, there is nothing to click. The extension then pairs with Rocketwright by itself and reconnects whenever both are running. Ask the agent to "open this in Brave" and it drives Brave.
 
-Pairing: at startup Rocketwright registers a native messaging host (`com.soflution.flintrail`) in every Chromium browser installed for your user account (macOS and Linux). The browser lets only the Rocketwright extension start it, and it hands the extension the relay token, so you never copy it. On Windows, or with `ROCKETWRIGHT_PAIRING=off`, paste the token from `~/.rocketwright/token` in the extension popup instead.
+#### Pairing
 
-How it works: the first Rocketwright that needs it starts a small relay process on `127.0.0.1:8932`, shared by every Rocketwright on the computer (one per conversation in Claude Desktop, Cursor...). It belongs to no conversation, so closing one never cuts the others off, and it exits by itself 10 minutes after the last Rocketwright left. Each extension connects to it and executes CDP commands with `chrome.debugger`, one tab at a time. Each Rocketwright gets its own CDP endpoint per browser: Playwright sees an ordinary CDP browser, so every tool, recording and replay works unchanged, and each agent only sees the tabs it opened itself, or a tab it took over with `fl_adopt`: one you shared with *Share with agent*, or, unless you turned it off, any tab you have open (the first agent to adopt it gets it, and a tab another conversation drives is never taken).
+At startup Rocketwright registers a native messaging host (`com.soflution.flintrail`) in every Chromium browser installed for your user account (macOS and Linux). The browser lets only the Rocketwright extension start it, and it hands the extension the relay token, so you never copy it. On Windows, or with `ROCKETWRIGHT_PAIRING=off`, paste the token from `~/.rocketwright/token` in the extension popup instead.
 
-Your open tabs: in the extension settings (the gear at the top of the popup, section *Your open tabs*), *Agents may take over a tab I have open* is on by default. Turn it off to require *Share with agent* first. Sites in *Never these sites* are never taken over: password manager vaults are listed from the start, add your banks. Only you can change these settings, in the extension; no Rocketwright tool can.
+#### How it works
 
-Several browsers or profiles: each connected browser is named after its browser profile, e.g. `brave-soflution` for the Brave profile called "Soflution", and agents can simply say `browser: "Soflution"`. Rocketwright reads the profile names from the browser's `Local State` file and finds which profile an extension runs in from the extension's own storage (read only, nothing else). A name typed in the popup (*Name of this browser*) wins over the profile name; without either, browsers are called after their brand (`brave`, `chrome`), with a short suffix when two of the same brand are open. `fl_extension` with `tabs: true` lists the windows and sites open in each browser (origin and title, never the full URL), so an agent can find the profile where an account is signed in.
+The first Rocketwright that needs it starts a small relay process on `127.0.0.1:8932`, shared by every Rocketwright on the computer (one per conversation in Claude Desktop, Cursor...). It belongs to no conversation, so closing one never cuts the others off, and it exits by itself 10 minutes after the last Rocketwright left. Each extension connects to it and executes CDP commands with `chrome.debugger`, one tab at a time. Each Rocketwright gets its own CDP endpoint per browser: Playwright sees an ordinary CDP browser, so every tool, recording and replay works unchanged, and each agent only sees the tabs it opened itself, or a tab it took over with `fl_adopt`: one you shared with *Share with agent*, or, unless you turned it off, any tab you have open (the first agent to adopt it gets it, and a tab another conversation drives is never taken). The native messaging host kept the name it had before the project was renamed, so that an extension and a server of different versions still find each other.
 
-Windows: every window has a short number, the smallest that no open window has (`W1`, `W2`), kept while it is open, kept when it is renamed and given back after the browser restarts, and a name after the site most of its tabs show (`Github`, `Docix`) that you change in the popup (*This window*, which shows both). The extension's icon shows the number of the window you are looking at (`1`, `2`), with its name and the count of driven tabs in the tooltip. `fl_tabs` with `all: true` lists them, and `fl_open` and `fl_adopt` say where the tab is: `Where: brave-soflution, window 1 "Docix" (id W1), tab 3 from the left` (the tab's place counted from the left). Tell your agent "work in window 1": `fl_open` takes `window: "W1"` (or the name) once, and that conversation then stays in that window, taking over a tab of the site there or opening one more, until the window is closed. One task stays in one window: `newWindow: true` opens a window only once per conversation, and never while the site is already open in a window (the tab goes there, and the answer says so; `evenIfSiteOpen` forces a new window).
+#### Your open tabs
 
-Several conversations at once. Launched by your agent app (one Rocketwright per conversation) or over HTTP (one MCP session each), conversations are already apart, and each is named by the MCP protocol alone: the app's name (`clientInfo`) and its project folder (`roots/list`). Behind a hub that runs one Rocketwright for all your agents, the hub says which conversation each tool call comes from, in the call's `_meta`: `com.soflution.mcphub/session` (`{ "id": "...", "client": "claude-code" }`, any hub may send it; McpHub does), else the project folder in `com.soflution.mcphub/roots` (a `roots/list` answer). A conversation sees and drives its own tabs only: another one's tab is refused, with the name of the conversation it belongs to. The agent names its task (`fl_open` with `task: "Entra sign-in"`), and the popup lists *Who drives what*: for each driven tab, the conversation (`Claude Code · Courly: Entra sign-in`), the window, the tab's place from the left and the site; a click goes to the tab. A recording (`fl_record_start`) and the captured requests (`fl_network`) belong to the conversation that made them. A tab stays with its conversation while it works: another one that asks for it by id (`fl_adopt`) gets it only once that conversation has released it or been quiet for 5 minutes (`ROCKETWRIGHT_ORPHAN_MS`), which is how a conversation whose agent restarted finds its tabs again. This keeps agents out of each other's way; it is not a security boundary, since the caller states who it is.
+In the extension settings (the gear at the top of the popup, section *Your open tabs*), *Agents may take over a tab I have open* is on by default. Turn it off to require *Share with agent* first. Sites in *Never these sites* are never taken over: password manager vaults are listed from the start, add your banks. Only you can change these settings, in the extension; no Rocketwright tool can.
 
-Behind a hub. A hub that runs one Rocketwright for every agent can do three more things for it, each offered in the `experimental` capabilities of its `initialize` (McpHub's keys; any hub may speak them, and without them Rocketwright works as described above):
+#### Several browsers or profiles
+
+Each connected browser is named after its browser profile, e.g. `brave-work` for the Brave profile called "Work", and agents can simply say `browser: "Work"`. Rocketwright reads the profile names from the browser's `Local State` file and finds which profile an extension runs in from the extension's own storage (read only, nothing else). A name typed in the popup (*Name of this browser*) wins over the profile name; without either, browsers are called after their brand (`brave`, `chrome`), with a short suffix when two of the same brand are open. `fl_extension` with `tabs: true` lists the windows and sites open in each browser (origin and title, never the full URL), so an agent can find the profile where an account is signed in.
+
+#### Windows of a browser
+
+Every window has a short number, the smallest that no open window has (`W1`, `W2`), kept while it is open, kept when it is renamed and given back after the browser restarts, and a name after the site most of its tabs show (`Github`, `Invoices`) that you change in the popup (*This window*, which shows both). The extension's icon shows the number of the window you are looking at (`1`, `2`), with its name and the count of driven tabs in the tooltip. `fl_tabs` with `all: true` lists them, and `fl_open` and `fl_adopt` say where the tab is: `Where: brave-work, window 1 "Invoices" (id W1), tab 3 from the left` (the tab's place counted from the left). Tell your agent "work in window 1": `fl_open` takes `window: "W1"` (or the name) once, and that conversation then stays in that window, taking over a tab of the site there or opening one more, until the window is closed. One task stays in one window: `newWindow: true` opens a window only once per conversation, and never while the site is already open in a window (the tab goes there, and the answer says so; `evenIfSiteOpen` forces a new window).
+
+#### Several conversations at once
+
+Launched by your agent app (one Rocketwright per conversation) or over HTTP (one MCP session each), conversations are already apart, and each is named by the MCP protocol alone: the app's name (`clientInfo`) and its project folder (`roots/list`). Behind a hub that runs one Rocketwright for all your agents, the hub says which conversation each tool call comes from, in the call's `_meta`: `com.soflution.mcphub/session` (`{ "id": "...", "client": "claude-code" }`, any hub may send it; [McpHub](https://github.com/Soflutionltd/McpHub), by the same publisher, does), else the project folder in `com.soflution.mcphub/roots` (a `roots/list` answer). A conversation sees and drives its own tabs only: another one's tab is refused, with the name of the conversation it belongs to. The agent names its task (`fl_open` with `task: "Entra sign-in"`), and the popup lists *Who drives what*: for each driven tab, the conversation (`Claude Code · my-project: Entra sign-in`), the window, the tab's place from the left and the site; a click goes to the tab. A recording (`fl_record_start`) and the captured requests (`fl_network`) belong to the conversation that made them. A tab stays with its conversation while it works: another one that asks for it by id (`fl_adopt`) gets it only once that conversation has released it or been quiet for 5 minutes (`ROCKETWRIGHT_ORPHAN_MS`), which is how a conversation whose agent restarted finds its tabs again. This keeps agents out of each other's way; it is not a security boundary, since the caller states who it is.
+
+#### Behind a hub
+
+A hub that runs one Rocketwright for every agent can do three more things for it, each offered in the `experimental` capabilities of its `initialize` (McpHub's keys; any hub may speak them, and without them Rocketwright works as described above):
 
 - **It keeps Rocketwright alive while tabs are driven** (`com.soflution.mcphub/state`). Rocketwright sends `notifications/com.soflution.mcphub/state` with `holdsState: true` at its first driven tab and `false` when the last one is gone, so a hub that stops idle servers does not stop it, and lose every conversation's tabs, in between.
 - **It says when a conversation has ended** (`com.soflution.mcphub/session`, which Rocketwright asks for in its own capabilities). On `notifications/com.soflution.mcphub/session/closed`, that conversation's tabs are let go at once: those Rocketwright opened are closed, those of yours are given back, instead of staying held for 5 minutes.
-- **It opens the browser for Rocketwright** (`com.soflution.mcphub/launch`), when a sandbox forbids Rocketwright to. Rocketwright asks the hub for the entry whose `app` is the browser's, with the arguments it would have used itself. In McpHub, that is a `launch` list on the rocketwright server; write the folder of your installation in place of the `--load-extension` one (`fl_extension` prints it):
+- **It opens the browser for Rocketwright** (`com.soflution.mcphub/launch`), when a sandbox forbids Rocketwright to. Rocketwright asks the hub for the entry whose `app` is the browser's, with the arguments it would have used itself. In McpHub, that is a `launch` list on the rocketwright server; write the folder of your installation in place of the `--load-extension` one (the message of a failed `fl_open` names it):
 
 ```json
 "launch": {
@@ -167,34 +301,44 @@ Behind a hub. A hub that runs one Rocketwright for every agent can do three more
 
 A browser instance of its own (a separate data folder) also needs `"--user-data-dir=~/Library/Application Support/Rocketwright/Browsers/*"`. With no entry for a browser, Rocketwright runs `open` itself as before.
 
-Rocketwright never restarts one of your browsers. When an open profile's extension is not connected, `fl_open` and `fl_adopt` fail and say why, from that profile's own preferences (read only): the extension is not installed, turned off, loaded unpacked from a folder that moved (with the folder it should be loaded from now), or set to *Site access: On click*. A profile of this computer that is not open (`fl_extension` lists them) is opened by `fl_open` when it names it (`launch: false` prevents it): on macOS the browser starts in the background (`open -g`, your current app stays in front) on that profile with the Rocketwright extension of this installation loaded (`--load-extension`, which Chrome 137 and later otherwise ignore), unless the Chrome Web Store copy is installed and on there. Instances made by `flintrail --separate-profile` (in `~/Library/Application Support/Flintrail/Browsers`) are still found. An extension loaded from the installation's folder (unpacked, or opened by Rocketwright) takes the code of a new Rocketwright version the next time its browser starts, with nothing to reload by hand: up to 2.7.0 the browser kept the code it had first loaded, and the extension had to be reloaded in the browser's extensions page.
+#### Opening a browser or a profile
 
-Your open tabs: `fl_tabs` with `all: true` (or `browser`) lists the tabs open in your browsers, driven or not (site and title, never the full address) with an `#id`, and `fl_adopt` with `browser` and `id` takes one directly. Each tab also has a name of its own in its browser, after what it shows (`Github`, then `Github 2`) or the one you give it in the extension popup (*This tab*); `fl_adopt` with `browser` and `name` takes it by that name. The popup's top line reads browser › window › tab (`Brave Soflution › W1 "Docix" › Github 2`). A window showing only browser pages is named after them (`Extensions`). A browser whose profile name Rocketwright cannot read, and that you have not named, is shown as *Unnamed browser* and its popup asks for a name: with several browsers, `brave` alone tells them apart for nobody. A tab the agent's click opens (a link with `target="_blank"`, `window.open`) is driven at once by the same conversation and named in the answer, its one-time parts masked.
+Rocketwright never restarts one of your own browsers (the dedicated Chrome for Testing of attach mode is the one it may restart). When an open profile's extension is not connected, `fl_open` and `fl_adopt` fail and say why, from that profile's own preferences (read only): the extension is not installed, turned off, loaded unpacked from a folder that moved (with the folder it should be loaded from now), or set to *Site access: On click*. A profile of this computer that is not open (`fl_extension` lists them) is opened by `fl_open` when it names it (`launch: false` prevents it): on macOS the browser starts in the background (`open -g`, your current app stays in front) on that profile with the Rocketwright extension of this installation loaded (`--load-extension`, with the switch that Chrome 137 and later need to accept it), unless the Chrome Web Store copy is installed and on there. Instances made by `flintrail --separate-profile` (in `~/Library/Application Support/Flintrail/Browsers`) are still found. An extension loaded from the installation's folder (unpacked, or opened by Rocketwright) takes the code of a new Rocketwright version the next time its browser starts, with nothing to reload by hand: up to 2.7.0 the browser kept the code it had first loaded, and the extension had to be reloaded in the browser's extensions page.
+
+#### Finding and naming tabs
+
+`fl_tabs` with `all: true` (or `browser`) lists the tabs open in your browsers, driven or not (site and title, never the full address) with an `#id`, and `fl_adopt` with `browser` and `id` takes one directly. Each tab also has a name of its own in its browser, after what it shows (`Github`, then `Github 2`) or the one you give it in the extension popup (*This tab*); `fl_adopt` with `browser` and `name` takes it by that name. The popup's top line reads browser › window › tab (`Brave Work › W1 "Invoices" › Github 2`). A window showing only browser pages is named after them (`Extensions`). A browser whose profile name Rocketwright cannot read, and that you have not named, is shown as *Unnamed browser* and its popup asks for a name: with several browsers, `brave` alone tells them apart for nobody. A tab the agent's click opens (a link with `target="_blank"`, `window.open`) is driven at once by the same conversation and named in the answer, its one-time parts masked.
+
+#### When another extension cuts a tab off
 
 Another extension (1Password's autofill menu, typically on sign-in pages) can make the browser stop Rocketwright from driving a tab. The agent is warned as soon as that extension puts its frame in the page, `fl_reopen` opens the same page again in a fresh tab, and `fl_login` does it by itself. To stop it for good, set that extension's *Site access* to *On click* (`brave://extensions` or `chrome://extensions`, Details).
 
-Updating the extension: after an update, reload it in every browser and profile where it is installed (`chrome://extensions` or `brave://extensions`, *Rocketwright*, reload button). An older extension keeps working, and `fl_extension` flags it as outdated.
+#### Updating the extension
 
-Agent window: the agent never opens tabs in the window you work in. Click *Use this window for the agent* in the popup of the window you leave to it; without a choice, or once that window is closed, it opens a window of its own in the background. Chrome shows its "started debugging this browser" bar in every window while a tab is driven (the browser enforces this, extensions cannot hide it), so the extension releases tabs left unused for 5 minutes; the agent takes one back with `fl_adopt`.
+Installed from the Chrome Web Store, the extension is updated by the browser, after the store's review: it can be a few days behind the server. Loaded from the installation's folder, it takes the new code the next time its browser starts (see above). An older extension keeps working for what it knows: `fl_extension` shows the version of each connected extension, and a tool that needs a newer one says so.
 
-That bar shows in every window of the browser process, and every profile of one browser shares that process: driving a tab of your "Soflution" profile shows it in your personal profile's windows too. To keep it to one profile, give that profile a browser instance of its own (macOS): quit the browser completely, then run
+#### Agent window and the debugging bar
+
+The agent never opens tabs in the window you work in. Click *Use this window for the agent* in the popup of the window you leave to it; without a choice, or once that window is closed, it opens a window of its own in the background. Chrome shows its "started debugging this browser" bar in every window while a tab is driven (the browser enforces this, extensions cannot hide it), so the extension releases tabs left unused for 5 minutes; the agent takes one back with `fl_adopt`.
+
+That bar shows in every window of the browser process, and every profile of one browser shares that process: driving a tab of your "Work" profile shows it in your personal profile's windows too. To keep it to one profile, give that profile a browser instance of its own (macOS): quit the browser completely, then run
 
 ```bash
-npx rocketwright --separate-profile brave "Soflution"
+npx rocketwright --separate-profile brave "Work"
 ```
 
-It copies the profile, without its caches, into `~/Library/Application Support/Rocketwright/Browsers/brave/Soflution` (its own data folder, so its own process), and adds a `Brave Soflution` launcher to `~/Applications`. The sign-ins come along: the copy uses the same key from your macOS keychain. Nothing is deleted. The original profile is renamed "Soflution (old)", with a backup of `Local State`, and you delete it in the browser once the new one works. The Rocketwright extension in the new instance pairs by itself and starts with fresh settings; extensions that sign in (1Password) may ask once. Rocketwright lists that profile and opens it in its own instance, so `browser: "Soflution"` keeps working. Set `ROCKETWRIGHT_INSTANCES_DIR` to keep the instances elsewhere.
+It copies the profile, without its caches, into `~/Library/Application Support/Rocketwright/Browsers/brave/Work` (its own data folder, so its own process), and adds a `Brave Work` launcher to `~/Applications`. The sign-ins come along: the copy uses the same key from your macOS keychain. Nothing is deleted. The original profile is renamed "Work (old)", with a backup of `Local State`, and you delete it in the browser once the new one works. The Rocketwright extension in the new instance pairs by itself and starts with fresh settings; extensions that sign in (1Password) may ask once. Rocketwright lists that profile and opens it in its own instance, so `browser: "Work"` keeps working. Set `ROCKETWRIGHT_INSTANCES_DIR` to keep the instances elsewhere.
 
 ### Teach by demonstration
 
 You do not have to explain a task to the agent. Type a flow name in the popup, click *Start recording*, do the task yourself in the tab, click *Stop and save*. The extension records clicks, typing, selects, checkboxes and Enter with the same element fingerprints the engine uses, and never records password fields. Then:
 
 ```text
-fl_flow_set_var("paybyphone-renew", 0, "plate")   # turn the typed plate into {{plate}}
-fl_run("paybyphone-renew", { "plate": "AB-123-CD" })
+fl_flow_set_var("parking-renew", 0, "plate")   # turn the typed plate into {{plate}}
+fl_run("parking-renew", { "plate": "AB-123-CD" })
 ```
 
-The flow now runs without you, without the LLM, in milliseconds per step.
+The flow now runs without you and without the LLM, at the speed of the browser.
 
 Limits in extension mode: browser-level CDP (download folder, permissions, window size) is not available to extensions, so `download` saves through the browser's normal download flow. Chrome dismisses dialogs of background tabs driven by `chrome.debugger` before anyone can answer, so in this mode `{do:"dialog"}` answers the next `alert` / `confirm` / `prompt` from inside the page instead.
 
@@ -217,20 +361,21 @@ Limits in extension mode: browser-level CDP (download folder, permissions, windo
 | `fl_flow_export` | A recorded flow as a Playwright Test file (`.spec.ts`) for your project's test suite: it runs with `npx playwright test` in Chromium, Firefox and WebKit. Variables come from `FLOW_<NAME>` environment variables, a sign-in step from `LOGIN_USERNAME` and `LOGIN_PASSWORD`; no password is ever in the file. |
 | `fl_extension` | Browsers Rocketwright can drive: the dedicated one and every connected user browser, by name. |
 | `fl_adopt` | Take control of a tab you already opened yourself, for example right after signing in by hand, found by part of its address or by the `#id` `fl_tabs all:true` lists. In your own browsers, the extension settings can turn this off or exclude sites. |
-| `fl_login` | Sign in with your saved password (browser password manager, 1Password, Bitwarden or your own command). Rocketwright fills it, the agent never sees it. See [Sign in](#sign-in). |
+| `fl_login` | Sign in with your saved password (browser password manager, 1Password, Bitwarden or your own command). Rocketwright fills it and does not return it to the agent. See [Sign in](#sign-in). |
 | `fl_mail_code` | Type a verification code sent by e-mail into a form, read by Rocketwright from your mailbox open in the same browser (Gmail, Outlook on the web). The agent gets the code's length, the sender, the subject and the time, never the code. See [Codes and links sent by e-mail](#codes-and-links-sent-by-e-mail). |
 | `fl_mail_link` | Open the verification or sign-in link of such an e-mail in a new driven tab, only to the sender's own organisation, its one-time parts masked. |
 | `fl_reopen` | Open the page of a tab again in a fresh tab of the same browser: a tab another extension cut off, released, closed, or where the agent ran JavaScript. |
 | `fl_capture_secret` | Store a secret a site shows once (a new GitHub, Cloudflare, Stripe, npm, OpenAI, Anthropic or Resend token) from your open tab straight into a vault (`mcphub:NAME` or `1password:Vault/Title`). The agent only gets its kind, length and public prefix. A known kind is only taken on the site that issues it; any other kind, a 1Password vault, or replacing a saved name asks you first, unless you turn *Ask me before capturing or pasting a secret* off in the extension settings. |
-| `fl_paste_secret` | Type a vault secret (`mcphub:NAME` or `1password:Vault/Title`) into one field of a page, after the user's click in the Rocketwright extension, which shows the site and the secret's name (or without asking, once the user turned *Ask me before capturing or pasting a secret* off). The agent never sees the value. Only in the user's browsers, over HTTPS, in a visible field of the page itself, and not in a tab where the agent ran JavaScript. |
+| `fl_paste_secret` | Type a vault secret (`mcphub:NAME` or `1password:Vault/Title`) into one field of a page, after the user's click in the Rocketwright extension, which shows the site and the secret's name (or without asking, once the user turned *Ask me before capturing or pasting a secret* off). The value is not returned to the agent. Only in the user's browsers, over HTTPS, in a visible field of the page itself, and not in a tab where the agent ran JavaScript. |
 | `fl_emulate` | Make a tab look like a phone or tablet (`device: "iPhone 15"`, or width, height and `mobile`), with another user agent, position, language, time zone, color scheme, or offline. Back to normal with `reset`, `fl_release` or `fl_close`. In your own browsers Chrome keeps the time zone and language from extensions: use the dedicated browser for those. |
 | `fl_pdf` | Save a tab's page as a PDF file (A4, Letter, A3 or Legal, landscape optional), in the downloads folder. |
 | `fl_mock` | Change what the network answers a tab, to test how a site behaves: `block` a request, make it `fail`, `delay` it, or `respond` with your own status and body (no `Set-Cookie` or `Clear-Site-Data`), for requests whose address contains `url` (or matches it with `regex: true`), optionally one `method` and the first `times` only. `list` shows what each rule caught, `clear`, `fl_release` and `fl_close` remove them. What the page sends is never shown to the agent, and requests made by a service worker are not caught. |
 | `fl_trace` | Record a Playwright trace of the agent's work in a browser: every action with a picture before and after. Open it with `npx playwright show-trace`. Page copies and the network log are left out, since they would hold the browser's cookies and whatever you type by hand. Saved by `stop`, or when the last tab is released or closed; it stops by itself after 30 minutes. |
 | `fl_video` | Film one tab as a WebM video, each click and fill pointed out on screen (`actions: false` to turn that off), to show a person what was done. Saved by `stop`, `fl_release` or `fl_close`; it stops by itself after 30 minutes. |
 | `fl_session` | Save the signed-in state of one site from the dedicated browser (cookies and local storage) to a file only you can read, and load it back; an existing one is only replaced with `replace: true`. Its content never reaches the agent, and Rocketwright never uploads its own files (sessions, token, profile) to a site. |
+| `fl_release` | Stop driving a tab of your browser without closing it: you keep it, and `fl_open` or `fl_adopt` takes it over again later. |
 | `fl_tabs` / `fl_close` | List the tabs the agent drives (`all: true` or `browser`: also the tabs open in your browsers, with an `#id` for `fl_adopt`), close one. A tab the agent drove and the browser cut off (its page became one no extension may script, such as the Chrome Web Store) is still closed by its tab id, as long as it is on the same site. `fl_close` with `id` and `browser` closes a tab the agent does not drive, by the rules of `fl_adopt`: off when taking over open tabs is off, never a site you listed, never a tab another conversation drives, never a browser page (extension 2.7.0 or later). |
-| `fl_desktop` | Snapshot a native desktop app (Finder, Mail, Preview, Notes, any app) with `[dN]` refs, through the OS accessibility tree. Without `app`, lists running apps. See [Desktop apps](#desktop-apps). |
+| `fl_desktop` | Snapshot a native desktop app (Finder, Mail, Preview, Notes...) with `[dN]` refs, through the OS accessibility tree. Browsers, password managers, terminals, code editors and system settings are refused. Without `app`, lists running apps. See [Desktop apps](#desktop-apps). |
 | `fl_desktop_act` | Run many actions on a desktop app in one call: `click`, `dblclick`, `rightclick`, `fill`, `type`, `clear`, `press`, `select`, `check`, `uncheck`, `toggle`, `expand`, `collapse`, `focus`, `scroll`, `get`, `wait`, `launch`, `quit`. Recorded like browser actions. |
 
 ### Example
@@ -246,7 +391,7 @@ Limits in extension mode: browser-level CDP (download folder, permissions, windo
 ]}
 ```
 
-Then `fl_run("permit", { "plate": "ZZ-999-ZZ" })` repeats it in under a second.
+Then `fl_run("permit", { "plate": "ZZ-999-ZZ" })` repeats it without the model (683 ms for the 5-step task of the [benchmark](#benchmark)).
 
 ```jsonc
 // files, native dialogs, coordinates, mobile width
@@ -263,7 +408,7 @@ Then `fl_run("permit", { "plate": "ZZ-999-ZZ" })` repeats it in under a second.
 
 ## Sign in
 
-`fl_login` signs the agent in with the passwords you already have, without ever showing them to the agent: it only learns which fields were filled. Passwords and one-time codes are masked in every tool result, including captured request bodies and page reads, and a recorded flow stores a reference to the login, never the secret. On a multi-step sign-in (e-mail page, then password page) the agent calls it on each step.
+`fl_login` signs the agent in with the passwords you already have, without returning them to the agent: it only learns which fields were filled. Passwords and one-time codes are masked in every tool result, including captured request bodies and page reads, and a recorded flow stores a reference to the login, never the secret. On a multi-step sign-in (e-mail page, then password page) the agent calls it on each step.
 
 Sources are tried in the order of `ROCKETWRIGHT_PASSWORDS` (default `browser`):
 
@@ -309,7 +454,7 @@ Not supported: Apple Passwords (iCloud Keychain) has no command-line access. One
 
 ## Codes and links sent by e-mail
 
-When a site sends a verification code or link by e-mail and your mailbox is open in the same browser (Gmail at `mail.google.com`, Outlook on the web at `outlook.cloud.microsoft`, `outlook.office.com` or `outlook.live.com`, or a webmail you declare in `ROCKETWRIGHT_MAIL_HOSTS`), the agent does not ask you to copy it:
+When a site sends a verification code or link by e-mail and your mailbox is open in the same browser (Gmail at `mail.google.com`, Outlook on the web at `outlook.cloud.microsoft`, `outlook.office.com`, `outlook.office365.com` or `outlook.live.com`, or a webmail you declare in `ROCKETWRIGHT_MAIL_HOSTS`), the agent does not ask you to copy it:
 
 - `fl_mail_code` (`tab`, `from`, optional `field`, `maxAgeMinutes` default 10, `waitSeconds` default 30, `pattern`, `submit`) opens the newest e-mail from `from` received within the delay, takes the code (the 4 to 8 digit number shown on its own, or what `pattern` captures) and types it into the form. The code is masked in everything returned, the mailbox included.
 - `fl_mail_link` (`browser`, `from`, `link` text or `urlContains`) opens the link of that e-mail in a new driven tab, and returns its id and snapshot with the one-time parts of the address masked.
@@ -318,9 +463,9 @@ Safeguards: `from` is an address or a domain, never a display name; the sender's
 
 ## Desktop apps
 
-Rocketwright also drives native apps on macOS, Windows and Linux, through the operating system's accessibility tree rather than screenshots, using [agent-desktop](https://github.com/vercel-labs/agent-desktop) (Apache-2.0, installed as an optional dependency). It is headless: actions go through the accessibility API, the pointer does not move and no window comes to the front, so you keep working while the agent does.
+Rocketwright also drives native apps, through the operating system's accessibility tree rather than screenshots, using [agent-desktop](https://github.com/vercel-labs/agent-desktop) (Apache-2.0, installed as an optional dependency, which lists macOS, Windows and Linux; Rocketwright's own tests run against a stand-in for it, not against real apps). It never drives browsers, password managers, terminals, code editors or system settings this way. It is headless: actions go through the accessibility API, the pointer does not move and no window comes to the front, so you keep working while the agent does.
 
-The same record and replay engine applies, so **one flow can mix web and desktop steps**: download an invoice on a supplier's site, then file it in a desktop app, replayed in about a second with no model in the loop.
+The same record and replay engine applies, so **one flow can mix web and desktop steps**: download an invoice on a supplier's site, then file it in a desktop app, replayed with no model in the loop.
 
 ```jsonc
 { "tool": "fl_desktop", "app": "Calculator" }          // localized, English name or bundle id
@@ -349,8 +494,10 @@ Each recorded step stores a fingerprint, not a fragile selector: test id, stable
 
 ## Security
 
+How to report a vulnerability, and what Rocketwright does not protect against, is in [SECURITY.md](SECURITY.md). The mechanisms:
+
 - No password is ever written to a flow. Password fields are skipped during recording; keep the session logged in instead.
-- `fl_login` never returns a password or a one-time code to the agent and masks them in every tool result. CLI logins are only filled on their own website. Password manager programs are chosen in the configuration, never by the agent, and run without a shell.
+- `fl_login` never returns a password or a one-time code to the agent and masks them in every tool result. Values that look like credentials (known token formats, JWTs, a long token next to a word such as "secret" or "key") are masked too, wherever they come from, unless you set `ROCKETWRIGHT_MASK_SECRETS=off`. This guards against a secret shown by accident; it is not a wall against an agent set on reading one, since a value can be split or encoded. CLI logins are only filled on their own website. Password manager programs are chosen in the configuration, never by the agent, and run without a shell.
 - `fl_capture_secret` reads only what the page shows (never a password or hidden field, never the address's query string), on the main frame, and every miss or refusal reads the same. The value goes to the vault program on its standard input, is masked in every later result, and the pages of that site refuse scripts and screenshots until they load another page. It is only as private as the vault: an agent that can run `McpHub vault get --reveal` in a shell can read it back, so for a secret the agent must never see, choose `1password:` (the 1Password CLI asks for your approval) or keep the agent away from a shell. Turn capture off in the extension settings. `fl_paste_secret`, its counterpart, asks the user every time and reads the vault only after that click. *Ask me before capturing or pasting a secret*, on by default, turns both questions off: only the user can change it, in the extension, and every capture and paste stays in its history and in `~/.rocketwright/fill-audit.log`.
 - A trace or video that is recording when Rocketwright is about to fill a password, a code or a secret (`fl_login`, `fl_paste_secret`), or when a page `fl_capture_secret` just read shows one, is stopped before anything is typed and deleted, together with the working copy Playwright keeps in its temporary folder: it would hold the value. A trace is refused while any tab it would record holds one, a video while its tab does, both while `ROCKETWRIGHT_ALLOWED_DOMAINS` is set (they would record the frames of other sites the page embeds), and a saved trace is deleted if a value Rocketwright masks reached it another way. `fl_session` is refused while a trace records the dedicated browser.
 - A tab with any `fl_mock` rule counts as one the agent ran JavaScript in: a fake answer can carry a script, and a blocked one changes what a sign-in form does. `fl_login` and `fl_paste_secret` refuse it for the rest of its life. Rules are matched on the masked address and stand aside while Rocketwright fills a secret in the tab.
@@ -362,7 +509,7 @@ Each recorded step stores a fingerprint, not a fragile selector: test id, stable
 - `eval` and `request` run inside the page with the page's own privileges, nothing more.
 - A direct API replay (`fl_run(direct: true)`) is never the default: the agent has to ask for it, and is told to ask you first. It is only kept for a flow that makes exactly one write request (a second one, even usage reporting, rules it out), to the site of its start URL, with nothing but waits after it, with no form posted by page navigation, and never for a flow that handles a password or whose request carries a credential or session token: the request is stored in the flow file in clear. A redirect, or a page where the site answered JSON when recorded, counts as a failure. If the site refuses the request (HTTP 4xx) the flow replays through the UI; on any other failure it stops without replaying, so nothing is written twice.
 - The pairing host only answers the Rocketwright extension ID (the browser enforces `allowed_origins`), and the relay only listens on `127.0.0.1`.
-- The relay refuses connections from web pages (they always send an `Origin` header). Rocketwright processes and the extension prove they know the token with an HMAC over a fresh challenge, and the relay proves it back, so the token never travels and a program squatting the port learns nothing.
+- The relay refuses connections from web pages (they always send an `Origin` header). Rocketwright processes and the extension prove they know the token with an HMAC over a fresh challenge, and the relay proves it back, so the token never travels and a program squatting the port learns nothing. (An extension older than 1.4 still sends the token itself, over the local connection.)
 
 ## Allowed sites
 
@@ -392,14 +539,22 @@ The list is read from the environment when Rocketwright starts: the agent has no
 | `ROCKETWRIGHT_PORT` | `9222` | Debugging port used when Rocketwright starts Chrome for Testing |
 | `ROCKETWRIGHT_CHROME` | auto | Browser executable |
 | `ROCKETWRIGHT_HEADLESS` | `1` | `0` to see the window in launch mode |
-| `ROCKETWRIGHT_HOME` | `~/.rocketwright` | Flows, profile, token |
+| `ROCKETWRIGHT_ALLOW_ANY_BROWSER` | off | `1` lets attach mode connect to a browser that is not Chrome for Testing |
+| `ROCKETWRIGHT_HOME` | `~/.rocketwright` | Flows, profile, token, saved sessions, logs |
+| `ROCKETWRIGHT_PROFILE` | `~/.rocketwright/profile` | Browser profile of launch mode |
 | `ROCKETWRIGHT_DOWNLOADS` | `~/Downloads/Rocketwright` | Where downloads land |
 | `ROCKETWRIGHT_TOKEN` | generated | HTTP bearer token and extension token |
-| `ROCKETWRIGHT_ALLOWED_DOMAINS` | any site | The only sites the agent may work on, comma separated: `example.com` is that host, `*.example.com` is `example.com` and its subdomains. See Allowed sites. |
-| `ROCKETWRIGHT_PASSWORDS` | `browser` | Password sources for `fl_login`, in order: `browser`, `1password[:path]`, `bitwarden[:path]`, `command:path`. `off` removes the tool. |
+| `ROCKETWRIGHT_ALLOWED_DOMAINS` | any site | The only sites the agent may work on, comma separated: `example.com` is that host, `*.example.com` is `example.com` and its subdomains. See [Allowed sites](#allowed-sites). |
+| `ROCKETWRIGHT_PASSWORDS` | `browser` | Password sources for `fl_login`, in order: `browser`, `1password[:path]`, `bitwarden[:path]`, `dashlane[:path]`, `lastpass[:path]`, `protonpass[:path]`, `keepassxc:database`, `command:path` (see [Sign in](#sign-in)). `off` removes the tool. |
 | `ROCKETWRIGHT_VAULTS` / `ROCKETWRIGHT_EXCLUDE_VAULTS` | | Dedicated browser: only these 1Password vaults / never these, comma separated. In your own browsers, the extension settings decide. |
 | `ROCKETWRIGHT_INSTANCES_DIR` | `~/Library/Application Support/Rocketwright/Browsers` | Where browser instances of their own live, one folder each: `<brand>/<name>` (see `--separate-profile`). Unset, instances made by Flintrail in `~/Library/Application Support/Flintrail/Browsers` are found too. |
 | `ROCKETWRIGHT_MAIL_HOSTS` | | Webmails of your own for `fl_mail_code` and `fl_mail_link`, comma separated: `mail.example.com=outlook,webmail.example.org=gmail`. |
+| `ROCKETWRIGHT_MASK_SECRETS` | on | `off` shows values that look like credentials in tool results. Passwords and codes Rocketwright filled stay masked. |
+| `ROCKETWRIGHT_ORPHAN_MS` | `300000` | How long a conversation must be quiet before another one may take one of its tabs by id |
+| `ROCKETWRIGHT_EXTENSION_WAIT` | `35000` | How long a call waits for a browser's extension to connect, in milliseconds |
+| `ROCKETWRIGHT_KEEPASSXC_CLI`, `ROCKETWRIGHT_KEEPASSXC_KEYFILE`, `ROCKETWRIGHT_KEEPASSXC_PASSWORD_COMMAND` | | KeePassXC source of `fl_login` (see [Sign in](#sign-in)) |
+| `ROCKETWRIGHT_AGENT_DESKTOP` | bundled | Path of your own `agent-desktop` build |
+| `NO_UPDATE_NOTIFIER`, `SOFLUTION_AUTO_UPDATE` | | `NO_UPDATE_NOTIFIER=1` or `SOFLUTION_AUTO_UPDATE=0`: no version check, no automatic update |
 | `ROCKETWRIGHT_MCPHUB` | found in `PATH`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` | Full path of the McpHub program `fl_capture_secret` and `fl_paste_secret` use for `mcphub:` vaults. An app opened from the Dock starts Rocketwright with a short `PATH`, so Rocketwright also looks where McpHub installs itself. |
 
 ## Develop
@@ -410,31 +565,20 @@ npx playwright-core install chromium   # once, for tests
 npm test                               # build + end-to-end tests over real MCP, extension included
 npm run pack:extension                 # rocketwright-extension-<version>.zip
 npm run bench                          # benchmark vs Playwright MCP
+npm run bench:tasks                    # four tasks vs Playwright MCP and Chrome DevTools MCP
 ```
 
-Publishing the extension to the Chrome Web Store goes through its API with a Google Cloud service account added in the Developer Dashboard (Settings, Service account): `CWS_SERVICE_ACCOUNT_KEY='<key JSON>' npm run publish:extension` packs the store zip, uploads it and submits it for review (`node scripts/publish-extension.mjs status` shows where the item stands). When the store takes the package but refuses to send it to review because of the item itself (its listing or its privacy answers), the command says so, leaves the upload as a draft and gives the Developer Dashboard page to fix: the API does not say which field. The key can also come on standard input with `--key -`; it is never written to disk.
+For maintainers: publishing the extension to the Chrome Web Store goes through its API with a Google Cloud service account added in the Developer Dashboard (Settings, Service account): `CWS_SERVICE_ACCOUNT_KEY='<key JSON>' npm run publish:extension` packs the store zip, uploads it and submits it for review (`node scripts/publish-extension.mjs status` shows where the item stands). When the store takes the package but refuses to send it to review because of the item itself (its listing or its privacy answers), the command says so, leaves the upload as a draft and gives the Developer Dashboard page to fix: the API does not say which field. The key can also come on standard input with `--key -`; it is never written to disk.
 
 ## Roadmap
+
+Ideas, not commitments:
 
 - An Edge Add-ons listing for the extension (it already installs in Edge from the Chrome Web Store).
 - Automatic promotion of recorded UI steps to API steps when the captured call is replay-safe.
 - Shared flow library for common sites.
 - Visual diff on replay failure.
 
-## En français
-
-Rocketwright est un serveur MCP de navigation pour agents IA. Il pilote un vrai Chrome dédié (jamais votre navigateur personnel), enchaîne plusieurs actions en un seul appel, enregistre une tâche la première fois puis la rejoue seul, sans IA, en quelques centaines de millisecondes, ou en rejouant directement les appels API du site avec votre session. Sur notre banc d'essai, la même tâche prend 2,4 s avec Playwright MCP et 0,11 s avec Rocketwright en mode API.
-
-L'extension Chrome rend tout cela accessible à tout le monde : on l'installe, elle se jumelle toute seule avec Rocketwright, et l'agent pilote le navigateur qu'on lui nomme (Brave, Chrome, Edge…), plusieurs à la fois. Mieux, on peut lui apprendre une tâche en la faisant soi-même une fois (bouton *Start recording*), Rocketwright la rejoue ensuite seul. Les mots de passe ne sont jamais enregistrés.
-
-Quand un site envoie un code ou un lien de vérification par email et que votre boîte (Gmail, Outlook web) est ouverte dans le même navigateur, l'agent utilise `fl_mail_code` (le code est tapé dans le formulaire sans jamais passer par l'agent) ou `fl_mail_link` (le lien s'ouvre dans un nouvel onglet), au lieu de vous demander de le recopier. Rocketwright ne lance ni ne relance jamais un de vos navigateurs de lui-même : si l'extension ne se connecte pas, il dit pourquoi.
-
-Pour se connecter, l'agent utilise `fl_login` avec vos mots de passe habituels : ceux enregistrés dans le navigateur (sans réglage), ou 1Password, Bitwarden ou tout autre gestionnaire par sa ligne de commande. Rocketwright remplit le formulaire lui-même, l'agent ne voit jamais ni le mot de passe ni le code. De même, `fl_capture_secret` range un jeton qu'un site n'affiche qu'une fois (GitHub, Cloudflare…) directement dans un coffre, sans que l'agent le voie, et `fl_paste_secret` le recolle dans un autre site après votre clic.
-
-Pour tester vos propres sites, `fl_mock` simule une API en panne, lente ou qui répond autre chose, `fl_trace` et `fl_video` gardent la trace de ce que l'agent a fait (fichier Playwright ou vidéo), et `fl_flow_export` transforme un parcours enregistré en test Playwright qui tourne sous Chromium, Firefox et WebKit. Une trace ou une vidéo en cours est supprimée dès que Rocketwright remplit un mot de passe ou un secret.
-
-Rocketwright pilote aussi les applications du bureau (Finder, Mail, Aperçu, Notes, n'importe quelle app) avec `fl_desktop` et `fl_desktop_act`, par l'arbre d'accessibilité du système et non par captures d'écran, sans bouger la souris ni passer la fenêtre au premier plan. Un même parcours enregistré peut enchaîner des étapes web et des étapes desktop, et se rejouer sans IA.
-
 ## License
 
-MIT © 2026 Soflution Ltd
+MIT © 2026 Soflution
