@@ -184,6 +184,8 @@ async function openConnection() {
       quickRetries = 0;
       // named: false while neither the user nor the browser profile gave this browser a name (the popup then asks).
       await store.set({ name: m.name || '', named: m.named !== false, profileName: m.profile || '' });
+      // Windows named by their id until the profile was known take its name now.
+      windowNames().catch(() => {});
       await chrome.storage.session.remove('relayLostAt');
       // Tabs restored after a service worker restart have no use time: count it from now.
       for (const tabId of attached) if (!lastUsed.has(tabId)) lastUsed.set(tabId, Date.now());
@@ -303,9 +305,10 @@ chrome.storage.session.remove('agentWindow').catch(() => {});
 // ---- Window names ---------------------------------------------------------------------------------
 // Each window gets an id of its own the first time Rocketwright sees it ("W7"): never given to another window,
 // kept for as long as the window lives, so an agent and the user always mean the same window. It also gets a
-// name, after the site most of its tabs are on ("Github", "Docix"), that the user may change in the popup; a
-// window that shows no site yet is called by its id. Window ids of the browser change when it restarts: ids and
-// names are kept with the sites of their window, and given back to the window that shows those sites again.
+// name, its browser profile's and its number ("Antoine 7"), that the user may change in the popup; before the
+// profile is known, it is called by its id. A window's sites change, so its name does not follow them. Window
+// ids of the browser change when it restarts: ids and the names the user gave are kept with the sites of their
+// window, and given back to the window that shows those sites again.
 const TWO_PART_SUFFIXES = new Set(['co.uk', 'org.uk', 'com.au', 'co.nz', 'co.jp', 'com.br', 'com.mx', 'co.za', 'com.tr', 'co.in', 'gouv.fr']);
 const WINDOW_NAME_MAX = 40;
 const WINDOW_KEY = /^w\d+$/i;
@@ -330,17 +333,6 @@ function pageLabel(url) {
   return word ? word.charAt(0).toUpperCase() + word.slice(1) : '';
 }
 
-/** A window showing no site is called after the browser page most of its tabs show ("Extensions"); '' when none. */
-function browserPageName(tabs) {
-  const counts = new Map();
-  for (const t of tabs) {
-    if (/^https?:/.test(t.url || '')) continue;
-    const label = pageLabel(t.url);
-    if (label) counts.set(label, (counts.get(label) || 0) + 1);
-  }
-  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
-}
-
 function hostsOf(tabs) {
   const hosts = [];
   for (const t of tabs) {
@@ -358,12 +350,9 @@ function freeName(base, taken) {
   return name;
 }
 
-/** The site with most tabs (the first met wins a tie), capitalised; '' for a window showing no site. */
-function siteName(hosts) {
-  const counts = new Map();
-  for (const host of hosts) counts.set(siteLabel(host), (counts.get(siteLabel(host)) || 0) + 1);
-  const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-  return best ? best.charAt(0).toUpperCase() + best.slice(1) : '';
+/** The name a window gets by itself: its browser profile's and its number ("Antoine 7"), else its id ("W7"). */
+function autoWindowName(key, profile) {
+  return profile ? `${profile} ${key.slice(1)}` : key;
 }
 
 // One naming pass at a time: two at once (a tab opening while the tabs are listed) would give two ids to one window.
@@ -380,6 +369,8 @@ async function nameWindows() {
   const tabs = await chrome.tabs.query({});
   const { windowNames: stored = {} } = await chrome.storage.session.get('windowNames');
   const { namedWindows: saved = [] } = await chrome.storage.local.get('namedWindows');
+  const { profileName = '', name: browserName = '' } = await store.get(['profileName', 'name']);
+  const profile = String(profileName || browserName).replace(/\s+/g, ' ').trim().slice(0, WINDOW_NAME_MAX - 4);
   const hosts = new Map(wins.map((w) => [w.id, hostsOf(tabs.filter((t) => t.windowId === w.id))]));
   const live = {};
   for (const w of wins) if (stored[w.id]?.key) live[w.id] = stored[w.id];
@@ -390,10 +381,12 @@ async function nameWindows() {
   for (const w of wins) {
     if (live[w.id]) continue;
     const here = new Set(hosts.get(w.id));
-    const back = saved.find((x) => WINDOW_KEY.test(x.key || '') && !takenKeys.has(x.key.toLowerCase()) && !taken.has(String(x.name || '').toLowerCase())
+    const back = saved.find((x) => WINDOW_KEY.test(x.key || '') && !takenKeys.has(x.key.toLowerCase())
+      && !(x.manual && taken.has(String(x.name || '').toLowerCase()))
       && x.hosts?.length && x.hosts.filter((h) => here.has(h)).length * 2 >= x.hosts.length);
     if (!back) continue;
-    live[w.id] = { key: back.key, name: back.name || back.key, manual: !!back.manual, ...(back.page ? { page: true } : {}) };
+    const name = back.manual && back.name ? back.name : freeName(autoWindowName(back.key, profile), taken);
+    live[w.id] = { key: back.key, name, manual: !!(back.manual && back.name) };
     takenKeys.add(live[w.id].key.toLowerCase());
     taken.add(live[w.id].name.toLowerCase());
   }
@@ -403,23 +396,20 @@ async function nameWindows() {
     let n = 1;
     while (takenKeys.has(`w${n}`)) n++;
     const key = `W${n}`;
-    const site = siteName(hosts.get(w.id));
-    const page = site ? '' : browserPageName(tabs.filter((t) => t.windowId === w.id));
-    live[w.id] = { key, name: freeName(site || page || key, taken), manual: false, ...(page ? { page: true } : {}) };
+    live[w.id] = { key, name: freeName(autoWindowName(key, profile), taken), manual: false };
     takenKeys.add(key.toLowerCase());
     taken.add(live[w.id].name.toLowerCase());
   }
-  // A window named after its id while it showed nothing takes the name of its site once it shows one; a window
-  // named after a browser page ("Extensions") too, and a window showing only browser pages takes the page's name.
+  // A name the window got by itself follows the profile once it is known, and replaces the site names of
+  // 2.8.0 and older ("Github"), which stayed whatever the window showed later.
   for (const w of wins) {
     const x = live[w.id];
-    if (x.manual || (x.name !== x.key && !x.page)) continue;
-    const site = siteName(hosts.get(w.id));
-    const page = site ? '' : browserPageName(tabs.filter((t) => t.windowId === w.id));
-    if (!site && (!page || x.page)) continue;
+    delete x.page;
+    if (x.manual) continue;
+    const wanted = autoWindowName(x.key, profile);
+    if (x.name.toLowerCase() === wanted.toLowerCase()) continue;
     taken.delete(x.name.toLowerCase());
-    x.name = freeName(site || page, taken);
-    if (site) delete x.page; else x.page = true;
+    x.name = freeName(wanted, taken);
     taken.add(x.name.toLowerCase());
   }
   await chrome.storage.session.set({ windowNames: live });

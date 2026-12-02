@@ -127,11 +127,16 @@ test('agent tabs open in the window the user picked for the agent, else in the w
 });
 
 test('each window has an id no other window gets and a name, and the agent works in the one it is told', async () => {
-  // Named after the site most of its tabs show, whatever the subdomain.
+  // Tabs are named after their site, whatever the subdomain.
   const labels = await sw.evaluate(() => ['app.docix.io', 'www.github.com', 'shop.example.co.uk', 'localhost', '127.0.0.1'].map(siteLabel));
   assert.deepEqual(labels, ['docix', 'github', 'example', 'localhost', '127.0.0.1']);
-  assert.equal(await sw.evaluate(() => siteName(['a.github.com', 'github.com', 'docix.io'])), 'Github');
-  assert.equal(await sw.evaluate(() => siteName([])), '');
+  // Named after its browser profile and its number, not after a site: its sites change, its name would not.
+  assert.equal(await sw.evaluate(() => autoWindowName('W3', 'Antoine')), 'Antoine 3');
+  assert.equal(await sw.evaluate(() => autoWindowName('W3', '')), 'W3');
+  const profile = await sw.evaluate(async () => {
+    const { profileName = '', name = '' } = await chrome.storage.local.get(['profileName', 'name']);
+    return String(profileName || name).replace(/\s+/g, ' ').trim();
+  });
 
   const before = await sw.evaluate(() => windowNames());
   const other = await sw.evaluate(async () => (await chrome.windows.create({ focused: false, url: 'about:blank' })).id);
@@ -147,8 +152,8 @@ test('each window has an id no other window gets and a name, and the agent works
   let smallest = 1;
   while (used.has(smallest)) smallest++;
   assert.equal(mine.key, `W${smallest}`, 'the smallest free number');
-  // Showing no site yet, it is called by its id: never "Window 3".
-  assert.equal(mine.name, mine.key);
+  // Its profile's name and its number (its id while the profile is unknown): never "Window 3", never a site.
+  assert.equal(mine.name, profile ? `${profile} ${mine.key.slice(1)}` : mine.key);
   // The user renames it in the popup; a name another window has, or another window's id, is refused.
   assert.equal(await sw.evaluate((id) => renameWindow(id, '  Accounting  '), other), 'Accounting');
   const elsewhere = names.find((w) => w.id !== other);

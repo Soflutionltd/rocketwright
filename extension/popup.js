@@ -41,7 +41,7 @@ async function render() {
       ? `Agents pick this browser profile as "${s.name}", whatever the window. Change it above if you like.`
       : `This browser has no name yet: agents only see "${s.name}". Give it one (e.g. Work) to tell it from your other browsers.`;
   path.browser = named && (s.label || s.name) ? spoken(s.label && !s.name ? s.label : s.name) : '';
-  // This window's id (never given to another window) and name (after the site it shows), the name ready to change.
+  // This window's id (never given to another window) and name (its profile's and its number), the name ready to change.
   if (tab && !windowNameLoaded) {
     const { key, name, manual } = await send({ type: 'windowName', windowId: tab.windowId });
     $('windowKey').textContent = key ? `· ${key}` : '';
