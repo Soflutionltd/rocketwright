@@ -2,7 +2,8 @@
 // Playwright waits forever for those to initialise, so connectOverCDP never resolves. This local proxy sits
 // between Playwright and Chrome and hides them: it detaches from them as soon as Chrome auto-attaches, and
 // drops every message about them. Everything else passes through untouched.
-import { createServer, type Server } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 
@@ -13,7 +14,14 @@ export interface CdpFilter { url: string; close(): void }
 
 export async function startCdpFilter(browserWsUrl: string): Promise<CdpFilter> {
   const server: Server = createServer((_req, res) => { res.writeHead(404).end(); });
-  const wss = new WebSocketServer({ server, maxPayload: 256 * 1024 * 1024 });
+  // This port hands out the browser's whole debugging protocol. The browser itself refuses web pages on its own
+  // port; so does this one, and it only answers on an address nobody else knows: a path drawn for this run.
+  const path = `/${randomBytes(32).toString('hex')}`;
+  const wss = new WebSocketServer({
+    server,
+    maxPayload: 256 * 1024 * 1024,
+    verifyClient: ({ req }: { req: IncomingMessage }) => req.url === path && req.headers.origin === undefined,
+  });
   wss.on('connection', (client) => {
     const upstream = new WebSocket(browserWsUrl, { maxPayload: 256 * 1024 * 1024, perMessageDeflate: false });
     const hiddenSessions = new Set<string>();
@@ -61,5 +69,5 @@ export async function startCdpFilter(browserWsUrl: string): Promise<CdpFilter> {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const { port } = server.address() as AddressInfo;
-  return { url: `ws://127.0.0.1:${port}/`, close: () => { wss.close(); server.close(); } };
+  return { url: `ws://127.0.0.1:${port}${path}`, close: () => { wss.close(); server.close(); } };
 }
