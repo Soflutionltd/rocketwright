@@ -535,7 +535,10 @@ async function waitingNotes(page: Page): Promise<string[]> {
     return [];
   }
   if (step.kind === 'code') return [`Waiting for a code: this page asks for ${step.what}. Fill it with fl_mail_code or fl_login if you can; if only the user can, call fl_show {tab} first, then tell them in one line.`];
-  const key = `${step.kind} ${page.url()}`;
+  // The page, not its query or hash: a page that only changes those while the step waits is not shown again.
+  let at = page.url();
+  try { const u = new URL(at); at = u.origin + u.pathname; } catch { /* kept whole */ }
+  const key = `${step.kind} ${at}`;
   if (s.shownFor === key) return [`Waiting for the user: ${step.what}, already put in front of them. Wait with fl_show {tab, wait:<seconds>} rather than asking them to look for it.`];
   s.shownFor = key;
   const shown = await showPage(page).catch((e) => `Could not show the tab: ${(e as Error).message}`);

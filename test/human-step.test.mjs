@@ -21,6 +21,12 @@ test('CAPTCHA and bank check frames are recognised, invisible widgets and ordina
   assert.equal(kind('https://js.stripe.com/v3/three-ds-2-challenge-abc.html'), '3ds');
   assert.equal(kind('https://js.stripe.com/v3/elements-inner-card-abc.html'), null);
   assert.equal(kind('https://www.youtube.com/embed/3dsmax-tutorial'), null);
+  assert.equal(kind('https://www.3ds.com/products'), null);
+  assert.equal(kind('https://www.nintendo.com/3ds/games'), null);
+  assert.equal(kind('https://shop.example.com/3d-secure/ok'), null);
+  assert.equal(kind('https://acs1.bank.example/pareq'), '3ds');
+  assert.equal(kind('https://pay.bank.example/3ds/challenge'), '3ds');
+  assert.equal(kind('https://pay.bank.example/3ds2/creq'), '3ds');
   assert.equal(kind('about:blank'), null);
   assert.equal(kind('chrome-extension://abc/menu.html'), null);
 });

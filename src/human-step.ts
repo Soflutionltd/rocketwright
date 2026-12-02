@@ -28,10 +28,21 @@ export function stepOfFrameUrl(address: string): HumanStep | null {
   }
   if (host === 'challenges.cloudflare.com') return { kind: 'captcha', what: 'a CAPTCHA (Cloudflare Turnstile)' };
   if (isHost(host, 'arkoselabs.com') || isHost(host, 'funcaptcha.com')) return { kind: 'captcha', what: 'a CAPTCHA (Arkose)' };
-  if (/(^|[^a-z0-9])(3[-_]?d[-_]?s(ecure)?|three[-_]?d[-_]?s(ecure)?)([^a-z0-9]|$)/.test(`${host}${u.pathname.toLowerCase()}`)) {
-    return { kind: '3ds', what: 'a 3-D Secure payment check from the bank' };
-  }
+  if (isThreeDS(host, u.pathname.toLowerCase())) return { kind: '3ds', what: 'a 3-D Secure payment check from the bank' };
   return null;
+}
+
+const THREE_DS = /(^|[^a-z0-9])(3[-_]?d[-_]?s(ecure)?|three[-_]?d[-_]?s(ecure)?)([-_]?\d)?([^a-z0-9]|$)/;
+const CHALLENGE = /challenge|authenticat|creq|\/acs([^a-z0-9]|$)|hosted/;
+
+/**
+ * A bank's 3-D Secure page: Stripe's own frames, a bank's access control server (a host label starting with "acs"),
+ * or an address that says both 3-D Secure and challenge. "3ds" alone is not enough (3ds.com, a games console page).
+ */
+function isThreeDS(host: string, path: string): boolean {
+  if ((host === 'hooks.stripe.com' || host === 'js.stripe.com') && THREE_DS.test(path)) return true;
+  if (host.split('.').slice(0, -2).some((label) => /^acs\d*$|^acs-/.test(label))) return true;
+  return THREE_DS.test(path) && CHALLENGE.test(path);
 }
 
 /**

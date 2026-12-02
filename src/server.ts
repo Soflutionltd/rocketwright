@@ -536,7 +536,7 @@ export function buildServer(): McpServer {
     // The user gets the tab back as it was: no phone screen or other language left on it.
     const said: string[] = [];
     // Shown while it is still this conversation's tab: once released, the extension no longer knows it as ours.
-    if (show) said.push(await showPage(getTab(tab)));
+    if (show) said.push(await showPage(getTab(tab)).catch((e: Error) => `Not shown to the user: ${e.message} Tell them where the tab is.`));
     let ctx: BrowserContext | null = null;
     try {
       const page = getTab(tab);
