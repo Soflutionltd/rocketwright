@@ -3,7 +3,7 @@
 // Usage: node scripts/build-mcpb.mjs [version]   (defaults to package.json's version)
 // The project must already be built (dist/). Output: <name>-<version>.mcpb in the project root.
 import { execSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, readdirSync, chmodSync, copyFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,24 +30,6 @@ writeFileSync(join(out, 'package.json'), JSON.stringify({
   name: pkg.name, version, type: pkg.type || 'commonjs', private: true, dependencies: pkg.dependencies || {},
 }, null, 2));
 run('npm install --omit=dev --install-links --no-audit --no-fund --ignore-scripts=false', out);
-
-// One bundle for every platform: ripgrep binaries for all of them, picked at runtime.
-const rgScript = join(root, 'scripts/download-all-ripgrep.cjs');
-if (existsSync(rgScript) && existsSync(join(out, 'node_modules/@vscode/ripgrep'))) {
-  run(`node ${rgScript}`);
-  const src = join(root, 'node_modules/@vscode/ripgrep/bin');
-  const dest = join(out, 'node_modules/@vscode/ripgrep/bin');
-  mkdirSync(dest, { recursive: true });
-  for (const b of readdirSync(src).filter((f) => f.startsWith('rg-'))) {
-    copyFileSync(join(src, b), join(dest, b));
-    if (!b.endsWith('.exe')) chmodSync(join(dest, b), 0o755);
-  }
-  copyFileSync(join(root, 'scripts/ripgrep-wrapper.js'), join(out, 'node_modules/@vscode/ripgrep/lib/index.js'));
-}
-// sharp: keep the WebAssembly build as a fallback on platforms without their native package.
-if (existsSync(join(out, 'node_modules/sharp')) && !existsSync(join(out, 'node_modules/@img/sharp-wasm32'))) {
-  run('npm install --no-save --no-audit --no-fund --force @img/sharp-wasm32', out);
-}
 
 const file = `${manifest.name}-${version}.mcpb`;
 run(`npx -y @anthropic-ai/mcpb@2 validate "${join(out, 'manifest.json')}"`);
