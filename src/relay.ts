@@ -433,6 +433,22 @@ class ExtensionBridge {
   }
 
   /**
+   * Puts a tab of this client in front of the user (active in its window, the window out of the Dock and focused),
+   * and says where it is and what the browser did. null: not this client's tab.
+   */
+  async show(client: ClientConn, targetId: string): Promise<Record<string, unknown> | null> {
+    if (this.legacy) throw new Error(`${this.key}: extension ${this.info.version} cannot show a tab, reload it to update it.`);
+    const tab = [...this.tabsById.values()].find((t) => t.targetInfo.targetId === targetId && t.owner?.client === client);
+    if (!tab) return null;
+    try {
+      return await this.request('showTab', { tabId: tab.tabId }, 5000);
+    } catch (e) {
+      if (/Unknown method showTab/.test((e as Error).message)) throw new Error(`${this.key}: its Rocketwright extension is too old to show a tab, reload it to update it.`);
+      throw e;
+    }
+  }
+
+  /**
    * Who drives a tab of this client, as its conversation told it ("Claude Code · Courly: Entra sign-in"): passed to
    * the extension, which shows it to the user. An extension too old to show it is simply not told.
    */
@@ -835,6 +851,8 @@ export class ExtensionRelay {
         return this.bridgeFor(p.key).targetOf(client, Number(p.tabId));
       case 'where':
         return this.bridgeFor(p.key).where(client, String(p.targetId || ''));
+      case 'show':
+        return this.bridgeFor(p.key).show(client, String(p.targetId || ''));
       case 'closeLost':
         return this.bridgeFor(p.key).closeLost(client, String(p.targetId || ''));
       case 'closeOpen':

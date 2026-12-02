@@ -13,6 +13,8 @@ import { recorder } from './recorder.js';
 import { conversationById, conversationLine, currentConversation, LOCAL, runAs, type Conversation } from './conversation.js';
 import type { DesktopStep } from './desktop.js';
 import { holdsState } from './hub.js';
+import { activateProcess, profileOf, stepOfFrameUrl, type HumanStep } from './human-step.js';
+import { lockPid } from './profiles.js';
 
 export type ActionKind =
   | 'click' | 'dblclick' | 'hover' | 'drag' | 'fill' | 'type' | 'select' | 'check' | 'uncheck' | 'press' | 'download' | 'upload'
@@ -110,6 +112,8 @@ interface PageState {
   /** Requests of the page still waiting for an answer, and when the last one started or ended (wait network). */
   inflight?: number;
   netAt?: number;
+  /** The step only a person can take that this tab was last shown to the user for (its kind and address). */
+  shownFor?: string;
 }
 const states = new WeakMap<Page, PageState>();
 /** The agent's JavaScript could read a filled secret in a form no masking recognizes (base64, sent to another site). */
@@ -463,6 +467,90 @@ export async function tabWhere(id: string): Promise<string> {
     return `${s.browser}, ${windowWords(now.windowKey, now.windowName)}, tab ${now.index} from the left${now.name ? ` "${now.name}"` : ''}`;
   }
   return s.window ? `${s.browser}, ${windowWords(s.window, s.windowName)}` : '';
+}
+
+/**
+ * Puts a tab in front of the user: in a user browser, the tab becomes active, its window comes out of the Dock and
+ * takes the focus, then the app of that browser profile comes to the front (macOS, by its process: two instances
+ * of one browser share an app id). In the dedicated browser, the tab comes to the front of its window. Says where
+ * the tab is and what did not work, read back from the browser, never what was only asked.
+ */
+export async function showPage(page: Page): Promise<string> {
+  const s = stateOf(page);
+  if (!s.viaExtension) {
+    await page.bringToFront();
+    return 'Shown to the user: the tab is in front in the dedicated browser.';
+  }
+  const relay = getRelayClient();
+  if (!relay || !s.targetId) throw new Error('This tab cannot be shown: Rocketwright does not know it in the extension (take it again with fl_adopt).');
+  const done = await relay.request('show', { key: s.browser, targetId: s.targetId }, 8000) as
+    { windowKey?: string; windowName?: string; index?: number; minimized?: boolean; focused?: boolean; active?: boolean } | null;
+  if (!done) throw new Error('This tab is no longer yours in the extension (closed, or taken by another conversation).');
+  const problems: string[] = [];
+  if (!done.active) problems.push('the browser did not make it the active tab');
+  if (done.minimized) problems.push('its window is still in the Dock');
+  const info = relay.find(s.browser);
+  const profile = profileOf(s.browser, info?.profile || '');
+  const pid = profile ? lockPid(profile.dataDir) : null;
+  const app = pid ? await activateProcess(pid) : `the app of ${s.browser} was not found among this computer's browser profiles`;
+  if (app) problems.push(`the app was not brought to the front: ${app}`);
+  if (done.windowKey) {
+    s.window = done.windowKey;
+    s.windowName = done.windowName || done.windowKey;
+  }
+  const where = `${s.browser}, ${done.windowKey ? windowWords(done.windowKey, done.windowName) : 'its window'}, tab ${done.index} from the left`;
+  return problems.length
+    ? `Shown to the user, in part: ${where}. Not done: ${problems.join('; ')}. Tell the user where the tab is.`
+    : `Shown to the user: ${where} is in front of them.`;
+}
+
+/** The step only a person can take that this page shows right now, or null: a CAPTCHA or bank check really on screen. */
+export async function humanStepIn(page: Page): Promise<HumanStep | null> {
+  const top = stepOfFrameUrl(page.url());
+  if (top?.kind === '3ds') return top;
+  for (const frame of page.frames()) {
+    if (frame === page.mainFrame() || frame.isDetached()) continue;
+    const step = stepOfFrameUrl(frame.url());
+    if (!step) continue;
+    // Widgets parked off screen or hidden until needed ask nothing yet.
+    const el = await withDeadline(frame.frameElement(), 1000).catch(() => null);
+    const box = el && await withDeadline(el.isVisible(), 1000).catch(() => false) ? await el.boundingBox().catch(() => null) : null;
+    if (box && box.width >= 40 && box.height >= 40 && box.y + box.height > 0 && box.x + box.width > 0) return step;
+  }
+  const code = await withDeadline(page.mainFrame().evaluate(() => [...document.querySelectorAll('input[autocomplete="one-time-code"]')]
+    .some((i) => { const r = (i as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0 && !(i as HTMLInputElement).value; })), 1000).catch(() => false);
+  return code ? { kind: 'code', what: 'a field for a one-time code' } : null;
+}
+
+/**
+ * What the answer says when the page waits for a person. A CAPTCHA or a bank check is put in front of the user at
+ * once, a single time for each step (reading the page again does not take the screen again); a code field only
+ * reminds the agent, which can often fill it itself (fl_mail_code, fl_login).
+ */
+async function waitingNotes(page: Page): Promise<string[]> {
+  const s = stateOf(page);
+  const step = await humanStepIn(page).catch(() => null);
+  if (!step) {
+    s.shownFor = undefined;
+    return [];
+  }
+  if (step.kind === 'code') return [`Waiting for a code: this page asks for ${step.what}. Fill it with fl_mail_code or fl_login if you can; if only the user can, call fl_show {tab} first, then tell them in one line.`];
+  const key = `${step.kind} ${page.url()}`;
+  if (s.shownFor === key) return [`Waiting for the user: ${step.what}, already put in front of them. Wait with fl_show {tab, wait:<seconds>} rather than asking them to look for it.`];
+  s.shownFor = key;
+  const shown = await showPage(page).catch((e) => `Could not show the tab: ${(e as Error).message}`);
+  return [`Waiting for the user: ${step.what}, only a person can complete it. ${shown} Tell the user in one line what to do there, then wait with fl_show {tab, wait:<seconds>}.`];
+}
+
+/** Waits, up to some seconds, for the step only a person can take to be gone from the page. true: gone. */
+export async function waitForPerson(page: Page, seconds: number): Promise<boolean> {
+  const end = Date.now() + seconds * 1000;
+  for (;;) {
+    if (page.isClosed()) return true;
+    if (!(await humanStepIn(page).catch(() => null))) return true;
+    if (Date.now() >= end) return false;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
 }
 
 /** A tab of a user browser as the extension lists it. */
@@ -1025,7 +1113,7 @@ export async function snapshot(page: Page, opts: { max?: number; text?: number; 
     const { frame, index } = frames[i]!;
     if (i > 0 && s?.lines.length && readableFrame(frame)) extra.push(`-- frame ${index} (${frame.url().slice(0, 80)})`, ...s.lines);
   });
-  const notes = pageNotes(page);
+  const notes = [...await waitingNotes(page), ...pageNotes(page)];
   for (const what of silent) notes.push(`Not read: ${what} did not answer within ${FRAME_READ_MS / 1000} s, skipped.`);
   if (!head) {
     lastSeen.delete(page);

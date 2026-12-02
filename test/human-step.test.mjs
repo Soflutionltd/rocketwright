@@ -1,0 +1,43 @@
+// Steps only a person can take (a CAPTCHA, a bank's 3-D Secure check), told apart from the widgets that ask nothing,
+// and the browser profile whose app is brought to the front when a page is shown to the user.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+const { stepOfFrameUrl, profileOf, activateProcess } = await import('../dist/human-step.js');
+
+test('CAPTCHA and bank check frames are recognised, invisible widgets and ordinary frames are not', () => {
+  const kind = (u) => stepOfFrameUrl(u)?.kind ?? null;
+  assert.equal(kind('https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=checkbox&id=1'), 'captcha');
+  assert.equal(kind('https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=checkbox&size=invisible'), null);
+  assert.equal(kind('https://www.google.com/recaptcha/api2/anchor?ar=1&k=key&size=normal'), 'captcha');
+  assert.equal(kind('https://www.google.com/recaptcha/api2/bframe?hl=fr&k=key'), 'captcha');
+  assert.equal(kind('https://www.google.com/recaptcha/api2/anchor?ar=1&k=key&size=invisible'), null);
+  assert.equal(kind('https://www.recaptcha.net/recaptcha/enterprise/anchor?k=key'), 'captcha');
+  assert.equal(kind('https://www.google.com/maps/embed?pb=1'), null);
+  assert.equal(kind('https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/rcv0/0/abc'), 'captcha');
+  assert.equal(kind('https://client-api.arkoselabs.com/fc/gt2/public_key/ABC'), 'captcha');
+  assert.equal(kind('https://hooks.stripe.com/3d_secure_2/hosted?merchant=acct_1'), '3ds');
+  assert.equal(kind('https://acs.bank.example/threeDSecure/challenge'), '3ds');
+  assert.equal(kind('https://js.stripe.com/v3/three-ds-2-challenge-abc.html'), '3ds');
+  assert.equal(kind('https://js.stripe.com/v3/elements-inner-card-abc.html'), null);
+  assert.equal(kind('https://www.youtube.com/embed/3dsmax-tutorial'), null);
+  assert.equal(kind('about:blank'), null);
+  assert.equal(kind('chrome-extension://abc/menu.html'), null);
+});
+
+test('the browser profile of a connected browser is found by its profile name within its brand, else by its key', () => {
+  const profiles = [
+    { brand: 'brave', dataDir: '/a', app: 'Brave Browser', dir: 'Default', name: 'Antoine' },
+    { brand: 'brave', dataDir: '/b', app: 'Brave Browser', dir: 'Default', name: 'Soflution', separate: true },
+    { brand: 'chrome', dataDir: '/c', app: 'Google Chrome', dir: 'Profile 1', name: 'Soflution' },
+  ];
+  assert.equal(profileOf('brave-soflution', 'Soflution', profiles)?.dataDir, '/b');
+  assert.equal(profileOf('chrome-work', 'Soflution', profiles)?.dataDir, '/c');
+  assert.equal(profileOf('brave-antoine', '', profiles)?.dataDir, '/a');
+  assert.equal(profileOf('brave-2', '', profiles), null);
+  assert.equal(profileOf('edge', 'Soflution', profiles), null);
+});
+
+test('no process, no activation', async () => {
+  assert.match(await activateProcess(0), /no process|macOS only/);
+});

@@ -532,6 +532,25 @@ async function renameWindow(windowId, wanted) {
   return name;
 }
 
+/**
+ * Puts a tab in front of the user: the tab becomes the active one of its window first (so the window comes back on
+ * it), then the window comes out of the Dock and takes the focus. Answers what is true afterwards, read again,
+ * not what was asked: the caller says so when the browser did not follow.
+ */
+async function showTabNow(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) throw new Error('That tab is closed.');
+  await chrome.tabs.update(tabId, { active: true });
+  const before = await chrome.windows.get(tab.windowId);
+  await chrome.windows.update(tab.windowId, before.state === 'minimized' ? { state: 'normal', focused: true } : { focused: true });
+  const [win, now] = await Promise.all([chrome.windows.get(tab.windowId), chrome.tabs.get(tabId)]);
+  const named = (await windowNames()).find((w) => w.id === tab.windowId);
+  return {
+    windowKey: named?.key || '', windowName: named?.name || '', index: now.index + 1,
+    minimized: win.state === 'minimized', focused: !!win.focused, active: !!now.active, wasMinimized: before.state === 'minimized',
+  };
+}
+
 async function agentWindow() {
   const { pickedAgentWindow: id } = await chrome.storage.session.get('pickedAgentWindow');
   if (typeof id === 'number') {
@@ -669,6 +688,8 @@ async function handle(method, p) {
     }
     case 'windows':
       return windowNames();
+    case 'showTab':
+      return showTabNow(p.tabId);
     default:
       throw new Error(`Unknown method ${method}`);
   }
@@ -1062,9 +1083,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case 'drivenTabs':
         return reply({ tabs: await drivenTabs() });
       case 'showTab':
-        // The user clicked a driven tab in the popup: they go and look at it.
-        await chrome.tabs.update(msg.tabId, { active: true });
-        await chrome.windows.update(msg.windowId, { focused: true });
+        // The user clicked a driven tab in the popup: they go and look at it, even in a window left in the Dock.
+        await showTabNow(msg.tabId);
         return reply({ ok: true });
       case 'isShared':
         return reply({ shared: attached.has(msg.tabId) });

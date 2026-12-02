@@ -109,7 +109,7 @@ async function renderDriven(connected) {
     who.textContent = t.label || 'An agent';
     row.append(who, where);
     row.title = t.title;
-    row.onclick = () => send({ type: 'showTab', tabId: t.tabId, windowId: t.windowId });
+    row.onclick = () => send({ type: 'showTab', tabId: t.tabId });
     return row;
   });
   $('driven').replaceChildren(...rows);

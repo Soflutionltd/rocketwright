@@ -203,16 +203,32 @@ export function matchProfiles(wanted: string, profiles = localProfiles()): Local
  * runs. A link left by a browser that crashed or was killed points to a process that is gone.
  */
 export function dataDirInUse(dataDir: string): boolean {
-  let target: string;
-  try { target = readlinkSync(join(dataDir, 'SingletonLock')); } catch { return false; }
-  const pid = Number(/-(\d+)$/.exec(target)?.[1]);
+  const pid = lockTarget(dataDir);
+  if (pid === undefined) return false;
   if (!pid) return true;
+  return processAlive(pid);
+}
+
+/** The process id the SingletonLock link of a data folder names: undefined without a link, 0 when it names none. */
+function lockTarget(dataDir: string): number | undefined {
+  let target: string;
+  try { target = readlinkSync(join(dataDir, 'SingletonLock')); } catch { return undefined; }
+  return Number(/-(\d+)$/.exec(target)?.[1]) || 0;
+}
+
+function processAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'EPERM';
   }
+}
+
+/** The process of the browser running this data folder, or null when none runs (or the lock names no process). */
+export function lockPid(dataDir: string): number | null {
+  const pid = lockTarget(dataDir);
+  return pid && processAlive(pid) ? pid : null;
 }
 
 /**

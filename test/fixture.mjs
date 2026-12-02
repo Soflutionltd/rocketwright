@@ -407,6 +407,15 @@ export function startFixture(port = 0) {
         refresh();
         setInterval(refresh, 1000);
       </script>`);
+    // A payment waiting for the bank's 3-D Secure check, in a frame; ?done=<ms>: the check goes away after that time.
+    if (url.pathname === '/checkout') return html('Checkout', `<h1>Pay</h1>
+      <iframe id="check" src="/3ds/challenge" width="300" height="200"></iframe>
+      <iframe src="/3ds/challenge?size=invisible" width="300" height="200"></iframe>
+      <script>
+        const done = Number(new URLSearchParams(location.search).get('done'));
+        if (done) setTimeout(() => document.getElementById('check').remove(), done);
+      </script>`);
+    if (url.pathname === '/3ds/challenge') return html('Bank check', '<p>Approve the payment in your bank app</p>');
     // A form waiting for the code sent by e-mail.
     if (url.pathname === '/code') return html('Verify', `<h1>Check your e-mail</h1>
       <form id="f"><label>Verification code <input name="code" autocomplete="one-time-code" inputmode="numeric"></label><button>Verify</button></form>

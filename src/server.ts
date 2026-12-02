@@ -2,7 +2,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, agentRanJs, reopenTab, retireTab, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, type Action, type Step } from './engine.js';
+import { act, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { getDriven } from './browser.js';
 import { actDesktop, listApps, snapshotApp, type DesktopAction } from './desktop.js';
@@ -93,6 +93,8 @@ const snapOpts = {
   within: z.string().optional().describe('List only the part of the page around this text (a row, a card, a section), or "dialog" for the open dialog. An open modal dialog is listed by itself unless within is "page".'),
 };
 
+const showOpt = z.boolean().optional().describe('User browser: put the tab in front of the user (active tab, window out of the Dock and focused, browser app in front). Only when they have to see or do something there; otherwise leave it out, the tab stays in the background.');
+
 /**
  * Sent to every MCP client at connection (initialize result): the agent reads it before its first
  * browser task, whatever the client (Claude, Cursor, Codex...), with or without a hub in between.
@@ -112,6 +114,7 @@ export const SERVER_INSTRUCTIONS = [
   '- fl_open with a browser profile of this computer that is not open opens it by itself, in the background (the user\'s current app stays in front), with the Rocketwright extension loaded. A browser that is open but whose extension does not connect is never restarted: the error says why (extension off, site access "On click", extension folder moved); pass that on to the user.',
   'Verification codes and links sent by e-mail: when the user\'s mailbox (Gmail, Outlook on the web) is open in the same browser, use fl_mail_code (types the code into the form) or fl_mail_link (opens the link in a new tab) instead of asking the user to copy them. You never see the code. Ask the user only when the tool says no mailbox is open, or refuses.',
   'Prefer fl_adopt on a tab the user already opened (fl_tabs all:true lists them with an id: fl_adopt {browser, id}), then fl_open; batch steps in fl_act; read with fl_snapshot rather than screenshots. A tab your click opens is driven at once and named in the answer.',
+  'Putting a page in front of the user: you work in the background, silently, and nothing takes the user\'s screen, except when they have to see or do something in a page. Then, BEFORE any message that sends them to a tab (look at it, check it, sign in, solve a CAPTCHA, type a code, approve a payment), call fl_show {tab}: the tab becomes active, its window comes out of the Dock and to the front, and the browser\'s app comes in front of the app they are in. Never write "go to tab N" or "the window is behind" without having called it, and never ask them to look for a window. fl_open, fl_adopt and fl_release take show:true to do it in the same call. A CAPTCHA or a bank\'s 3-D Secure check is put in front of them by itself, and the answer says "Waiting for the user": tell them in one line what to do, then wait with fl_show {tab, wait:<seconds>}.',
   'A tab cut off by another extension (a password manager\'s frame) or where you ran JavaScript: fl_reopen opens its page in a fresh tab (fl_login does it by itself); if it gets cut off again, ask the user to set that extension\'s "Site access" to "On click".',
 ].join('\n');
 
@@ -159,15 +162,17 @@ export function buildServer(): McpServer {
       evenIfSiteOpen: z.boolean().optional().describe('User browser only: allow one more tab of a site already open there. Only when two pages of that site have to stay open together, or when the user asked for another tab.'),
       task: z.string().max(60).optional().describe('What this conversation is doing, in a few words of the user\'s language ("Connexion Entra", "Facture Cloudflare"). Give it with your first fl_open, and again when the task changes: the user sees it in the extension popup, next to the tabs you drive, and tells conversations apart by it.'),
       launch: z.boolean().optional().describe('User browser only. Default true: the browser profile named in browser is opened in the background when it is not open, with the Rocketwright extension of this installation loaded. false: never open it, fail instead.'),
+      show: showOpt,
       ...snapOpts,
     },
-  }, guard(async ({ url, browser, window, newWindow, newTab, evenIfSiteOpen, launch, task, text: t, max, within }) => {
+  }, guard(async ({ url, browser, window, newWindow, newTab, evenIfSiteOpen, launch, task, show, text: t, max, within }) => {
     if (task && nameTask(task)) announceMine();
     const id = await openTab(url, browser, { window, newWindow, evenIfSiteOpen, launch }, !newTab);
     const from = takeReusedFrom(id);
     const reused = from ? `Tab ${id} was already yours, on ${from}: it went to this address, so that page and its refs are gone. For a second tab of the site, pass evenIfSiteOpen:true.\n` : '';
     const note = takeOpenNote(id);
-    return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}${note ? `${note}\n` : ''}${reused}` + (await snapshot(getTab(id), { text: t, max, within }));
+    const shown = show ? `${await showPage(getTab(id))}\n` : '';
+    return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}${shown}${note ? `${note}\n` : ''}${reused}` + (await snapshot(getTab(id), { text: t, max, within }));
   }));
 
   s.registerTool('fl_adopt', {
@@ -176,12 +181,13 @@ export function buildServer(): McpServer {
       url: z.string().min(3).optional().describe('Substring of the tab URL (at least 3 characters), e.g. "github.com/settings"'),
       id: z.number().int().optional().describe('Instead of url: the tab\'s #id listed by fl_tabs all:true, with its browser.'),
       name: z.string().min(1).optional().describe('Instead of url: the tab\'s name, as fl_tabs all:true lists it or as the user calls it ("Github 2", "Invoices"), with its browser.'),
-      browser: browserOpt, ...snapOpts,
+      browser: browserOpt, show: showOpt, ...snapOpts,
     },
-  }, guard(async ({ url, id: tabId, name, browser, text: t, max, within }) => {
+  }, guard(async ({ url, id: tabId, name, browser, show, text: t, max, within }) => {
     if ([url, tabId, name].filter((x) => x !== undefined).length !== 1) throw new Error('Give url, id or name (from fl_tabs all:true), one of the three.');
     const id = tabId !== undefined ? await adoptTabById(tabId, browser) : name !== undefined ? await adoptTabByName(name, browser) : await adoptTab(url!, browser);
-    return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}` + (await snapshot(getTab(id), { text: t, max, within }));
+    const shown = show ? `${await showPage(getTab(id))}\n` : '';
+    return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}${shown}` + (await snapshot(getTab(id), { text: t, max, within }));
   }));
 
   s.registerTool('fl_act', {
@@ -504,12 +510,33 @@ export function buildServer(): McpServer {
     return loadSession({ name });
   }));
 
+  s.registerTool('fl_show', {
+    description: 'Put a tab in front of the user: it becomes the active tab of its window, the window comes out of the Dock and takes the focus, and the browser\'s app comes in front of the app they are in (even another instance of the same browser). Call it BEFORE any message that sends the user to a tab (to look, check, sign in, solve a CAPTCHA, type a code, approve a payment), never instead of working in the background. wait: then waits, up to that many seconds, for the CAPTCHA, bank check or code field the user has to deal with to be gone, and returns the page as it is then.',
+    inputSchema: {
+      tab: z.string(),
+      wait: z.number().int().min(1).max(600).optional().describe('Seconds to wait for the step only the user can take (CAPTCHA, 3-D Secure, code) to be done, after showing the tab. Without it, returns at once.'),
+      ...snapOpts,
+    },
+  }, guard(async ({ tab, wait, text: t, max, within }) => {
+    const page = getTab(tab);
+    const shown = await showPage(page);
+    if (!wait) return shown;
+    const before = await humanStepIn(page).catch(() => null);
+    if (!before) return `${shown}\nNothing on this page waits for the user (no CAPTCHA, bank check or code field): nothing to wait for.`;
+    const done = await waitForPerson(page, wait);
+    if (page.isClosed()) return `${shown}\nThe tab was closed while waiting.`;
+    const now = await snapshot(page, { text: t, max, within });
+    return `${shown}\n${done ? `Done: ${before.what} is no longer on the page.` : `Still waiting after ${wait} s: ${before.what} is still on the page.`}\n${now}`;
+  }));
+
   s.registerTool('fl_release', {
-    description: 'Stop driving a tab of the user\'s browser without closing it: the user keeps it, and it can be taken over again later (fl_open or fl_adopt). Use it when done with a tab the user had open; fl_close closes it.',
-    inputSchema: { tab: z.string() },
-  }, guard(async ({ tab }) => {
+    description: 'Stop driving a tab of the user\'s browser without closing it: the user keeps it, and it can be taken over again later (fl_open or fl_adopt). Use it when done with a tab the user had open; fl_close closes it. show:true hands it to them in front of their eyes (for a page they have to look at or finish).',
+    inputSchema: { tab: z.string(), show: showOpt },
+  }, guard(async ({ tab, show }) => {
     // The user gets the tab back as it was: no phone screen or other language left on it.
     const said: string[] = [];
+    // Shown while it is still this conversation's tab: once released, the extension no longer knows it as ours.
+    if (show) said.push(await showPage(getTab(tab)));
     let ctx: BrowserContext | null = null;
     try {
       const page = getTab(tab);

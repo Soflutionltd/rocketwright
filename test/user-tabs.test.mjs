@@ -123,3 +123,50 @@ test('a tab opened by a click (target=_blank, window.open) is driven at once and
   assert.match(await mcp.call('fl_snapshot', { tab: popped[1], text: 0 }), /Title: Search/);
   for (const t of [m[1], popped[1], tab]) await mcp.call('fl_close', { tab: t });
 });
+
+test('fl_show puts a tab in front: active in its window, the window out of the Dock and focused', async () => {
+  const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + '/search?shown=1', browser: 'chromium', text: 0 }))[1];
+  // Another tab of that window in front, and the window left in the Dock.
+  const { windowId, tabId } = await sw.evaluate(async () => {
+    const t = (await chrome.tabs.query({})).find((x) => x.url.includes('shown=1'));
+    const other = await chrome.tabs.create({ windowId: t.windowId, url: 'about:blank', active: true });
+    await chrome.windows.update(t.windowId, { state: 'minimized' }).catch(() => {});
+    return { windowId: t.windowId, tabId: t.id, other: other.id };
+  });
+  const out = await mcp.call('fl_show', { tab });
+  assert.match(out, /^Shown to the user(, in part)?: chromium, window \d+(?: "[^"]+")? \(id W\d+\), tab \d+ from the left/);
+  assert.doesNotMatch(out, /did not make it the active tab|still in the Dock/);
+  const now = await sw.evaluate(async ({ windowId, tabId }) => {
+    const [w, t] = await Promise.all([chrome.windows.get(windowId), chrome.tabs.get(tabId)]);
+    return { state: w.state, active: t.active };
+  }, { windowId, tabId });
+  assert.equal(now.active, true);
+  assert.notEqual(now.state, 'minimized');
+  // Nothing waits for the user here: wait returns at once and says so.
+  assert.match(await mcp.call('fl_show', { tab, wait: 5 }), /Nothing on this page waits for the user/);
+  // Handed back in front of the user.
+  assert.match(await mcp.call('fl_release', { tab, show: true }), /released: still open[\s\S]*Shown to the user/);
+  await sw.evaluate(async () => { for (const t of await chrome.tabs.query({})) if (t.url === 'about:blank' || t.url.includes('shown=1')) await chrome.tabs.remove(t.id); });
+});
+
+test('a bank check on screen is put in front of the user by itself, once, and fl_show waits for it to be done', async () => {
+  const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+  const opened = await mcp.call('fl_open', { url: site.url + '/checkout?done=2500', browser: 'chromium', text: 0 });
+  const tab = /Tab (t\d+)/.exec(opened)[1];
+  assert.match(opened, /Waiting for the user: a 3-D Secure payment check from the bank, only a person can complete it\. Shown to the user/);
+  assert.equal(await sw.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url.includes('/checkout')).active), true);
+  // Read again: not shown a second time.
+  assert.match(await mcp.call('fl_snapshot', { tab, text: 0 }), /already put in front of them/);
+  const waited = await mcp.call('fl_show', { tab, wait: 15, text: 0 });
+  assert.match(waited, /Done: a 3-D Secure payment check from the bank is no longer on the page\./);
+  assert.doesNotMatch(waited, /Waiting for the user/);
+  await mcp.call('fl_close', { tab });
+});
+
+test('a field for a one-time code only reminds the agent, without taking the screen', async () => {
+  const out = await mcp.call('fl_open', { url: site.url + '/code', browser: 'chromium', text: 0 });
+  assert.match(out, /Waiting for a code: this page asks for a field for a one-time code\. Fill it with fl_mail_code or fl_login/);
+  assert.doesNotMatch(out, /Shown to the user/);
+  await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(out)[1] });
+});
