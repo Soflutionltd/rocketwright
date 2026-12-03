@@ -172,6 +172,14 @@ function wasQuit(b: BrowserInfo): boolean {
   return profiles.length === 1 && !profileOpen(profiles[0]!);
 }
 
+/**
+ * Why a browser's profile list cannot be read, and what lifts it. A sandbox rule is not the only cause: macOS keeps
+ * every other app out of a browser's data folder ("System Policy" in the system log), whatever the sandbox allows.
+ */
+export const UNREADABLE_PROFILES = 'macOS keeps other apps out of a browser\'s data folder: only the app that starts Rocketwright, given Full Disk Access '
+  + '(System Settings, Privacy & Security), may read its "Local State" file, which a sandbox must also allow (McpHub: "allowRead"). '
+  + 'Without it, the user names the open browser in the Rocketwright extension popup (e.g. "Soflution"): fl_open then finds it as "<brand>-<name>" while it is open.';
+
 async function findOrOpen(relay: RelayClient, name: string | undefined, launch: boolean) {
   await relay.ensure();
   const connected = name ? relay.matching(name) : [];
@@ -191,7 +199,7 @@ async function findOrOpen(relay: RelayClient, name: string | undefined, launch: 
       // A browser whose profiles this process may not read cannot be opened by name: say so rather than nothing.
       const problems = profileReadProblems();
       if (!problems.length) throw e;
-      throw new Error(`${e.message} No profile called "${name}" was found, and the profile list of these browsers cannot be read: ${problems.join(', ')}. Under a sandbox, allow reading their "Local State" file.`);
+      throw new Error(`${e.message} No profile called "${name}" was found, and the profile list of these browsers cannot be read: ${problems.join(', ')}. ${UNREADABLE_PROFILES}`);
     });
   }
   const open = profileOpen(profile);
