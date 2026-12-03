@@ -260,9 +260,9 @@ export function announceMine() {
   for (const page of tabs.values()) if (!page.isClosed() && mine(page)) announce(page);
 }
 
-function register(page: Page, where: Driven, owner = currentConversation().id): string {
+function register(page: Page, where: Driven, owner = currentConversation().id, wantedId?: string): string {
   for (const [id, p] of tabs) if (p === page) return id;
-  const id = 't' + nextTab++;
+  const id = wantedId ?? 't' + nextTab++;
   tabs.set(id, page);
   holdsState(true);
   Object.assign(stateOf(page), { browser: where.name, viaExtension: where.viaExtension, owner });
@@ -810,6 +810,36 @@ async function takeFromQuiet(where: Driven, tabId: number): Promise<string | nul
   return id;
 }
 
+/**
+ * A tab of this conversation the extension released after 5 minutes without use, taken back under its own id while it
+ * stays on the same site, so the agent goes on where it was. false when it cannot be: closed, gone to another site,
+ * taken by someone else, or lost for another reason.
+ */
+export async function recoverTab(id: string): Promise<boolean> {
+  const live = tabs.get(id);
+  if (live && !live.isClosed()) return false;
+  const gone = goneTabs.get(id);
+  const relay = getRelayClient();
+  // The relay alone knows whether the extension let it go for being idle: it answers null for any other loss.
+  if (!gone?.targetId || gone.owner !== currentConversation().id || !relay) return false;
+  const where = await getDriven(gone.browser).catch(() => null);
+  if (!where?.viaExtension) return false;
+  const owned = new Set(tabs.values());
+  const claimed = await relay.request('reclaim', { key: where.name, targetId: gone.targetId, origin: siteOf(gone.url) }, 10000).catch(() => null) as ({ url?: string } & WindowFields) | null;
+  if (!claimed) return false;
+  let page: Page | undefined;
+  for (let i = 0; !page && i < 50; i++) {
+    const fresh = where.ctx.pages().filter((p) => !owned.has(p) && !p.isClosed());
+    page = fresh.find((p) => p.url() === claimed.url) ?? (fresh.length === 1 ? fresh[0] : undefined);
+    if (!page) await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!page) return false;
+  setWindow(page, claimed);
+  goneTabs.delete(id);
+  register(page, where, currentConversation().id, id);
+  return true;
+}
+
 /** Take over a tab of a user browser by the id fl_tabs all:true listed (the browser's own tab id). */
 export async function adoptTabById(tabId: number, browserName?: string): Promise<string> {
   const where = await getDriven(browserName);
@@ -1187,6 +1217,8 @@ const PAGE_READ_MS = 15000;
 
 // Defaults kept short: the agent raises max or text, or narrows with within, when it needs more.
 const SNAP_MAX = 100;
+/** After fl_act reached another page: a shorter list, the agent rarely needs more than the top of a new page. */
+const SNAP_AFTER_NAV = 40;
 const SNAP_TEXT = 400;
 
 export async function snapshot(page: Page, opts: { max?: number; text?: number; diff?: boolean; within?: string } = {}): Promise<string> {
@@ -1529,6 +1561,60 @@ async function unaskedInBrowser(page: Page, known: Set<number> | null, since: nu
  * Why an element Playwright waited on in vain cannot be clicked or typed into: hidden, cut off by a container
  * (a result area still 2 px high), covered by another element, or disabled. Empty when nothing is found.
  */
+/** How long a click, check or uncheck waits for its element to be usable before a fallback is tried or it fails. */
+const FIRST_TRY_MS = 2500;
+
+/** A radio, checkbox or switch, native or by role, and whether it is on: what a click is expected to change. */
+async function toggleState(loc: Locator): Promise<{ on: boolean; label: boolean } | null> {
+  return loc.evaluate((el) => {
+    const input = el instanceof HTMLInputElement && (el.type === 'radio' || el.type === 'checkbox') ? el : null;
+    const role = el.getAttribute('role') || '';
+    if (!input && !/^(radio|checkbox|switch|menuitemradio|menuitemcheckbox|option|tab)$/.test(role)) return null;
+    const on = input ? input.checked : el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true';
+    // Its label, when one shows: clicking it is what a person does when the box itself is drawn over.
+    document.querySelectorAll('[data-fl-label]').forEach((x) => x.removeAttribute('data-fl-label'));
+    const shown = [...(input?.labels ?? [])].find((l) => { const r = l.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+    if (shown) shown.setAttribute('data-fl-label', '1');
+    return { on, label: !!shown };
+  }, undefined, { timeout: 1000 }).catch(() => null);
+}
+
+/**
+ * A click, check or uncheck that does not wait 8 s for an element it cannot use. After FIRST_TRY_MS a radio, checkbox
+ * or switch drawn over by its own styling (Material, Google Payments) is clicked through its label, then through the
+ * page's own click(), and kept only if its state changed. Anything else fails at once with what keeps it from use.
+ * Returns a note when a fallback did the click.
+ */
+async function clickOrToggle(loc: Locator, kind: 'click' | 'check' | 'uncheck'): Promise<string | undefined> {
+  try {
+    if (kind === 'click') await loc.click({ timeout: FIRST_TRY_MS });
+    else if (kind === 'check') await loc.check({ timeout: FIRST_TRY_MS });
+    else await loc.uncheck({ timeout: FIRST_TRY_MS });
+    return undefined;
+  } catch (e) {
+    if (!/Timeout \d+ms exceeded/.test((e as Error).message)) throw e;
+  }
+  const why = await whyNotUsable(loc);
+  const unusable = (more = '') => new Error(`the element cannot be used: ${why || 'it did not become clickable'}. Nothing was done to it${more}; wait for the page to finish, or take a new snapshot.`);
+  if (/disabled|pointer-events/.test(why)) throw unusable();
+  const before = await toggleState(loc);
+  if (!before) throw unusable();
+  const wanted = kind === 'check' ? true : kind === 'uncheck' ? false : null;
+  if (wanted !== null && before.on === wanted) return undefined;
+  const changed = async () => {
+    const now = await toggleState(loc);
+    return !!now && (wanted !== null ? now.on === wanted : now.on !== before.on);
+  };
+  const reason = why || 'the box itself did not take the click';
+  if (before.label) {
+    const label = loc.locator('xpath=ancestor::html[1]').locator('[data-fl-label]').first();
+    if (await label.click({ timeout: 1000 }).then(() => true, () => false) && await changed()) return `${kind} done through its label, because ${reason}.`;
+  }
+  await loc.evaluate((el) => (el as HTMLElement).click(), undefined, { timeout: 1000 }).catch(() => {});
+  if (await changed()) return `${kind} done through the page's own click(), because ${reason}.`;
+  throw unusable(', even through its label and the page\'s own click()');
+}
+
 async function whyNotUsable(loc: Locator): Promise<string> {
   return loc.evaluate((el) => {
     const describe = (n: Element) => {
@@ -1583,7 +1669,7 @@ export function frameOf(page: Page, wanted: string): Frame {
 }
 
 /** Performs an element action. Returns optional artefacts (download path). */
-export async function performOn(page: Page, loc: Locator, a: Step, vars?: Record<string, string>, dest?: Locator | null): Promise<{ download?: SavedFile }> {
+export async function performOn(page: Page, loc: Locator, a: Step, vars?: Record<string, string>, dest?: Locator | null): Promise<{ download?: SavedFile; note?: string }> {
   const value = fillVars(a.value, vars) ?? '';
   if (a.do === 'download') return { download: await downloadBy(page, loc, fillVars(a.dir, vars), fillVars(a.filename, vars)) };
   if (a.do === 'upload') {
@@ -1620,9 +1706,10 @@ export async function performOn(page: Page, loc: Locator, a: Step, vars?: Record
     }
     return {};
   }
+  let note: string | undefined;
   await withNavigation(page, async () => {
     switch (a.do) {
-      case 'click': return loc.click({ timeout: TIMEOUT });
+      case 'click': note = await clickOrToggle(loc, 'click'); return;
       case 'dblclick': return loc.dblclick({ timeout: TIMEOUT });
       case 'hover': return loc.hover({ timeout: TIMEOUT });
       case 'drag':
@@ -1631,13 +1718,13 @@ export async function performOn(page: Page, loc: Locator, a: Step, vars?: Record
       case 'fill': return loc.fill(value, { timeout: TIMEOUT });
       case 'type': return loc.pressSequentially(value, { delay: 25, timeout: TIMEOUT });
       case 'select': return loc.selectOption(value, { timeout: TIMEOUT });
-      case 'check': return loc.check({ timeout: TIMEOUT });
-      case 'uncheck': return loc.uncheck({ timeout: TIMEOUT });
+      case 'check': note = await clickOrToggle(loc, 'check'); return;
+      case 'uncheck': note = await clickOrToggle(loc, 'uncheck'); return;
       case 'press': return loc.press(a.key || 'Enter', { timeout: TIMEOUT });
       default: throw new Error(`Unknown element action: ${a.do}`);
     }
   });
-  return {};
+  return note ? { note } : {};
 }
 
 export const PAGE_ACTIONS = new Set<ActionKind>(['goto', 'back', 'wait', 'scroll', 'eval', 'request', 'mouse', 'dialog', 'resize']);
@@ -1787,6 +1874,7 @@ const needsElement = (a: Action) =>
 /** Batched live actions: one round trip for a whole sequence, then one fresh snapshot. */
 export async function act(page: Page, actions: Action[], opts: { snapshot?: boolean; max?: number; text?: number; diff?: boolean; within?: string } = {}) {
   const notes: string[] = [];
+  const startUrl = page.url();
   // The downloads the browser already has: any new one by the end was started by these actions (see unaskedInBrowser).
   const since = Date.now() - 1000;
   const touches = actions.some((x) => !['wait', 'resize', 'dialog', 'eval', 'request', 'scroll', 'hover', 'fill', 'type', 'upload'].includes(x.do));
@@ -1858,6 +1946,7 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
         const warn = recorder.addElementStep(page, a, target, destTarget);
         if (warn) notes.push(`#${i} ${warn}`);
       }
+      if (r.note) notes.push(`#${i} note: ${r.note}`);
       if (r.download) notes.push(`#${i} downloaded -> ${savedWords(r.download)}`);
     } catch (e) {
       const first = (e as Error).message.split('\n')[0]!;
@@ -1876,5 +1965,8 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
   if (away) return [...notes, `Blocked: the tab went to another site, nothing was read from it. ${away} Close it with fl_close.`].join('\n');
   if (opts.snapshot === false) return [...notes, ...pageNotes(page), `URL: ${page.url()}`].join('\n');
   await domQuiet(page);
-  return (notes.length ? notes.join('\n') + '\n\n' : '') + (await snapshot(page, { max: opts.max, text: opts.text, within: opts.within, diff: opts.diff !== false }));
+  // Another page: a short list. The same page: the length it was last listed at, so that a difference can be told.
+  const prev = lastSeen.get(page);
+  const max = opts.max ?? (page.url() !== startUrl ? SNAP_AFTER_NAV : prev?.url === page.url() ? prev.max : undefined);
+  return (notes.length ? notes.join('\n') + '\n\n' : '') + (await snapshot(page, { max, text: opts.text, within: opts.within, diff: opts.diff !== false }));
 }

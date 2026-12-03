@@ -100,6 +100,15 @@ export function startFixture(port = 0) {
     if (url.pathname === '/unusable') return html('Result', `<h1>Result</h1>
       <div id="area" style="position:relative;height:2px;overflow:hidden;margin-top:40px"><button type="button" id="cut" style="position:absolute;top:-30px">Get result</button></div>
       <div style="position:relative;margin-top:20px"><button type="button" id="under">Save</button><div style="position:absolute;inset:0;background:#fff">Loading</div></div>`);
+    // Boxes drawn over by their own styling, as Material and Google Payments do: the input under a layer, a role radio
+    // under another, and an icon button with no name next to its text.
+    if (url.pathname === '/toggles') return html('Payment', `<h1>Payment</h1>
+      <div style="position:relative;width:200px"><input type="radio" name="pay" id="card"><div style="position:absolute;inset:-4px;background:#fff"></div></div>
+      <label for="card">Credit card</label>
+      <div style="position:relative;width:200px;margin-top:10px"><div role="radio" id="iban" aria-checked="false" tabindex="0" onclick="this.setAttribute('aria-checked', 'true')">IBAN</div><div style="position:absolute;inset:0;background:#fff"></div></div>
+      <div style="margin-top:10px"><span>Confirm the payment</span><button type="button" id="go" onclick="out.textContent = 'paid'"><svg width="12" height="12"></svg></button></div>
+      <p id="out">Nothing yet</p><a href="/many">Many links</a>`);
+    if (url.pathname === '/many') return html('Many', `<h1>Many</h1>${Array.from({ length: 60 }, (_, i) => `<a href="/many?n=${i}">Link ${i}</a>`).join(' ')}`);
     if (url.pathname === '/drag') return html('Board', `<h1>Board</h1>
       <div id="todo" class="col" style="min-height:80px;border:1px solid #999"><div id="card" draggable="true" style="padding:8px;background:#eee">Write tests</div></div>
       <div id="done" class="col" style="min-height:80px;border:1px solid #999;margin-top:20px">Done</div>

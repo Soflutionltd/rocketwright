@@ -251,6 +251,28 @@ test('an element that cannot be used says why, and an action with an unknown key
   await mcp.call('fl_close', { tab });
 });
 
+test('a box drawn over is clicked through its label or the page, an unusable element fails fast, a nameless button gets a guessed name', async () => {
+  const snap = await mcp.call('fl_open', { url: site.url + '/toggles', text: 0 });
+  const tab = tabOf(snap);
+  assert.match(snap, /button "Confirm the payment" \(name guessed from nearby text: use its ref\)/);
+  const card = await mcp.call('fl_act', { tab, actions: [{ do: 'check', selector: '#card' }], snapshot: false });
+  assert.match(card, /#0 note: check done through its label, because another element covers it/);
+  assert.match(await mcp.call('fl_extract', { tab, js: 'return String(document.getElementById("card").checked)' }), /-> "true"/);
+  const iban = await mcp.call('fl_act', { tab, actions: [{ do: 'click', selector: '#iban' }], snapshot: false });
+  assert.match(iban, /#0 note: click done through the page's own click\(\), because another element covers it/);
+  assert.match(await mcp.call('fl_extract', { tab, js: 'return document.getElementById("iban").getAttribute("aria-checked")' }), /-> "true"/);
+  await mcp.call('fl_act', { tab, actions: [{ do: 'click', ref: refOf(snap, /Confirm the payment/) }], snapshot: false });
+  assert.match(await text(tab), /paid/);
+  // Another page: 40 elements, not 100.
+  const many = await mcp.call('fl_act', { tab, actions: [{ do: 'click', text: 'Many links' }] });
+  assert.match(many, /list truncated at 40 elements/);
+  await mcp.call('fl_act', { tab, actions: [{ do: 'goto', url: site.url + '/unusable' }], snapshot: false });
+  const started = Date.now();
+  assert.match(await mcp.call('fl_act', { tab, actions: [{ do: 'click', selector: '#under' }], snapshot: false }), /FAILED click: the element cannot be used: another element covers it/);
+  assert.ok(Date.now() - started < 5000, `failed in ${Date.now() - started} ms`);
+  await mcp.call('fl_close', { tab });
+});
+
 test('after a click, the next step waits by itself for what the click loads, and settle false goes on at once', async () => {
   const tab = tabOf(await mcp.call('fl_open', { url: site.url + '/slow-load', text: 0 }));
   const started = Date.now();
