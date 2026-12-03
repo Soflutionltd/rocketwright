@@ -117,6 +117,15 @@ export function nameTask(task: string): boolean {
   return true;
 }
 
+/** Who "you" are for an agent: which callers share its tabs, so that tabs it did not open are not a surprise. */
+export function whoShares(c: Conversation): string {
+  const named = c.label ? ` "${conversationLine(c)}"` : '';
+  if (c.id.startsWith('session:')) return `You: the conversation${named}, named by its hub. Other conversations do not see your tabs.`;
+  if (c.id.startsWith('folder:')) return `You: every conversation of the project${named}, as its hub names the project only: they share these tabs.`;
+  if (c.id.startsWith('http:')) return `You: the HTTP session${named}. Other sessions do not see your tabs.`;
+  return 'You: every agent connected to this Rocketwright process, as none names its conversation: they share these tabs.';
+}
+
 /** How a conversation is told to the user: "Claude Code · Courly: Entra sign-in". '' when nothing is known of it. */
 export function conversationLine(c: Conversation): string {
   return [c.label, c.task].filter(Boolean).join(': ');

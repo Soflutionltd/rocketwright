@@ -26,7 +26,7 @@ import { slug } from './relay-protocol.js';
 import { bindVariable, describeShortcut } from './api-shortcut.js';
 import { listFlows, loadFlow, saveFlow } from './store.js';
 
-import { conversationById, conversationFrom, forgetConversation, nameTask, ROOTS_META, runAs, SESSION_META, type ClientIdentity } from './conversation.js';
+import { conversationById, conversationFrom, currentConversation, forgetConversation, nameTask, ROOTS_META, runAs, SESSION_META, whoShares, type ClientIdentity } from './conversation.js';
 import { attachHub } from './hub.js';
 import { VERSION } from './version.js';
 
@@ -383,7 +383,7 @@ export function buildServer(): McpServer {
     await relay.ensure();
     const wanted = browser ? relay.find(browser) : undefined;
     if (browser && !wanted) throw new Error(`Browser "${browser}" is not connected (see fl_extension).`);
-    const out = [...own];
+    const out = [whoShares(currentConversation()), ...own];
     let ids = false;
     for (const b of wanted ? [wanted] : relay.browsers) {
       let open: { id?: number; origin: string; title: string; window: number; windowKey?: string; windowName?: string; name?: string; number?: number; attached: boolean }[];

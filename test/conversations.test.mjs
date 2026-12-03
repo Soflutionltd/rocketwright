@@ -124,3 +124,10 @@ test('without any hub, the agent app and its project folder name the conversatio
   await call('fl_close', { tab });
   await client.close();
 });
+
+test('fl_tabs says who shares the tabs: a conversation its hub names, a project, or every agent of the process', async () => {
+  const { whoShares, conversationFrom } = await import('../dist/conversation.js');
+  assert.match(whoShares(conversationFrom({ [SESSION]: { id: 'who-1', client: 'claude-code' } })), /^You: the conversation "Claude Code", named by its hub\. Other conversations do not see your tabs\.$/);
+  assert.match(whoShares(conversationFrom({ [ROOTS]: [{ uri: 'file:///tmp/who-project' }] })), /^You: every conversation of the project "who-project".*share these tabs\.$/);
+  assert.match(whoShares(conversationFrom(undefined)), /^You: every agent connected to this Rocketwright process.*share these tabs\.$/);
+});
