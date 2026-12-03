@@ -1516,8 +1516,22 @@ export async function performOn(page: Page, loc: Locator, a: Step, vars?: Record
     const inside = files.find((f) => { const r = realpathSync(f); return own.some((d) => r === d || r.startsWith(d + sep)); });
     if (inside) throw new Error(`Refused: ${inside} is one of Rocketwright's own files (sessions, token, browser profile), never uploaded.`);
     const isFileInput = await loc.evaluate((el) => el instanceof HTMLInputElement && el.type === 'file', undefined, { timeout: TIMEOUT });
+    // A button or drop zone with its file field hidden next to it (Gradio, most upload widgets): the files go
+    // straight into that field, in the same frame, and no file chooser opens. The chooser is not even seen from an
+    // embedded frame of another site in a user browser, so this is the only way there.
+    const nearInput = isFileInput ? false : await loc.evaluate((el) => {
+      document.querySelectorAll('[data-fl-upload]').forEach((x) => x.removeAttribute('data-fl-upload'));
+      for (let n: Element | null = el; n && n !== document.documentElement; n = n.parentElement) {
+        const inputs = n.querySelectorAll('input[type=file]');
+        if (inputs.length === 1) { inputs[0]!.setAttribute('data-fl-upload', '1'); return true; }
+        if (inputs.length > 1) return false;
+      }
+      return false;
+    }, undefined, { timeout: TIMEOUT }).catch(() => false);
     if (isFileInput) {
       await loc.setInputFiles(files, { timeout: TIMEOUT });
+    } else if (nearInput) {
+      await loc.locator('xpath=ancestor::html[1]').locator('input[data-fl-upload]').setInputFiles(files, { timeout: TIMEOUT });
     } else {
       // A button or drop zone that opens the native file chooser: answer the chooser instead.
       const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: TIMEOUT }), loc.click({ timeout: TIMEOUT })]);

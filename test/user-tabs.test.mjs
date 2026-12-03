@@ -155,6 +155,10 @@ test('a download from a frame of another site is waited for and moved where aske
   const full = await mcp.call('fl_snapshot', { tab });
   const refOf = (label) => new RegExp(`\\[(f\\d+:e\\d+)\\][^\\n]*${label}`).exec(full)?.[1];
   assert.ok(refOf('Télécharger') && refOf('Auto'), full);
+  // A button with its file field hidden next to it, in the frame of another site: the file goes into that field.
+  const upped = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'upload', ref: refOf('Upload file'), files: [new URL(import.meta.url).pathname] }] });
+  assert.doesNotMatch(upped, /FAILED/);
+  assert.match(await mcp.call('fl_extract', { tab, frame: 'localhost', js: 'return document.getElementById("got").textContent' }), /#0 eval -> "user-tabs\.test\.mjs"/);
   // One click, one file: where it was asked, under the name asked, whole.
   const out = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'download', ref: refOf('Télécharger'), dir, filename: 'rapport.bin' }] });
   assert.match(out, new RegExp(`#0 downloaded -> ${join(dir, 'rapport.bin').replace(/[.]/g, '\\.')} \\(12 B, application/octet-stream\\)`));

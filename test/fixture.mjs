@@ -301,7 +301,7 @@ export function startFixture(port = 0) {
       return html('Frame downloads', `<h1>Frame downloads</h1><iframe title="Generator" src="${inner.replace(/"/g, '')}/dl-inner" width="400" height="200"></iframe>`);
     }
     if (url.pathname === '/dl-inner') {
-      return html('Generator', '<p id="marker">INNER-MARKER</p><a id="get" href="/file" download>Télécharger</a> <button id="auto" onclick="location.href=\'/file\'">Auto</button>');
+      return html('Generator', '<p id="marker">INNER-MARKER</p><a id="get" href="/file" download>Télécharger</a> <button id="auto" onclick="location.href=\'/file\'">Auto</button> <div><input type="file" id="pick" hidden onchange="document.getElementById(\'got\').textContent=this.files[0].name"><button onclick="document.getElementById(\'pick\').click()">Upload file</button><span id="got"></span></div>');
     }
     if (url.pathname === '/file') { res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="report.bin"' }); return res.end('FILE-CONTENT'); }
     if (url.pathname === '/based') return html('Based', `<base href="${url.searchParams.get('to')}"><h1>Based</h1>`);
