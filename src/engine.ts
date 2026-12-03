@@ -1,10 +1,10 @@
 // Live driving: tabs, compact snapshots, batched actions, smart waits, network capture.
 import { appendFileSync, existsSync, realpathSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { stat, unlink } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import type { BrowserContext, Dialog, Frame, Locator, Page, Request } from 'playwright-core';
 import { AGENT, getDriven, type Driven } from './browser.js';
-import { getRelayClient } from './relay-client.js';
+import { getRelayClient, type TakenFile } from './relay-client.js';
 import { config } from './config.js';
 import { assertAllowed, domainProblem } from './domains.js';
 import { maskUrl, redact, rememberUrlTokens } from './secrets.js';
@@ -17,7 +17,7 @@ import { holdsState } from './hub.js';
 import { BOOK_KEEP_MS, bookable, readBook, writeBook, type BookedTab } from './tab-book.js';
 import { activateProcess, profileOf, stepOfFrameUrl, type HumanStep } from './human-step.js';
 import { lockPid } from './profiles.js';
-import { browserDownloads, checkFilename, downloadFolder, freePath, mimeOf, placeFile, removeBrowserDownload, savedWords, waitForBrowserDownload, type BrowserDownload, type SavedFile } from './downloads.js';
+import { browserDownloads, CANCELLED, checkFilename, downloadFolder, freePath, mimeOf, placeFile, removeBrowserDownload, savedWords, waitForBrowserDownload, type BrowserDownload, type SavedFile } from './downloads.js';
 
 export type ActionKind =
   | 'click' | 'dblclick' | 'hover' | 'drag' | 'fill' | 'type' | 'select' | 'check' | 'uncheck' | 'press' | 'download' | 'upload'
@@ -1592,14 +1592,34 @@ async function downloadBy(page: Page, loc: Locator, dir?: string, filename?: str
     const before = new Set((await browserDownloads(s.browser, undefined, 50)).map((d) => d.id));
     const since = Date.now() - 2000;
     await loc.click({ timeout: TIMEOUT });
-    const d = await waitForBrowserDownload(s.browser, since, before, fromThisTab(page), async (found) => {
+    // The file comes one of two ways: taken from the page by the extension (the browser never asks where to save
+    // it), or, for a file a script makes or one from a frame of another site, through the browser's downloads.
+    let settled = false;
+    const fromBrowser = waitForBrowserDownload(s.browser, since, before, fromThisTab(page), async (found) => {
       (s.takenDownloads ??= new Set()).add(found.id);
       const away = downloadProblem(found.url);
       if (!away) return;
       await removeBrowserDownload(s.browser, found.id);
       throw new Error(`Blocked: the file comes from another site, it was not saved. ${away}`);
-    });
-    return placeFile(d.path, { dir: folder, filename, mime: d.mime || undefined });
+    }, () => settled).then((d) => placeFile(d.path, { dir: folder, filename, mime: d.mime || undefined }));
+    const fromPage = waitForTakenFile(s.targetId, since, () => settled).then(async (f) => {
+      settled = true;
+      const away = downloadProblem(f.url);
+      if (away) {
+        await unlink(f.saved!.path).catch(() => {});
+        throw new Error(`Blocked: the file comes from another site, it was not saved. ${away}`);
+      }
+      return placeFile(f.saved!.path, { dir: folder, filename, mime: f.saved!.mime || undefined });
+    }, (e) => { if ((e as Error).message !== CANCELLED && (e as Error).message !== NO_FILE) settled = true; throw e; });
+    try {
+      return await Promise.any([fromBrowser, fromPage]);
+    } catch (e) {
+      // Both failed: what went wrong with the file, not that the other way had none.
+      const told = ((e as AggregateError).errors as Error[]).filter((x) => x.message !== CANCELLED && x.message !== NO_FILE);
+      throw told.find((x) => x.message.startsWith('Blocked')) ?? told[0] ?? (e as AggregateError).errors[0];
+    } finally {
+      settled = true;
+    }
   }
   s.downloadWanted = true;
   try {
@@ -1621,6 +1641,31 @@ async function downloadBy(page: Page, loc: Locator, dir?: string, filename?: str
   }
 }
 
+/** What waitForTakenFile throws when the page sent no file: the browser's downloads may have it. */
+const NO_FILE = 'no file taken from the page';
+
+/**
+ * The file a click made a driven tab download, taken from the page by the extension (see the extension's takeFile),
+ * once the relay has written it whole.
+ */
+async function waitForTakenFile(targetId: string | undefined, since: number, cancelled: () => boolean): Promise<TakenFile> {
+  const relay = getRelayClient();
+  if (!relay || !targetId) throw new Error(NO_FILE);
+  const t0 = Date.now();
+  for (;;) {
+    if (cancelled()) throw new Error(CANCELLED);
+    const file = relay.takenFiles(targetId, since).find((f) => !f.told);
+    if (file && (file.saved || file.error)) {
+      file.told = true;
+      if (file.error) throw new Error(`the download failed while it was read from the page (${file.error}).`);
+      return file;
+    }
+    if (!file && Date.now() - t0 > 30_000) throw new Error(NO_FILE);
+    if (file && Date.now() - t0 > 30 * 60_000) throw new Error('the download was still running after 30 minutes.');
+    await sleep(100);
+  }
+}
+
 const originOf = (url: string) => { try { const o = new URL(url).origin; return o === 'null' ? '' : o; } catch { return ''; } };
 
 /**
@@ -1639,6 +1684,21 @@ function fromThisTab(page: Page): (d: BrowserDownload) => boolean {
 async function unaskedInBrowser(page: Page, known: Set<number> | null, since: number): Promise<string[]> {
   const s = stateOf(page);
   if (!known || !s.viaExtension) return [];
+  // Files taken from the page with no download step: in Rocketwright's downloads folder, said where.
+  const taken: string[] = [];
+  const relay = getRelayClient();
+  if (relay && s.targetId) {
+    const untold = () => relay.takenFiles(s.targetId!, since).filter((f) => !f.told);
+    for (let i = 0; i < 50 && untold().some((f) => !f.saved && !f.error); i++) await sleep(100);
+    for (const f of untold()) {
+      f.told = true;
+      const away = downloadProblem(f.url);
+      if (away && f.saved) { await unlink(f.saved.path).catch(() => {}); taken.push(`the page downloaded a file from another site: deleted, not read. ${away}`); continue; }
+      if (f.saved) taken.push(`downloaded by the page (no download step): ${savedWords(f.saved)}`);
+      else if (f.error) taken.push(`a download started by the page failed (${f.error}).`);
+      else taken.push(`a download started by the page is still running: it is saved in ${config.downloadsDir} when done.`);
+    }
+  }
   const mine = fromThisTab(page);
   const fresh = (d: BrowserDownload) => !known.has(d.id) && !s.takenDownloads?.has(d.id) && mine(d);
   let found = (await browserDownloads(s.browser, since, 20).catch(() => [])).filter(fresh);
@@ -1647,13 +1707,13 @@ async function unaskedInBrowser(page: Page, known: Set<number> | null, since: nu
     await sleep(250);
     found = (await browserDownloads(s.browser, since, 20).catch(() => [])).filter(fresh);
   }
-  return found.reverse().map((d) => {
+  return [...taken, ...found.reverse().map((d) => {
     const away = downloadProblem(d.url);
     if (away) return `the page downloaded a file from another site: it is in the browser's downloads, not read. ${away}`;
     if (d.state === 'complete') return `downloaded by the page (no download step), saved by the browser: ${savedWords({ path: d.path, size: d.size || d.bytes, mime: d.mime || mimeOf(d.path) })}`;
     if (d.state === 'interrupted') return `a download started by the page failed in the browser (${d.error || 'interrupted'}).`;
     return `a download started by the page is still running in the browser: ${d.path || d.url} (fl_downloads tells when it is done).`;
-  });
+  })];
 }
 
 /** Whether code parses (never runs it): new Function only compiles its body. */

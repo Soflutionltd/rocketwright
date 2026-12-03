@@ -221,6 +221,9 @@ async function openConnection() {
       if (m.mac !== await hmac(token, 'relay:' + cnonce)) { sock.close(); await setStatus('error', 'The program on the relay port is not Rocketwright.'); return; }
       welcomed = true;
       quickRetries = 0;
+      // A relay that writes the files the driven tabs download (see takeFile): the browser then never asks where.
+      canTakeFiles = Array.isArray(m.features) && m.features.includes('files');
+      for (const tabId of attached) takeFiles(tabId);
       // named: false while neither the user nor the browser profile gave this browser a name (the popup then asks).
       await store.set({ name: m.name || '', named: m.named !== false, profileName: m.profile || '' });
       // Windows named by their id until the profile was known take its name now.
@@ -325,6 +328,7 @@ async function attach(tabId) {
     await chrome.debugger.attach({ tabId }, '1.3');
     attached.add(tabId);
     await saveAttached();
+    await takeFiles(tabId);
     refreshBadge();
     if (foreignTabs.has(tabId)) send(foreignTabs.get(tabId));
   }
@@ -715,6 +719,9 @@ async function handle(method, p) {
       // Checked on every command: the tab may have reached such a page since the last one.
       await assertWebTab(p.tabId);
       lastUsed.set(p.tabId, Date.now());
+      // The agent's own interception (mocks, routes) takes the Fetch domain of the page: files are left to it.
+      if (!p.sessionId && p.method === 'Fetch.enable') pageFetch.add(p.tabId);
+      if (!p.sessionId && p.method === 'Fetch.disable') { pageFetch.delete(p.tabId); takeFiles(p.tabId); }
       return chrome.debugger.sendCommand(p.sessionId ? { tabId: p.tabId, sessionId: p.sessionId } : { tabId: p.tabId }, p.method, p.params);
     case 'closeTab':
       await chrome.tabs.remove(p.tabId).catch(() => {});
@@ -788,8 +795,61 @@ async function handle(method, p) {
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (!attached.has(source.tabId)) return;
+  if (method === 'Fetch.requestPaused' && !source.sessionId && !pageFetch.has(source.tabId)) { takeFile(source.tabId, params); return; }
   send({ type: 'event', tabId: source.tabId, sessionId: source.sessionId, method, params });
 });
+
+// ---------- files the driven tabs download ----------
+// A page of a driven tab that answers with a file (Content-Disposition: attachment) is read here and handed to the
+// relay, which writes it on this computer; the browser's navigation ends there, and it starts no download. So the
+// browser never asks where to save it, even with "Ask where to save each file" on, and the user's own downloads are
+// left alone. Only documents (pages and frames of the tab's own process): a file a script makes (blob:) or one from
+// an embedded frame of another site still goes through the browser's downloads.
+let canTakeFiles = false;
+/** Tabs whose Fetch domain the agent took for its own interception. */
+const pageFetch = new Set();
+
+async function takeFiles(tabId) {
+  if (!canTakeFiles || pageFetch.has(tabId) || !attached.has(tabId)) return;
+  await chrome.debugger.sendCommand({ tabId }, 'Fetch.enable', { patterns: [{ resourceType: 'Document', requestStage: 'Response' }] }).catch(() => {});
+}
+
+/** The file's name as the site gives it: filename*=UTF-8''..., then filename="...", then the end of its address. */
+function filenameOf(disposition, url) {
+  const star = /filename\*\s*=\s*[^']*'[^']*'([^;]+)/i.exec(disposition);
+  if (star) { try { return decodeURIComponent(star[1].trim().replace(/^"|"$/g, '')); } catch { /* the plain name then */ } }
+  const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(disposition);
+  if (plain) return (plain[1] ?? plain[2]).trim();
+  try { return decodeURIComponent(new URL(url).pathname.split('/').pop() || ''); } catch { return ''; }
+}
+
+async function takeFile(tabId, p) {
+  const target = { tabId };
+  const header = (name) => (p.responseHeaders || []).find((h) => h.name.toLowerCase() === name)?.value || '';
+  const disposition = header('content-disposition');
+  const status = p.responseStatusCode || 0;
+  if (!/^\s*attachment/i.test(disposition) || status < 200 || status >= 300 || !(ws && ws.readyState === WebSocket.OPEN)) {
+    await chrome.debugger.sendCommand(target, 'Fetch.continueRequest', { requestId: p.requestId }).catch(() => {});
+    return;
+  }
+  const id = crypto.randomUUID();
+  try {
+    const { stream } = await chrome.debugger.sendCommand(target, 'Fetch.takeResponseBodyAsStream', { requestId: p.requestId });
+    send({ type: 'fileStart', tabId, id, url: p.request.url, filename: filenameOf(disposition, p.request.url), mime: header('content-type').split(';')[0].trim(), total: Number(header('content-length')) || 0 });
+    for (;;) {
+      const read = await chrome.debugger.sendCommand(target, 'IO.read', { handle: stream, size: 1 << 20 });
+      if (read.data) send({ type: 'fileData', id, data: read.data, base64: !!read.base64Encoded });
+      if (read.eof) break;
+    }
+    await chrome.debugger.sendCommand(target, 'IO.close', { handle: stream }).catch(() => {});
+    send({ type: 'fileEnd', id });
+    // Ended as the browser ends a navigation that became a download: the page stays as it was, nothing waits on it.
+    await chrome.debugger.sendCommand(target, 'Fetch.failRequest', { requestId: p.requestId, errorReason: 'Aborted' }).catch(() => {});
+  } catch (e) {
+    send({ type: 'fileEnd', id, error: String(e?.message || e) });
+    await chrome.debugger.sendCommand(target, 'Fetch.failRequest', { requestId: p.requestId, errorReason: 'Aborted' }).catch(() => {});
+  }
+}
 
 // reason: "target_closed", or "canceled_by_user" when the user closed the debugging bar.
 // The browser also says "target_closed" when the tab is still open but debugging it is no longer allowed: most

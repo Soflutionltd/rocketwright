@@ -20,8 +20,9 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { config } from './config.js';
 import { installNativeHost } from './pairing.js';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { placeFile } from './downloads.js';
 import { chosenName, profileOfInstance, profileReadProblems } from './profiles.js';
 import { macFor, macMatches, RELAY_PROTOCOL, slug, urlMatches, type BrowserInfo, type MatchMode } from './relay-protocol.js';
 import { VERSION } from './version.js';
@@ -203,6 +204,8 @@ class ExtensionBridge {
    * Knowing the target id is what it takes: Rocketwright tells it to no one but the process that drove the tab.
    */
   private left = new Map<string, { tabId: number; at: number }>();
+  /** Files a driven tab is downloading, by the extension's id for each: written as their bytes arrive. */
+  private files = new Map<string, { part: string; tab: Tab | undefined; url: string; filename: string; mime: string; bytes: number }>();
   /** The client that last drove this browser: it receives the recordings made by demonstration. */
   lastClient: ClientConn | null = null;
   private demoClient: ClientConn | null = null;
@@ -343,6 +346,9 @@ class ExtensionBridge {
         for (const [targetId, idle] of this.idle) if (idle.tabId === Number(m.tabId)) this.idle.delete(targetId);
         return this.dropTab(m.tabId);
       }
+      case 'fileStart': return this.fileStart(m);
+      case 'fileData': return this.fileData(m);
+      case 'fileEnd': return this.fileEnd(m);
       case 'foreignExtension': {
         const tab = this.tabsById.get(m.tabId);
         // An extension id or "1password", nothing else: the page cannot slip its own words into the warning.
@@ -421,6 +427,51 @@ class ExtensionBridge {
 
   /** Tabs where another extension put its frame (a password manager), even before an agent drives them. */
   private foreign = new Map<number, { url: string; id: string }>();
+
+  /**
+   * A file a driven tab downloads, read by the extension instead of the browser (it then never asks where to save it):
+   * written in Rocketwright's downloads folder, and its conversation told where, so a download step can move it.
+   */
+  private fileStart(m: any) {
+    const id = String(m.id || '');
+    if (!/^[\w-]{8,64}$/.test(id) || this.files.has(id)) return;
+    const tab = this.tabsById.get(Number(m.tabId));
+    const part = join(config.home, 'run', 'files', `${id}.part`);
+    mkdirSync(join(config.home, 'run', 'files'), { recursive: true });
+    writeFileSync(part, '', { mode: 0o600 });
+    // The name comes from the site: a name only, never a folder, never hidden.
+    const filename = basename(String(m.filename || '').replaceAll('\\', '/')).replace(/^\.+/, '').replace(/[\x00-\x1f]/g, '').slice(0, 200) || 'download';
+    this.files.set(id, { part, tab, url: String(m.url || ''), filename, mime: String(m.mime || ''), bytes: 0 });
+    log(`${this.key}: tab ${m.tabId} downloads ${filename}, taken from the page`);
+    tab?.owner?.client.send({ type: 'fileStarted', id, targetId: tab.targetInfo.targetId, url: String(m.url || ''), filename });
+  }
+
+  private fileData(m: any) {
+    const file = this.files.get(String(m.id || ''));
+    if (!file) return;
+    const chunk = Buffer.from(String(m.data || ''), m.base64 ? 'base64' : 'utf8');
+    try { appendFileSync(file.part, chunk); file.bytes += chunk.length; } catch (e) { log(`${this.key}: ${file.filename} could not be written: ${(e as Error).message}`); }
+  }
+
+  private async fileEnd(m: any) {
+    const id = String(m.id || '');
+    const file = this.files.get(id);
+    if (!file) return;
+    this.files.delete(id);
+    const tell = (x: Record<string, unknown>) => file.tab?.owner?.client.send({ type: 'fileSaved', id, targetId: file.tab.targetInfo.targetId, url: file.url, ...x });
+    if (m.error) {
+      rmSync(file.part, { force: true });
+      log(`${this.key}: ${file.filename} failed: ${String(m.error)}`);
+      return tell({ error: String(m.error) });
+    }
+    try {
+      const saved = await placeFile(file.part, { filename: file.filename, mime: file.mime || undefined });
+      tell({ path: saved.path, size: saved.size, mime: saved.mime });
+    } catch (e) {
+      rmSync(file.part, { force: true });
+      tell({ error: (e as Error).message });
+    }
+  }
 
   private dropTab(tabId: number) {
     const tab = this.tabsById.get(tabId);
@@ -1028,6 +1079,8 @@ export class ExtensionRelay {
         ws.send(JSON.stringify({
           // named: whether the user or the browser profile gave it a name; without one the popup asks for it.
           type: 'welcome', name: bridge.key, named: !!(bridge.info.label || bridge.info.profile), profile: bridge.info.profile || '', recording: null,
+          // This relay writes the files driven tabs download (see fileStart): the extension may take them from the page.
+          features: ['files'],
           ...(legacy ? {} : { mac: macFor(this.token, 'relay:' + String(hello.cnonce || '')) }),
         }));
         this.broadcastBrowsers();

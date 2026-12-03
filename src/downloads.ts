@@ -50,6 +50,9 @@ export async function removeBrowserDownload(key: string, id: number): Promise<vo
   await getRelayClient()?.request('removeDownload', { key, id }, 6000).catch(() => {});
 }
 
+/** What a wait stopped because the file came another way throws: never told to the agent. */
+export const CANCELLED = 'cancelled: the file came another way';
+
 /** How long a click may take to start its download, and how long a download may sit without receiving a byte. */
 const START_MS = 30_000;
 const STALL_MS = 120_000;
@@ -61,10 +64,12 @@ const MAX_MS = 30 * 60_000;
  * finds dangerous). onFound runs as soon as it is known, so a refused file is stopped before it is whole.
  */
 export async function waitForBrowserDownload(key: string, since: number, skip: Set<number>, mine: (d: BrowserDownload) => boolean,
-  onFound?: (d: BrowserDownload) => Promise<void>): Promise<BrowserDownload> {
+  onFound?: (d: BrowserDownload) => Promise<void>, cancelled: () => boolean = () => false): Promise<BrowserDownload> {
   const t0 = Date.now();
   let found: BrowserDownload | undefined;
   while (!found) {
+    // The file came another way (taken from the page): nothing to wait for here.
+    if (cancelled()) throw new Error(CANCELLED);
     found = (await browserDownloads(key, since, 20)).filter((d) => !skip.has(d.id) && mine(d)).at(-1);
     if (found) break;
     if (Date.now() - t0 > START_MS) throw new Error(`the click started no download in ${START_MS / 1000} s (nothing new in the browser's downloads).`);

@@ -318,6 +318,7 @@ export function startFixture(port = 0) {
     if (url.pathname === '/dl-inner') {
       return html('Generator', '<p id="marker">INNER-MARKER</p><a id="get" href="/file" download>Télécharger</a> <button id="auto" onclick="location.href=\'/file\'">Auto</button> <div><input type="file" id="pick" hidden onchange="document.getElementById(\'got\').textContent=this.files[0].name"><button onclick="document.getElementById(\'pick\').click()">Upload file</button><span id="got"></span></div>');
     }
+    if (url.pathname === '/bigfile') { res.writeHead(200, { 'content-type': 'application/pdf', 'content-disposition': "attachment; filename*=UTF-8''facture%20d%C3%A9cembre.pdf" }); return res.end(Buffer.from(Array.from({ length: 3 * 1024 * 1024 }, (_, i) => (i * 7) % 256))); }
     if (url.pathname === '/file') { res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="report.bin"' }); return res.end('FILE-CONTENT'); }
     if (url.pathname === '/based') return html('Based', `<base href="${url.searchParams.get('to')}"><h1>Based</h1>`);
     if (url.pathname === '/redir307') { req.resume(); res.writeHead(307, { location: url.searchParams.get('to') }); return res.end(); }

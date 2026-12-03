@@ -26,6 +26,20 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+/** A file a driven tab downloaded, taken from the page by the relay. */
+export interface TakenFile {
+  id: string;
+  targetId: string;
+  url: string;
+  filename: string;
+  /** When it started (ms). */
+  at: number;
+  saved?: { path: string; size: number; mime: string };
+  error?: string;
+  /** A download step or an fl_act answer already told it. */
+  told?: boolean;
+}
+
 export class RelayClient {
   private ws: WebSocket | null = null;
   private connecting: Promise<void> | null = null;
@@ -44,6 +58,17 @@ export class RelayClient {
     if (i < 0) return undefined;
     const [w] = this.warnings.splice(i, 1);
     return w!.id;
+  }
+
+  /**
+   * Files the driven tabs downloaded that the relay took from the page (the browser never asked where to save them),
+   * by the extension's id, newest last: started, then saved (path) or failed (error).
+   */
+  private files: TakenFile[] = [];
+
+  /** The files a tab (its target id) started downloading since `since` (ms), oldest first. */
+  takenFiles(targetId: string, since: number): TakenFile[] {
+    return this.files.filter((f) => f.targetId === targetId && f.at >= since);
   }
 
   /** Tabs of this conversation the browser took back lately, and why. */
@@ -179,6 +204,18 @@ export class RelayClient {
         // Said once per page, even if both the extension and the relay pass it on.
         if (!this.warnings.some((w) => w.url === String(m.url || '') && w.id === String(m.id || ''))) this.warnings = [...this.warnings, { url: String(m.url || ''), id: String(m.id || ''), at: Date.now() }].slice(-20);
         return;
+      case 'fileStarted':
+        this.files = [...this.files.filter((f) => Date.now() - f.at < 60 * 60_000), {
+          id: String(m.id), targetId: String(m.targetId || ''), url: String(m.url || ''), filename: String(m.filename || ''), at: Date.now(),
+        }].slice(-200);
+        return;
+      case 'fileSaved': {
+        const file = this.files.find((f) => f.id === String(m.id));
+        if (!file) return;
+        if (m.error) file.error = String(m.error);
+        else file.saved = { path: String(m.path), size: Number(m.size) || 0, mime: String(m.mime || '') };
+        return;
+      }
       case 'tabLost':
         this.lost = [...this.lost, { url: String(m.url || ''), reason: String(m.reason || ''), at: Date.now() }].slice(-20);
         return;
