@@ -2,8 +2,8 @@
 // Stands in for McpHub or op in tests: records its arguments and what it got on standard input.
 // "vault list" answers at once with the names in FAKE_VAULT_NAMES (one per line), "vault get NAME --reveal" with
 // FAKE_VAULT_VALUE for a name of that list (as "NAME = value", the way an older McpHub printed it, for a name in
-// FAKE_VAULT_OLD_FORMAT); neither is recorded.
-import { appendFileSync } from 'node:fs';
+// FAKE_VAULT_OLD_FORMAT); neither is recorded. "vault list" also names what "vault set" stored, except DROP_* names.
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === 'vault' && args[1] === 'get') {
   const names = (process.env.FAKE_VAULT_NAMES || '').split(',');
@@ -14,7 +14,11 @@ if (args[0] === 'vault' && args[1] === 'get') {
   process.exit(0);
 }
 if (args[0] === 'vault' && args[1] === 'list') {
-  process.stdout.write((process.env.FAKE_VAULT_NAMES || '').split(',').filter(Boolean).map((n) => `${n}  (set)`).join('\n') + '\n');
+  // Names set before are listed too, except DROP_*: a write that never reached the vault (a sandbox), said to have worked.
+  const set = existsSync(process.env.FAKE_STORE_OUT || '') ? readFileSync(process.env.FAKE_STORE_OUT, 'utf8').split('\n').filter(Boolean)
+    .map((l) => JSON.parse(l).args).filter((a) => a[0] === 'vault' && a[1] === 'set').map((a) => a.at(-1)).filter((n) => !n.startsWith('DROP_')) : [];
+  const names = [...new Set([...(process.env.FAKE_VAULT_NAMES || '').split(',').filter(Boolean), ...set])];
+  process.stdout.write(names.map((n) => `${n}  (set)`).join('\n') + '\n');
   process.exit(0);
 }
 let input = '';

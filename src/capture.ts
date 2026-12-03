@@ -97,9 +97,24 @@ export function onePasswordBin(): string {
   return entry && entry.includes(':') ? entry.slice(entry.indexOf(':') + 1) : 'op';
 }
 
+/** Whether the McpHub vault lists that name now: true, false, or null when the list could not be read. */
+function mcphubLists(d: Extract<Destination, { kind: 'mcphub' }>): Promise<boolean | null> {
+  return new Promise((resolve) => {
+    execFile(mcphub(), ['vault', 'list', ...(d.tenant ? ['--tenant', d.tenant] : [])], { timeout: 20_000 }, (err, stdout) => {
+      resolve(err ? null : String(stdout).split('\n').some((l) => l.trim().split(/\s+/)[0] === d.name));
+    });
+  });
+}
+
 async function store(value: string, d: Destination) {
   if (d.kind === 'mcphub') {
     await feed(mcphub(), ['vault', 'set', ...(d.tenant ? ['--tenant', d.tenant] : []), d.name], value);
+    // McpHub may answer success while the write never reached its vault (a sandbox forbidding its folder): checked.
+    const listed = await mcphubLists(d);
+    if (listed !== true) {
+      throw new Error(`McpHub answered that it saved ${d.name}, but ${listed === null ? 'its vault could not be read back' : 'its vault does not list it'}: nothing was stored. `
+        + 'If Rocketwright runs inside McpHub, its sandbox likely forbids writing McpHub\'s own folder: store the secret in 1Password instead (to: "1password:Vault/Item title"), or run fl_capture_secret from a Rocketwright started outside McpHub.');
+    }
   } else {
     const item = { title: d.title, category: 'API_CREDENTIAL', fields: [{ id: 'credential', label: 'credential', type: 'CONCEALED', value }] };
     await feed(onePasswordBin(), ['item', 'create', '--vault', d.vault, '-'], JSON.stringify(item));

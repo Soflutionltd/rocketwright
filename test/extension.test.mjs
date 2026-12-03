@@ -652,6 +652,9 @@ test('fl_capture_secret puts a token a page shows once straight into the vault, 
   assert.match(silent, /Captured a secret from 127\.0\.0\.1/);
   assert.equal(stored().length, count + 1);
   assert.deepEqual(windows, [], 'no question asked');
+  // McpHub said it saved, but its vault does not list the name (a sandbox kept the write out): an error, never "Captured".
+  await assert.rejects(mcp.call('fl_capture_secret', { browser: 'chromium', url: '/token-created', kind: 'prefix', prefix: 'github_pat_', to: 'mcphub:DROP_TOKEN' }),
+    /McpHub answered that it saved DROP_TOKEN, but its vault does not list it: nothing was stored/);
   ctx.off('page', onPage);
   await sw.evaluate(() => chrome.storage.local.set({ fillSettings: {} }));
   await page.close();
