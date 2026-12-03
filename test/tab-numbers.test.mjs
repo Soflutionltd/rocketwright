@@ -36,6 +36,17 @@ test('after a browser restart, restored tabs take their numbers back by their ad
   assert.deepEqual(reg.sync('A', 's3', [{ tabId: 1, url: 'https://c.test/' }, { tabId: 2, url: 'https://a.test/' }, { tabId: 3, url: 'https://new.test/' }], T0 + 6000), { 1: 3, 2: 1, 3: 4 });
 });
 
+test('a tab the browser puts to sleep comes back under a new id and keeps its number', () => {
+  const reg = new TabNumbers(null);
+  reg.sync('A', 's1', [{ tabId: 5, url: 'https://a.test/' }, { tabId: 6, url: 'https://b.test/' }, { tabId: 7, url: 'https://c.test/' }], T0);
+  // Memory saver: tabs 5 and 7 are discarded, the browser gives them new ids; their addresses stay.
+  assert.deepEqual(reg.sync('A', 's1', [{ tabId: 50, url: 'https://a.test/' }, { tabId: 6, url: 'https://b.test/' }, { tabId: 70, url: 'https://c.test/' }], T0 + 1000), { 50: 1, 6: 2, 70: 3 });
+  assert.deepEqual(reg.find(3), { instance: 'A', session: 's1', tabId: 70 });
+  // A tab that really closed still frees its number, and a new tab gets the next one.
+  assert.deepEqual(reg.sync('A', 's1', [{ tabId: 50, url: 'https://a.test/' }, { tabId: 70, url: 'https://c.test/' }, { tabId: 80, url: 'https://d.test/' }], T0 + 2000), { 50: 1, 70: 3, 80: 4 });
+  assert.equal(reg.find(2), undefined);
+});
+
 test('a browser not connected keeps its numbers, forgotten after two weeks; the numbers survive a relay restart', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rocketwright-numbers-'));
   const file = join(dir, 'tab-numbers.json');

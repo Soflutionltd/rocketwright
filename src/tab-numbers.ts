@@ -60,9 +60,15 @@ export class TabNumbers {
       numbers[t.tabId] = e.n;
       placed.add(t.tabId);
     };
-    // Same session: the same tab, by its id.
+    // Same session: the same tab, by its id. A tab the browser put to sleep to save memory (or replaced) comes back
+    // under a new id with the same address: it keeps its number. Otherwise the tab closed.
+    const gone: Entry[] = [];
     for (const e of mine.filter((x) => x.session === session)) {
       const t = tabs.find((x) => x.tabId === e.tabId && !placed.has(x.tabId));
+      if (t) give(e, t); else gone.push(e);
+    }
+    for (const e of gone) {
+      const t = e.url ? tabs.find((x) => !placed.has(x.tabId) && x.url === e.url) : undefined;
       if (t) give(e, t); else e.freedAt = now;
     }
     // Another session (the browser or the extension restarted): the same id and address first, then the same address.
