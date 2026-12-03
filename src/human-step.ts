@@ -2,7 +2,7 @@
 // put the page in front of them: the app of the browser profile, the window (out of the Dock) and the tab.
 import { platform } from 'node:os';
 import { macosApps } from './macos-apps.js';
-import { localProfiles, type LocalProfile } from './profiles.js';
+import { knownBrowsers, localProfiles, lockPid, unreadableDataDirs, type LocalProfile } from './profiles.js';
 import { slug } from './relay-protocol.js';
 
 export type HumanStepKind = 'captcha' | '3ds' | 'code';
@@ -55,6 +55,35 @@ export function profileOf(key: string, profileName: string, profiles = localProf
   if (byName.length === 1) return byName[0]!;
   const byKey = profiles.filter((p) => `${p.brand.toLowerCase()}-${slug(p.name)}` === key.toLowerCase());
   return byKey.length === 1 ? byKey[0]! : null;
+}
+
+/**
+ * The process of the browser a Rocketwright browser key names, or why it was not found. The profile gives the data
+ * folder and its lock gives the process; where a sandbox hides the folder (McpHub's shield hides the browsers' own
+ * folders, so the user's main browser has no readable profile), the process is found by the folder it was started
+ * with, which the running instances tell without any file read.
+ */
+export async function browserProcess(key: string, profileName: string): Promise<{ pid: number } | { why: string }> {
+  const profiles = localProfiles();
+  const profile = profileOf(key, profileName, profiles);
+  let browser: { app: string | null; dataDir: string; separate?: boolean } | undefined = profile ?? undefined;
+  if (!browser) {
+    const brand = key.split('-')[0]!.toLowerCase();
+    const hidden = new Set(unreadableDataDirs());
+    const candidates = knownBrowsers().filter((b) => b.brand === brand && b.app && hidden.has(b.dataDir));
+    if (candidates.length !== 1) return { why: `the app of ${key} was not found among this computer's browser profiles` };
+    browser = candidates[0]!;
+  }
+  const pid = lockPid(browser.dataDir);
+  if (pid) return { pid };
+  if (platform() !== 'darwin' || !browser.app) return { why: `${key} does not seem to be running` };
+  try {
+    const said = await macosApps('instance', [browser.app, browser.separate ? browser.dataDir : '-']);
+    const found = Number(said);
+    return Number.isInteger(found) && found > 0 ? { pid: found } : { why: `${key} does not seem to be running` };
+  } catch (err) {
+    return { why: `its process was not found (${(err as Error).message})` };
+  }
 }
 
 /**
