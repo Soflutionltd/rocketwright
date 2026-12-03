@@ -4,7 +4,7 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
-## Unreleased
+## 2.11.0 (2026-12-03)
 
 - **Downloads are followed to the end, from any frame.** In your browsers the extension now sees every download (new permission *Manage your downloads*: a copy from the Chrome Web Store asks you to accept it once), a button inside an embedded frame of another site included. `{do:"download"}` clicks, waits until the file is whole, and answers its path, size and type; `dir` and `filename` put it where you want under the name you want, moved (across disks, copied then deleted: one file in the end), never over another file, and never into a hidden folder or `~/Library`. Before, in your browsers, the step waited 30 seconds for nothing while the browser saved the file on its own, so trying again made duplicates.
 - A click that downloads a file without a `download` step is now told in the answer, with where the browser saved it.
