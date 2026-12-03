@@ -69,6 +69,12 @@ Reconnect automatically to the local Rocketwright server every 30 seconds after 
 While the user records a demonstration, detect the navigations the user types in the address bar so they become steps of the recorded task, and notice the tab a click of the agent opens so the agent can go on in it.
 ```
 
+### Justification: downloads
+
+```text
+When the user's local agent clicks a download button for the user (a file the user asked it to fetch), the extension reads that download's state, file path, size and type (chrome.downloads.search) so the agent can wait until the file is complete, tell the user where it is and move it to the folder the user asked for. A download that comes from a site the user excluded is cancelled and its partial file deleted (cancel, removeFile, erase). The extension never starts a download itself and never reads a file's contents. Nothing leaves the computer: the details go only to the Rocketwright server on the user's own computer (127.0.0.1).
+```
+
 ### Justification: nativeMessaging
 
 ```text
