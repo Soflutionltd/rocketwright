@@ -52,10 +52,15 @@ export function parseDestination(to: string): Destination {
 
 export const describe = (d: Destination) => d.kind === 'mcphub' ? `McpHub vault${d.tenant ? ` of ${d.tenant}` : ''} as ${d.name}` : `1Password vault "${d.vault}" as "${d.title}"`;
 
-/** Runs a program with the secret on its standard input only: never in its arguments or environment (ps). */
-function feed(bin: string, args: string[], input: string): Promise<void> {
+/**
+ * Runs a program with the secret on its standard input only: never in its arguments or environment (ps). fifo: the
+ * program only reads standard input when it is a pipe (1Password CLI), and Node hands a child a socket instead: a
+ * shell puts cat in between, so the program gets a real pipe. The value still never reaches an argument.
+ */
+function feed(bin: string, args: string[], input: string, fifo = false): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    const [cmd, argv] = fifo ? ['/bin/sh', ['-c', 'cat | exec "$0" "$@"', bin, ...args]] : [bin, args];
+    const child = spawn(cmd, argv, { stdio: ['pipe', 'ignore', 'pipe'] });
     let err = '';
     child.stderr.on('data', (c) => { err += String(c); });
     child.on('error', (e) => reject(new Error(`${bin}: ${e.message}`)));
@@ -106,7 +111,8 @@ function mcphubLists(d: Extract<Destination, { kind: 'mcphub' }>): Promise<boole
   });
 }
 
-async function store(value: string, d: Destination) {
+/** Stores the captured value where the agent asked: exported for tests. */
+export async function store(value: string, d: Destination) {
   if (d.kind === 'mcphub') {
     await feed(mcphub(), ['vault', 'set', ...(d.tenant ? ['--tenant', d.tenant] : []), d.name], value);
     // McpHub may answer success while the write never reached its vault (a sandbox forbidding its folder): checked.
@@ -117,7 +123,7 @@ async function store(value: string, d: Destination) {
     }
   } else {
     const item = { title: d.title, category: 'API_CREDENTIAL', fields: [{ id: 'credential', label: 'credential', type: 'CONCEALED', value }] };
-    await feed(onePasswordBin(), ['item', 'create', '--vault', d.vault, '-'], JSON.stringify(item));
+    await feed(onePasswordBin(), ['item', 'create', '--vault', d.vault, '-'], JSON.stringify(item), true);
   }
 }
 

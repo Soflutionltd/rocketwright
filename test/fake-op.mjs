@@ -31,6 +31,17 @@ if (cmd === 'item' && sub === 'list') {
     process.exit(1);
   }
   process.stdout.write(JSON.stringify({ ...item, fields }));
+} else if (cmd === 'item' && sub === 'create') {
+  // Like 1Password CLI: the JSON template on standard input is read only when it is a pipe, else it asks for a category.
+  const { fstatSync, readFileSync, writeFileSync } = await import('node:fs');
+  if (!fstatSync(0).isFIFO()) {
+    process.stderr.write("[ERROR] provide the item category with '--category' flag\n");
+    process.exit(1);
+  }
+  const item = JSON.parse(readFileSync(0, 'utf8'));
+  const vaultArg = process.argv[process.argv.indexOf('--vault') + 1];
+  if (process.env.FAKE_OP_CREATED) writeFileSync(process.env.FAKE_OP_CREATED, JSON.stringify({ vault: vaultArg, item }));
+  process.stdout.write(`ID: created\n`);
 } else {
   process.stderr.write(`[ERROR] unsupported: ${process.argv.slice(2).join(' ')}\n`);
   process.exit(1);
