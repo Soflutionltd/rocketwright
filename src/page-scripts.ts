@@ -44,8 +44,31 @@ export function snapshotScript(opts: SnapshotOptions): SnapshotResult {
         el.getAttribute('alt') ||
         (el.tagName === 'INPUT' || el.tagName === 'SELECT' ? '' : el.innerText) ||
         el.getAttribute('name') ||
+        // What the accessible name also counts: the elements it points to, a picture's alt, an icon's title.
+        [...(el.getAttribute('aria-labelledby') || '').split(/\s+/)].map((id) => (id && document.getElementById(id)?.textContent) || '').join(' ') ||
+        el.querySelector('img[alt]')?.getAttribute('alt') ||
+        el.querySelector('svg title')?.textContent ||
         '',
     ).slice(0, 70);
+  };
+  // No name of its own (an icon button, a box drawn in a frame): the nearest short visible text around it, said to be a
+  // guess. Text of other clickable elements is skipped: it names them, not this one.
+  const guessName = (el: HTMLElement) => {
+    const tip = clean(el.getAttribute('data-tooltip') || el.getAttribute('data-tooltip-text') ||
+      [...(el.getAttribute('aria-describedby') || '').split(/\s+/)].map((id) => (id && document.getElementById(id)?.textContent) || '').join(' '));
+    if (tip) return tip.slice(0, 70);
+    let node: Element | null = el;
+    for (let depth = 0; node && node !== document.body && depth < 4; depth++, node = node.parentElement) {
+      for (const dir of ['previousElementSibling', 'nextElementSibling'] as const) {
+        let near = node[dir];
+        for (let k = 0; near && k < 3; k++, near = near[dir]) {
+          if (near.matches(sel) || near.querySelector(sel)) continue;
+          const words = clean((near as HTMLElement).innerText);
+          if (words && words.length <= 60) return words;
+        }
+      }
+    }
+    return '';
   };
   const all: HTMLElement[] = [];
   const walk = (root: Document | ShadowRoot) => {
@@ -96,7 +119,9 @@ export function snapshotScript(opts: SnapshotOptions): SnapshotResult {
     const tag = el.tagName.toLowerCase();
     const input = el as HTMLInputElement;
     const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' ? input.type || 'text' : tag);
-    let line = `[${opts.prefix}${el.dataset.fl}] ${role} "${nameOf(el)}"`;
+    const name = nameOf(el);
+    const guessed = name ? '' : guessName(el);
+    let line = `[${opts.prefix}${el.dataset.fl}] ${role} "${name || guessed}"${guessed ? ' (name guessed from nearby text: use its ref)' : ''}`;
     if (tag === 'input' || tag === 'textarea') {
       if (input.type === 'checkbox' || input.type === 'radio') line += input.checked ? ' (checked)' : ' (unchecked)';
       // A field Rocketwright filled with a password or code never shows its value, even turned into plain text.
