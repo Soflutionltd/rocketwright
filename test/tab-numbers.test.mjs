@@ -1,4 +1,4 @@
-// Tab numbers: from each tab's place, as the user sees it, the browsers one after another, with no gap.
+// Tab numbers: each tab's place in its window, from left to right, as the user counts it. Every window starts at 1.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -7,45 +7,59 @@ import { join } from 'node:path';
 import { TabNumbers } from '../dist/tab-numbers.js';
 
 const plain = (changed) => Object.fromEntries([...changed].map(([k, v]) => [k, v]));
+const tabs = (window, ...ids) => ids.map((tabId) => ({ tabId, window }));
 
-test('numbers follow the tabs order, the browsers one after another, with no gap', () => {
+test('each window counts its tabs from 1, left to right, whatever the other windows and browsers hold', () => {
   const reg = new TabNumbers(null);
-  assert.deepEqual(plain(reg.sync('A', [10, 11, 12])), { A: { 10: 1, 11: 2, 12: 3 } });
-  // Another browser continues the numbering: "tab 4" is in browser B only.
-  assert.deepEqual(plain(reg.sync('B', [7, 8])), { B: { 7: 4, 8: 5 } });
-  assert.deepEqual(reg.find(4), { instance: 'B', tabId: 7 });
-  // Tab 11 of A closes: the tabs after it move up one, in A and in B.
-  assert.deepEqual(plain(reg.sync('A', [10, 12])), { A: { 10: 1, 12: 2 }, B: { 7: 3, 8: 4 } });
-  assert.equal(reg.find(5), undefined);
+  // A browser with two windows: the second starts at 1 again (its 5th tab is 5, not 5 + the first window's tabs).
+  assert.deepEqual(plain(reg.sync('A', [...tabs(1, 10, 11, 12), ...tabs(2, 20, 21, 22, 23, 24)])), { A: { 10: 1, 11: 2, 12: 3, 20: 1, 21: 2, 22: 3, 23: 4, 24: 5 } });
+  // Another browser does not move them, and starts at 1 too.
+  assert.deepEqual(plain(reg.sync('B', tabs(7, 70, 71))), { B: { 70: 1, 71: 2 } });
+  // A number is held once per window: all of them are found, browser by browser.
+  assert.deepEqual(reg.findAll(2), [{ instance: 'A', tabId: 11 }, { instance: 'A', tabId: 21 }, { instance: 'B', tabId: 71 }]);
+  assert.deepEqual(reg.findAll(5), [{ instance: 'A', tabId: 24 }]);
+  assert.deepEqual(reg.findAll(6), []);
+  // Tab 11 closes: only the tabs after it in its window move up.
+  assert.deepEqual(plain(reg.sync('A', [...tabs(1, 10, 12), ...tabs(2, 20, 21, 22, 23, 24)])), { A: { 10: 1, 12: 2, 20: 1, 21: 2, 22: 3, 23: 4, 24: 5 } });
   assert.equal(reg.numberOf('A', 12), 2);
-  // A tab dragged to the front takes number 1; nothing that did not change is sent again.
-  assert.deepEqual(plain(reg.sync('A', [12, 10])), { A: { 12: 1, 10: 2 } });
-  assert.deepEqual(plain(reg.sync('A', [12, 10])), {});
+  // Nothing that did not change is sent again.
+  assert.deepEqual(plain(reg.sync('A', [...tabs(1, 10, 12), ...tabs(2, 20, 21, 22, 23, 24)])), {});
+  // A tab dragged to the front of its window takes number 1.
+  assert.deepEqual(plain(reg.sync('B', tabs(7, 71, 70))), { B: { 71: 1, 70: 2 } });
 });
 
-test('a browser that left frees its numbers, the browsers after it move up', () => {
+test('a browser that left frees its numbers, the others keep theirs', () => {
   const reg = new TabNumbers(null);
-  reg.sync('A', [1, 2]);
-  reg.sync('B', [5]);
-  assert.deepEqual(plain(reg.drop('A')), { B: { 5: 1 } });
+  reg.sync('A', tabs(1, 1, 2));
+  reg.sync('B', tabs(9, 5));
   assert.deepEqual(plain(reg.drop('A')), {});
-  // Back, it comes first again: the order of the browsers stays.
-  assert.deepEqual(plain(reg.sync('A', [3])), { A: { 3: 1 }, B: { 5: 2 } });
+  assert.deepEqual(reg.findAll(1), [{ instance: 'B', tabId: 5 }]);
+  assert.deepEqual(plain(reg.drop('A')), {});
+  assert.deepEqual(plain(reg.sync('A', tabs(1, 3))), { A: { 3: 1 } });
+  // Listed in the order the browsers first came.
+  assert.deepEqual(reg.findAll(1), [{ instance: 'A', tabId: 3 }, { instance: 'B', tabId: 5 }]);
 });
 
 test('the order of the browsers survives a relay restart, read from the numbers of 2.11.0 too', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rocketwright-numbers-'));
   const file = join(dir, 'tab-numbers.json');
   const reg = new TabNumbers(file);
-  reg.sync('B', [9]);
-  reg.sync('A', [5]);
+  reg.sync('B', tabs(1, 9));
+  reg.sync('A', tabs(1, 5));
   assert.match(readFileSync(file, 'utf8'), /"order":\["B","A"\]/);
   const again = new TabNumbers(file);
-  assert.deepEqual(plain(again.sync('A', [5])), { A: { 5: 1 } });
-  assert.deepEqual(plain(again.sync('B', [9])), { B: { 9: 1 }, A: { 5: 2 } });
+  again.sync('A', tabs(1, 5));
+  again.sync('B', tabs(1, 9));
+  assert.deepEqual(again.findAll(1), [{ instance: 'B', tabId: 9 }, { instance: 'A', tabId: 5 }]);
   // 2.11.0 kept a number per tab: the browser with the smallest numbers comes first.
   writeFileSync(file, JSON.stringify({ entries: [{ n: 30, instance: 'X' }, { n: 2, instance: 'Y' }, { n: 40, instance: 'X' }] }));
   const old = new TabNumbers(file);
-  old.sync('X', [1]);
-  assert.deepEqual(plain(old.sync('Y', [2])), { Y: { 2: 1 }, X: { 1: 2 } });
+  old.sync('X', tabs(1, 1));
+  old.sync('Y', tabs(1, 2));
+  assert.deepEqual(old.findAll(1), [{ instance: 'Y', tabId: 2 }, { instance: 'X', tabId: 1 }]);
+});
+
+test('a tab sent without its window (an extension before 2.12.3): the browser counts as one window', () => {
+  const reg = new TabNumbers(null);
+  assert.deepEqual(plain(reg.sync('A', [{ tabId: 1 }, { tabId: 2 }])), { A: { 1: 1, 2: 2 } });
 });

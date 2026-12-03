@@ -109,7 +109,7 @@ test('each tab has a name of its own in its browser, the user can change it, and
   await b.close();
 });
 
-test('each tab has its place as number, shown on its badge, and fl_adopt takes a tab by its number', async () => {
+test('each tab has its place in its window as number, shown on its badge, and fl_adopt takes a tab by its number', async () => {
   const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
   const a = await ctx.newPage();
   await a.goto(site.url + '/search?num=1');
@@ -120,12 +120,12 @@ test('each tab has its place as number, shown on its badge, and fl_adopt takes a
       const { tabNumbers = {} } = await chrome.storage.session.get('tabNumbers');
       const tabs = await chrome.tabs.query({});
       const byUrl = (part) => tabs.find((t) => t.url.includes(part));
-      return { a: tabNumbers[byUrl('num=1').id], b: tabNumbers[byUrl('num=2').id], all: Object.values(tabNumbers), idA: byUrl('num=1').id };
+      // Its place in its window, from the left: what the user counts.
+      const placed = tabs.every((t) => tabNumbers[t.id] === t.index + 1);
+      return { a: tabNumbers[byUrl('num=1').id], b: tabNumbers[byUrl('num=2').id], placed, idA: byUrl('num=1').id };
     });
-    return got.a && got.b ? got : null;
+    return got.a && got.b && got.placed ? got : null;
   });
-  assert.equal(numbers.b, numbers.a + 1, 'the next tab has the next number');
-  assert.deepEqual([...numbers.all].sort((x, y) => x - y), numbers.all.map((_, i) => i + 1), 'no gap');
   // The badge shows the tab's number, the tooltip the whole address.
   await waitFor(async () => (await sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), numbers.idA)) === String(numbers.a));
   assert.match(await sw.evaluate((id) => chrome.action.getTitle({ tabId: id }), numbers.idA), new RegExp(`^Rocketwright: .* › window \\d+ › tab ${numbers.a}$`));
@@ -133,7 +133,12 @@ test('each tab has its place as number, shown on its badge, and fl_adopt takes a
   assert.match(listed, new RegExp(`^  tab ${numbers.a} #\\d+ .*num=|^  tab ${numbers.a} #\\d+ "[^"]+" window W\\d+`, 'm'));
   assert.match(listed, /fl_adopt \{number:<tab number>\}/);
   // A browser or a window given with the number must be where the tab is: else nothing is taken.
-  await assert.rejects(mcp.call('fl_adopt', { number: numbers.a, window: '99' }), new RegExp(`Tab ${numbers.a} is in chromium, window \\d+ .*not in window 99: nothing was taken`));
+  await assert.rejects(mcp.call('fl_adopt', { number: numbers.a, window: '99' }), new RegExp(`No tab ${numbers.a} in window 99: nothing was taken`));
+  // Every window counts from 1: a number held in two windows is refused without its window, the windows listed.
+  const other = await sw.evaluate(async (url) => (await chrome.windows.create({ url, focused: false })).id, site.url + '/search?num=3');
+  await waitFor(async () => /Tab 1 is in \d+ windows/.test(await mcp.call('fl_adopt', { number: 1 }).catch((e) => e.message)));
+  await assert.rejects(mcp.call('fl_adopt', { number: 1 }), /Tab 1 is in \d+ windows \(each window counts its tabs from 1\): chromium, window \d+.*Nothing was taken: give window/);
+  await sw.evaluate((id) => chrome.windows.remove(id), other);
   await assert.rejects(mcp.call('fl_adopt', { number: 9999 }), /No open tab has number 9999/);
   await assert.rejects(mcp.call('fl_adopt', { url: '/search', window: '1' }), /window goes with number only/);
   const win = await sw.evaluate(async (id) => { const t = await chrome.tabs.get(id); return (await windowNames()).find((w) => w.id === t.windowId).key.slice(1); }, numbers.idA);

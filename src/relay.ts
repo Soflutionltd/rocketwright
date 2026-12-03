@@ -362,8 +362,8 @@ class ExtensionBridge {
       }
       case 'attached': return this.keepOnly(Array.isArray(m.tabIds) ? m.tabIds.map(Number) : []);
       case 'tabs': {
-        // Every open tab of this browser in its order (2.11.0 on): the tabs of all the browsers are numbered from their place.
-        const open = Array.isArray(m.tabs) ? m.tabs.map((t: { tabId?: unknown }) => Number(t?.tabId)) : [];
+        // Every open tab of this browser in its order, with its window (2.12.3 on): each is numbered from its place in its window.
+        const open = Array.isArray(m.tabs) ? m.tabs.map((t: { tabId?: unknown; window?: unknown }) => ({ tabId: Number(t?.tabId), window: Number.isInteger(t?.window) ? Number(t.window) : undefined })) : [];
         this.relay.sendTabNumbers(this.relay.tabNumbers.sync(this.instance, open));
         return;
       }
@@ -998,10 +998,11 @@ export class ExtensionRelay {
         }
       }
       case 'tabNumber': {
-        // Which browser holds tab number n now, and its tab id there: the number alone names a tab.
-        const held = this.tabNumbers.find(Number(p.n));
-        const bridge = held && [...this.bridges.values()].find((b) => b.instance === held.instance && (b.connected || b.reconnecting));
-        return held && bridge ? { key: bridge.key, tabId: held.tabId } : null;
+        // Every tab that holds number n now (one per window), with its browser: the caller tells them apart by window.
+        return this.tabNumbers.findAll(Number(p.n)).flatMap((held) => {
+          const bridge = [...this.bridges.values()].find((b) => b.instance === held.instance && (b.connected || b.reconnecting));
+          return bridge ? [{ key: bridge.key, tabId: held.tabId }] : [];
+        });
       }
       case 'tabs': {
         const bridge = this.bridgeFor(p.key);

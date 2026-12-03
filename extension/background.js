@@ -93,7 +93,7 @@ function sendTabsSoon() {
     const rank = (t) => place.get(t.windowId) ?? Infinity;
     const tabs = (await chrome.tabs.query({}))
       .sort((a, b) => rank(a) - rank(b) || a.windowId - b.windowId || a.index - b.index)
-      .map((t) => ({ tabId: t.id }));
+      .map((t) => ({ tabId: t.id, window: t.windowId }));
     send({ type: 'tabs', tabs });
   }, 300);
 }

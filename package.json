@@ -1,6 +1,6 @@
 {
   "name": "rocketwright",
-  "version": "2.12.2",
+  "version": "2.12.3",
   "description": "Browser automation MCP server for AI agents: drive a real Chromium browser live, record a flow once, replay it without an LLM, or replay the site's own API call.",
   "type": "module",
   "bin": {

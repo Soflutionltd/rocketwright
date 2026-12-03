@@ -965,32 +965,45 @@ export async function adoptTabById(tabId: number, browserName?: string): Promise
 }
 
 /**
- * A tab of the user's browsers taken by its number ("tab 47", on the extension's badge and in its popup): unique across
- * all the browsers, so the number alone finds it. A browser or window given with it must be where the tab is, else
- * nothing is taken: the user said one thing and meant another.
+ * A tab of the user's browsers taken by its number ("tab 34", on the extension's badge and in its popup): its place in
+ * its window, from left to right. Every window has a tab 1, so the number names one tab only with the browser and
+ * window it is in; when several tabs could be meant, nothing is taken and the answer lists them.
  */
 export async function adoptTabByNumber(n: number, browserName?: string, windowWanted?: string): Promise<string> {
   const relay = getRelayClient();
   if (!relay) throw new Error('Tab numbers name tabs of the user\'s browsers, and the extension relay is turned off (ROCKETWRIGHT_RELAY=off).');
   await relay.ensure();
-  const held = await relay.request('tabNumber', { n }, 5000).catch(() => null) as { key?: string; tabId?: number } | null;
-  if (!held?.key || typeof held.tabId !== 'number') {
-    throw new Error(`No open tab has number ${n}: closed, or its browser is not connected (or its Rocketwright extension is older than 2.11.0). The user sees each tab's number on the extension's badge and in its popup; fl_tabs all:true lists them.`);
+  const held = await relay.request('tabNumber', { n }, 5000).catch(() => null) as { key?: string; tabId?: number }[] | null;
+  let found = (Array.isArray(held) ? held : []).filter((h): h is { key: string; tabId: number } => !!h.key && typeof h.tabId === 'number');
+  if (!found.length) {
+    throw new Error(`No open tab has number ${n}: no window has that many tabs, or its browser is not connected (or its Rocketwright extension is older than 2.11.0). The user sees each tab's number on the extension's badge and in its popup; fl_tabs all:true lists them.`);
   }
   if (browserName) {
     const asked = relay.find(browserName);
-    if (asked?.key !== held.key) throw new Error(`Tab ${n} is in ${held.key}, not in ${browserName}: nothing was taken. Ask the user which tab they mean.`);
+    found = found.filter((h) => h.key === asked?.key);
+    if (!found.length) throw new Error(`No tab ${n} in ${browserName}: nothing was taken. Ask the user which tab they mean.`);
   }
+  // Each tab with its window, to tell them apart and to name them.
+  const listed = new Map<string, ListedTab[]>();
+  for (const key of new Set(found.map((h) => h.key))) {
+    const all = await relay.request('tabs', { key }, 5000).catch(() => null) as ListedTab[] | null;
+    listed.set(key, Array.isArray(all) ? all : []);
+  }
+  const tabOf = (h: { key: string; tabId: number }) => listed.get(h.key)?.find((t) => t.id === h.tabId);
   if (windowWanted) {
-    const listed = await relay.request('tabs', { key: held.key }, 5000).catch(() => null) as ListedTab[] | null;
-    const tab = Array.isArray(listed) ? listed.find((t) => t.id === held.tabId) : undefined;
     const w = windowWanted.trim();
     const wanted = /^\d+$/.test(w) ? `W${w}` : w;
-    if (tab && !inWindow(tab, wanted)) {
-      throw new Error(`Tab ${n} is in ${held.key}, ${tab.windowKey ? windowWords(tab.windowKey, tab.windowName) : 'another window'}, not in window ${w}: nothing was taken. Ask the user which tab they mean.`);
-    }
+    found = found.filter((h) => { const t = tabOf(h); return !!t && inWindow(t, wanted); });
+    if (!found.length) throw new Error(`No tab ${n} in window ${w}${browserName ? ` of ${browserName}` : ''}: nothing was taken. Ask the user which tab they mean.`);
   }
-  return adoptTabById(held.tabId, held.key);
+  if (found.length > 1) {
+    const which = found.map((h) => {
+      const t = tabOf(h);
+      return `${h.key}, ${t?.windowKey ? windowWords(t.windowKey, t.windowName) : 'a window'}${t?.title ? `: "${t.title.slice(0, 60)}"` : ''}`;
+    });
+    throw new Error(`Tab ${n} is in ${found.length} windows (each window counts its tabs from 1): ${which.join('; ')}. Nothing was taken: give window (and browser if needed), or ask the user which one they mean.`);
+  }
+  return adoptTabById(found[0]!.tabId, found[0]!.key);
 }
 
 /**

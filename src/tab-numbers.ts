@@ -1,19 +1,22 @@
-// Tab numbers: each tab of every connected browser gets a number ("tab 47") from its place, as the user sees it:
-// the browsers one after another, each browser window by window (W1, W2...), each window from left to right. The
-// numbers follow one another with no gap, and the badge of a tab always shows the number agents take it by. A tab
-// opened, closed or moved renumbers the tabs after it. The relay gives them, the only one that sees every browser,
-// and keeps the order of the browsers in ~/.rocketwright/tab-numbers.json so that it stays the same after a restart.
+// Tab numbers: each tab gets its place in its window, as the user sees it, from left to right: the first tab of every
+// window is 1, the last of a window of 34 tabs is 34, whatever the other windows and browsers hold. The badge of a tab
+// shows it; a tab opened, closed or moved renumbers the tabs after it in its window. A number alone can name several
+// tabs (tab 3 of each window): an agent then says which window, and is refused rather than given a guess. The relay
+// gives them, and keeps the order of the browsers in ~/.rocketwright/tab-numbers.json, the order it lists them in.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 /** The numbers of the tabs of one browser, by tab id. */
 export type Numbers = Record<number, number>;
 
+/** An open tab of a browser and the window it is in (the browser's window id). */
+export interface OpenTab { tabId: number; window?: number }
+
 export class TabNumbers {
   /** The browser profiles (the extensions' instance ids), in the order they first connected. */
   private order: string[] = [];
-  /** The open tabs of each connected browser, by tab id, in their order in the browser. */
-  private open = new Map<string, number[]>();
+  /** The open tabs of each connected browser, in their order in the browser (window by window), with their window. */
+  private open = new Map<string, OpenTab[]>();
   private given = new Map<string, Numbers>();
 
   constructor(private readonly file: string | null, private readonly onSaveError: (e: Error) => void = () => {}) {
@@ -37,12 +40,13 @@ export class TabNumbers {
    * The open tabs of one browser, in their order (window by window, left to right): every browser is numbered again,
    * and the browsers whose numbers changed are answered with all their numbers.
    */
-  sync(instance: string, tabIds: number[]): Map<string, Numbers> {
+  sync(instance: string, tabs: OpenTab[]): Map<string, Numbers> {
     if (!this.order.includes(instance)) {
       this.order.push(instance);
       this.save();
     }
-    this.open.set(instance, [...new Set(tabIds.filter((id) => Number.isInteger(id)))]);
+    const seen = new Set<number>();
+    this.open.set(instance, tabs.filter((t) => Number.isInteger(t.tabId) && !seen.has(t.tabId) && seen.add(t.tabId)));
     return this.renumber();
   }
 
@@ -53,12 +57,13 @@ export class TabNumbers {
     return this.renumber();
   }
 
-  /** Who holds a number now: the browser profile and the tab id, or undefined when no open tab has it. */
-  find(n: number): { instance: string; tabId: number } | undefined {
-    for (const [instance, numbers] of this.given) {
-      for (const [tabId, held] of Object.entries(numbers)) if (held === n) return { instance, tabId: Number(tabId) };
+  /** Every open tab that holds a number now (one per window at most), browser by browser: profile and tab id. */
+  findAll(n: number): { instance: string; tabId: number }[] {
+    const found: { instance: string; tabId: number }[] = [];
+    for (const instance of this.order) {
+      for (const [tabId, held] of Object.entries(this.given.get(instance) ?? {})) if (held === n) found.push({ instance, tabId: Number(tabId) });
     }
-    return undefined;
+    return found;
   }
 
   /** The number of a tab of a browser profile, if it has one. */
@@ -68,14 +73,19 @@ export class TabNumbers {
 
   private renumber(): Map<string, Numbers> {
     const changed = new Map<string, Numbers>();
-    let n = 0;
     for (const instance of this.order) {
       const tabs = this.open.get(instance);
       if (!tabs) continue;
       const numbers: Numbers = {};
-      for (const tabId of tabs) numbers[tabId] = ++n;
+      // From 1 again in each window.
+      const inWindow = new Map<unknown, number>();
+      for (const t of tabs) {
+        const n = (inWindow.get(t.window) ?? 0) + 1;
+        inWindow.set(t.window, n);
+        numbers[t.tabId] = n;
+      }
       const before = this.given.get(instance);
-      const same = before && Object.keys(before).length === tabs.length && tabs.every((id) => before[id] === numbers[id]);
+      const same = before && Object.keys(before).length === tabs.length && tabs.every((t) => before[t.tabId] === numbers[t.tabId]);
       if (same) continue;
       this.given.set(instance, numbers);
       changed.set(instance, numbers);
