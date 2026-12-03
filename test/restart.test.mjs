@@ -64,7 +64,7 @@ test('fl_open, then fl_act three times on the same tab, with Rocketwright restar
   await assert.rejects(next.call('fl_act', { tab, actions: [{ do: 'eval', js: '1' }], snapshot: false }, from('conv-b')), new RegExp(`Tab ${tab} not found`));
   // Its conversation calls again: the tab is taken back under its id, then driven as before, call after call.
   const again = await next.call('fl_act', { tab, actions: [{ do: 'eval', js: 'location.search' }], snapshot: false }, from('conv-a'));
-  assert.match(again, new RegExp(`^Rocketwright restarted since your last call: tab ${tab} was taken back as they were\\.`));
+  assert.match(again, new RegExp(`^Rocketwright restarted since your last call: tab ${tab} was taken back as it was\\.`));
   assert.match(again, /-> "\?restart=1"/);
   assert.match(await next.call('fl_act', { tab, actions: [{ do: 'goto', url: site.url + '/search?restart=2' }], snapshot: false }, from('conv-a')), /restart=2/);
   assert.match(await next.call('fl_act', { tab, actions: [{ do: 'eval', js: 'location.search' }], snapshot: false }, from('conv-a')), /-> "\?restart=2"/);

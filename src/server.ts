@@ -37,7 +37,7 @@ const text = (t: string): ToolResult => ({ content: [{ type: 'text', text: t }] 
 const guard = <A>(fn: (a: A) => Promise<string>) => async (a: A): Promise<ToolResult> => {
   // Rocketwright restarted (its hub reloaded it): this conversation's tabs are taken back first, under their ids.
   const back = await resumeMine().catch(() => []);
-  const told = back.length ? `Rocketwright restarted since your last call: ${back.length > 1 ? `tabs ${back.join(', ')} were` : `tab ${back[0]} was`} taken back as they were.\n` : '';
+  const told = back.length ? `Rocketwright restarted since your last call: ${back.length > 1 ? `tabs ${back.join(', ')} were taken back as they were` : `tab ${back[0]} was taken back as it was`}.\n` : '';
   try {
     return text(redact(told + await fn(a)));
   } catch (e) {
