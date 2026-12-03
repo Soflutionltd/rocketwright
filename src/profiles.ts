@@ -144,6 +144,11 @@ export function profileReadProblems(): string[] {
   return [...unreadable].map(([dir, code]) => `${dir} (${code})`);
 }
 
+/** The data folders the last profile read could not open (a sandbox hides them). */
+export function unreadableDataDirs(): string[] {
+  return [...unreadable.keys()];
+}
+
 /** Every profile of every installed browser, with the name the user gave it. */
 export function localProfiles(): LocalProfile[] {
   const out: LocalProfile[] = [];

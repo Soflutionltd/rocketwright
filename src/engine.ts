@@ -14,8 +14,7 @@ import { recorder } from './recorder.js';
 import { conversationById, conversationLine, currentConversation, LOCAL, runAs, type Conversation } from './conversation.js';
 import type { DesktopStep } from './desktop.js';
 import { holdsState } from './hub.js';
-import { activateProcess, profileOf, stepOfFrameUrl, type HumanStep } from './human-step.js';
-import { lockPid } from './profiles.js';
+import { activateProcess, browserProcess, stepOfFrameUrl, type HumanStep } from './human-step.js';
 import { browserDownloads, checkFilename, downloadFolder, freePath, mimeOf, placeFile, removeBrowserDownload, savedWords, waitForBrowserDownload, type BrowserDownload, type SavedFile } from './downloads.js';
 
 export type ActionKind =
@@ -535,10 +534,8 @@ export async function showPage(page: Page): Promise<string> {
   const problems: string[] = [];
   if (!done.active) problems.push('the browser did not make it the active tab');
   if (done.minimized) problems.push('its window is still in the Dock');
-  const info = relay.find(s.browser);
-  const profile = profileOf(s.browser, info?.profile || '');
-  const pid = profile ? lockPid(profile.dataDir) : null;
-  const app = pid ? await activateProcess(pid) : `the app of ${s.browser} was not found among this computer's browser profiles`;
+  const found = await browserProcess(s.browser, relay.find(s.browser)?.profile || '');
+  const app = 'pid' in found ? await activateProcess(found.pid) : found.why;
   if (app) problems.push(`the app was not brought to the front: ${app}`);
   if (done.windowKey) {
     s.window = done.windowKey;

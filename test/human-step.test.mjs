@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { stepOfFrameUrl, profileOf, activateProcess } = await import('../dist/human-step.js');
+const { stepOfFrameUrl, profileOf, activateProcess, browserProcess } = await import('../dist/human-step.js');
 
 test('CAPTCHA and bank check frames are recognised, invisible widgets and ordinary frames are not', () => {
   const kind = (u) => stepOfFrameUrl(u)?.kind ?? null;
@@ -50,7 +50,7 @@ test('no process, no activation', async () => {
 
 const onMac = process.platform === 'darwin' ? {} : { skip: 'macOS only' };
 
-test('the macOS helper does its two commands and nothing else', onMac, async () => {
+test('the macOS helper does its three commands and nothing else', onMac, async () => {
   const { macosApps } = await import('../dist/macos-apps.js');
   // A process that cannot exist: answered, nothing brought forward.
   assert.equal(await macosApps('activate', '2147483646'), 'gone');
@@ -59,4 +59,17 @@ test('the macOS helper does its two commands and nothing else', onMac, async () 
   // Only Chrome for Testing may be quit.
   await assert.rejects(macosApps('quit', 'com.apple.finder'), /limited to: com\.google\.chrome\.for\.testing/);
   await assert.rejects(macosApps(/** @type {any} */ ('osascript'), 'x'), /unknown command/);
+  // An instance is found by the data folder it was started with: Finder runs with the default one.
+  const { execFileSync } = await import('node:child_process');
+  const finder = execFileSync('pgrep', ['-x', 'Finder'], { encoding: 'utf8' }).trim().split('\n')[0];
+  assert.equal(await macosApps('instance', ['Finder', '-']), finder);
+  assert.equal(await macosApps('instance', ['Finder', '/no/such/folder']), 'none');
+  assert.equal(await macosApps('instance', ['No Such App', '-']), 'none');
+  await assert.rejects(macosApps('instance', ['', '-']), /app name/);
+});
+
+test('a browser key that names no browser here says so', async () => {
+  const found = await browserProcess('nobrand-nobody', '');
+  assert.ok('why' in found);
+  assert.match(found.why, /not found among this computer's browser profiles/);
 });
