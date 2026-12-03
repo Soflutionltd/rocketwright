@@ -78,3 +78,18 @@ test('a file downloaded with "ask where to save" on arrives where asked, without
   assert.match(clicked, new RegExp(`downloaded by the page \\(no download step\\): ${join(env.ROCKETWRIGHT_DOWNLOADS, 'report.bin').replace(/[.]/g, '\\.')} \\(12 B`));
   assert.equal(readFileSync(join(env.ROCKETWRIGHT_DOWNLOADS, 'report.bin'), 'utf8'), 'FILE-CONTENT');
 });
+
+test('downloadAll: the rows of a list that match, each file where asked, listed in the answer', async () => {
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: `${site.url}/invoices`, browser: 'chromium', newTab: true, evenIfSiteOpen: true, text: 0 }))[1];
+  const dir = mkdtempSync(join(tmpdir(), 'rocketwright-all-'));
+  const out = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'downloadAll', rows: 'table tbody tr', match: '/2025', dir }] });
+  assert.match(out, /#0 downloadAll: 2 file\(s\) from 2 row\(s\) matching \/\/2025\/i, of 4 row\(s\)/);
+  assert.match(out, /FA-0201\.pdf \(\d+ B, application\/pdf\)  <- row 2: FA-0201/);
+  assert.deepEqual(readdirSync(dir).sort(), ['FA-0201.pdf', 'FA-0202.pdf']);
+  assert.equal(readFileSync(join(dir, 'FA-0202.pdf'), 'utf8'), '%PDF FA-0202');
+  // At most max files.
+  const capped = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'downloadAll', rows: 'table tbody tr', max: 1, dir }] });
+  assert.match(capped, /1 file\(s\) from 1 row\(s\) matching, of 4 row\(s\); stopped at max 1/);
+  // A key of another action is refused, nothing is run.
+  assert.match(await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'click', selector: 'a', match: '2025' }] }), /rows, match and max go with downloadAll only/);
+});

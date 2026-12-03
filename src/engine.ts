@@ -20,7 +20,7 @@ import { lockPid } from './profiles.js';
 import { browserDownloads, CANCELLED, checkFilename, downloadFolder, freePath, mimeOf, placeFile, removeBrowserDownload, savedWords, waitForBrowserDownload, type BrowserDownload, type SavedFile } from './downloads.js';
 
 export type ActionKind =
-  | 'click' | 'dblclick' | 'hover' | 'drag' | 'fill' | 'type' | 'select' | 'check' | 'uncheck' | 'press' | 'download' | 'upload'
+  | 'click' | 'dblclick' | 'hover' | 'drag' | 'fill' | 'type' | 'select' | 'check' | 'uncheck' | 'press' | 'download' | 'downloadAll' | 'upload'
   | 'goto' | 'back' | 'wait' | 'scroll' | 'eval' | 'request' | 'mouse' | 'dialog' | 'resize' | 'login' | 'desktop';
 
 export interface Action {
@@ -56,6 +56,10 @@ export interface Action {
   /** download: the folder to save the file in (default ~/Downloads/Rocketwright), and its new name. */
   dir?: string;
   filename?: string;
+  /** downloadAll: the rows of the list (a CSS selector), the text a row must match (a regex), and how many files at most. */
+  rows?: string;
+  match?: string;
+  max?: number;
   /** eval: the embedded frame to run in, "f1" (as refs name it) or part of its address. */
   frame?: string;
   /** false: the next step goes on at once after this action, without waiting for what it loads. */
@@ -1641,6 +1645,62 @@ async function downloadBy(page: Page, loc: Locator, dir?: string, filename?: str
   }
 }
 
+/** Words that name a download link or button, in the languages of the sites agents fetch invoices from. */
+const DOWNLOAD_WORDS = /t[ée]l[ée]charg|download|pdf|facture|invoice|re[çc]u|receipt|rechnung|factura|fattura/i;
+
+/** The element of a row that downloads its file: the one named like a download, else the row's only link or button. */
+async function downloadButtonIn(row: Locator): Promise<Locator | string> {
+  const all = row.locator('a[href], button, [role="button"]');
+  const count = await all.count();
+  if (!count) return 'no link or button in it';
+  const named: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const words = await all.nth(i).evaluate((el) => [el.textContent, el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('href'), el.getAttribute('download')].join(' '), undefined, { timeout: 2000 }).catch(() => '');
+    if (DOWNLOAD_WORDS.test(words)) named.push(i);
+  }
+  if (named.length) return all.nth(named[0]!);
+  if (count === 1) return all.first();
+  return `${count} links or buttons and none named like a download: give selector, the one to click inside each row`;
+}
+
+/**
+ * Every row of a list (a table of invoices) whose text matches: the download link of each clicked, one after another,
+ * each file saved in dir under the name the site gives. A row that fails is told and the next one is tried.
+ */
+async function downloadAllRows(page: Page, a: Action): Promise<string[]> {
+  if (!a.rows) throw new Error('downloadAll needs rows: a CSS selector of the list\'s rows, e.g. "table tbody tr".');
+  let filter: RegExp | null = null;
+  if (a.match) {
+    try { filter = new RegExp(a.match, 'i'); } catch (e) { throw new Error(`match is not a valid regular expression: ${(e as Error).message}`); }
+  }
+  const max = Math.min(Math.max(Math.floor(a.max ?? 100), 1), 500);
+  await downloadFolder(a.dir);
+  const rows = page.locator(a.rows);
+  const total = await rows.count();
+  if (!total) throw new Error(`no row matches rows "${a.rows}".`);
+  const short = (t: string) => (t.length > 80 ? `${t.slice(0, 77)}...` : t);
+  const saved: string[] = [];
+  const failed: string[] = [];
+  let matched = 0;
+  let stopped = false;
+  for (let i = 0; i < total; i++) {
+    const row = rows.nth(i);
+    const text = (await row.innerText({ timeout: 3000 }).catch(() => '')).replace(/\s+/g, ' ').trim();
+    if (filter && !filter.test(text)) continue;
+    if (saved.length + failed.length >= max) { stopped = true; break; }
+    matched++;
+    const target = a.selector ? row.locator(a.selector).first() : await downloadButtonIn(row);
+    if (typeof target === 'string') { failed.push(`row ${i + 1} (${short(text)}): ${target}`); continue; }
+    try {
+      saved.push(`${savedWords(await downloadBy(page, target, a.dir))}  <- row ${i + 1}: ${short(text)}`);
+    } catch (e) {
+      failed.push(`row ${i + 1} (${short(text)}): ${(e as Error).message.split('\n')[0]}`);
+    }
+  }
+  const head = `downloadAll: ${saved.length} file(s) from ${matched} row(s) matching${filter ? ` /${a.match}/i` : ''}, of ${total} row(s)${stopped ? `; stopped at max ${max}` : ''}`;
+  return [head, ...saved.map((l) => `  ${l}`), ...failed.map((l) => `  FAILED ${l}`)];
+}
+
 /** What waitForTakenFile throws when the page sent no file: the browser's downloads may have it. */
 const NO_FILE = 'no file taken from the page';
 
@@ -2051,7 +2111,13 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
       // A click may have led to a site outside the user's list: stop there, read nothing.
       assertAllowed(page.url());
       if (a.frame && a.do !== 'eval') throw new Error('frame goes with eval only (an element in a frame is targeted by its ref, f1:e3).');
-      if ((a.dir || a.filename) && a.do !== 'download') throw new Error('dir and filename go with download only.');
+      if (a.filename && a.do !== 'download') throw new Error('filename goes with download only.');
+      if (a.dir && a.do !== 'download' && a.do !== 'downloadAll') throw new Error('dir goes with download and downloadAll only.');
+      if ((a.rows || a.match || a.max !== undefined) && a.do !== 'downloadAll') throw new Error('rows, match and max go with downloadAll only.');
+      if (a.do === 'downloadAll') {
+        for (const line of await downloadAllRows(page, a)) notes.push(`#${i} ${line}`);
+        continue;
+      }
       const since = Date.now();
       // An explicit wait right after does the waiting itself.
       const settleAfter = changesPage(a) && actions[i + 1]?.do !== 'wait';

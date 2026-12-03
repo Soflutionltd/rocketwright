@@ -66,8 +66,8 @@ const onlyKnownKeys = (what: string, hint: string) => ({
 });
 
 const actionSchema = z.strictObject({
-  do: z.enum(['click', 'dblclick', 'hover', 'drag', 'fill', 'type', 'select', 'check', 'uncheck', 'press', 'download', 'upload', 'goto', 'back', 'wait', 'scroll', 'eval', 'request', 'mouse', 'dialog', 'resize'])
-    .describe('upload: files into a file input, or a button / drop zone that opens the file chooser. mouse: click at x,y (escape hatch for canvas, shadow DOM, extension overlays). dialog: how to answer the NEXT alert/confirm/prompt (default dismiss). resize: viewport width x height.'),
+  do: z.enum(['click', 'dblclick', 'hover', 'drag', 'fill', 'type', 'select', 'check', 'uncheck', 'press', 'download', 'downloadAll', 'upload', 'goto', 'back', 'wait', 'scroll', 'eval', 'request', 'mouse', 'dialog', 'resize'])
+    .describe('downloadAll: every row of a list (rows) whose text matches (match) downloaded, one after another, into dir; the answer lists each file. upload: files into a file input, or a button / drop zone that opens the file chooser. mouse: click at x,y (escape hatch for canvas, shadow DOM, extension overlays). dialog: how to answer the NEXT alert/confirm/prompt (default dismiss). resize: viewport width x height.'),
   ref: z.string().optional().describe('Element ref from the latest snapshot, e.g. e12 or f1:e3. Fastest way to target.'),
   selector: z.string().optional().describe('CSS or Playwright selector.'),
   role: z.string().optional(), name: z.string().optional(),
@@ -90,7 +90,10 @@ const actionSchema = z.strictObject({
   within: z.string().optional().describe('With role / text / label / placeholder / selector: the match closest to this text, e.g. {do:"click", role:"button", name:"Delete", within:"my-token"} clicks Delete in the row of my-token. "dialog": the match inside the open dialog.'),
   state: z.enum(['visible', 'hidden', 'attached', 'detached']).optional().describe('wait with ref / selector / role / label / placeholder / text: until it is visible (default) or hidden (a spinner gone).'),
   network: z.boolean().optional().describe('wait: until the page made no request for half a second.'),
-  dir: z.string().optional().describe('download: the folder to save the file in (absolute or ~/..., created if needed; default ~/Downloads/Rocketwright).'),
+  dir: z.string().optional().describe('download and downloadAll: the folder to save the files in (absolute or ~/..., created if needed; default ~/Downloads/Rocketwright).'),
+  rows: z.string().optional().describe('downloadAll: CSS selector of the list\'s rows, e.g. "table tbody tr". In each row the link or button named like a download (Télécharger, PDF, Facture, Download...) is clicked, or the one selector names inside the row.'),
+  match: z.string().optional().describe('downloadAll: only the rows whose text matches this regex (case ignored), e.g. "2025" for a year, "FA-0012|FA-0013" for numbers, "149,00" for an amount.'),
+  max: z.number().int().optional().describe('downloadAll: at most this many files (default 100, up to 500).'),
   filename: z.string().optional().describe('download: the name to give the file (a name only, no folder; default the name the site gave). An existing file is never replaced: "name (2).ext".'),
   settle: z.boolean().optional().describe('After click, press, select, check, drag, upload, goto or back, the next step waits by itself until the page has loaded what the action asked for (at most 10 s): no pause to add. false: go on at once.'),
   frame: z.string().optional().describe('eval: run in this embedded frame, "f1" as refs name it or part of its address, e.g. an image shown in a frame of another site.'),
