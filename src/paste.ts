@@ -11,7 +11,7 @@ import { config } from './config.js';
 import { domainProblem } from './domains.js';
 import { agentRanJs, beforeSecret, elementByRef, loginRunning, markSecretFilled, pageBrowser, sealSite, withNavigation } from './engine.js';
 import { siteOf } from './login.js';
-import { vaultAllowed, vaultRules } from './fill-policy.js';
+import { sensitiveSite, vaultAllowed, vaultRules } from './fill-policy.js';
 import { hostOf } from './passwords.js';
 import { getRelayClient } from './relay-client.js';
 import { remember } from './secrets.js';
@@ -105,19 +105,22 @@ export async function pasteSecret(page: Page, o: { ref?: string; selector?: stri
   // place to catch the value as it is typed.
   loginRunning(page, true);
   let value = '';
+  // A bank, payment or crypto site: by Rocketwright's own list, or by the user's (the extension's answer says so).
+  let sensitive = sensitiveSite({ domain: siteOf(host), host });
   // The user turned the question off in the extension settings: no click, still in the history.
   let approval = 'confirmed by the user';
   try {
     // A trace or video of this tab is dropped before the user is even asked: it would hold the secret.
     await beforeSecret(page);
-    let answer: { refused?: string; confirmed?: boolean; asked?: boolean };
+    let answer: { refused?: string; confirmed?: boolean; asked?: boolean; sensitive?: boolean };
     try {
-      answer = await relay.request('pastePolicy', { key: where.browser, domain: siteOf(host), host, origin, item: describe(source), source: 'vault', ...(source.kind === '1password' ? { vault: source.vault } : {}), fields: [`into the ${kind} field the page calls "${name}"`] }, 130_000);
+      answer = await relay.request('pastePolicy', { key: where.browser, domain: siteOf(host), host, origin, sensitive, item: describe(source), source: 'vault', ...(source.kind === '1password' ? { vault: source.vault } : {}), fields: [`into the ${kind} field the page calls "${name}"`] }, 130_000);
     } catch (e) {
       if (/Unknown method pastePolicy/.test((e as Error).message)) throw new Error(`Refused: the Rocketwright extension in ${where.browser} is too old to ask before pasting a secret. Reload it to update it.`);
       throw e;
     }
     if (answer.refused || !answer.confirmed) throw new Error(`Refused by the Rocketwright extension in ${where.browser}: ${answer.refused || 'not confirmed by the user'}.`);
+    sensitive ||= answer.sensitive === true;
     if (answer.asked === false) approval = 'not asked (the user turned questions off)';
     value = await reveal(source, host);
     if (!value) throw new Error(`Nothing pasted: ${describe(source)} is empty or missing.`);
@@ -134,7 +137,7 @@ export async function pasteSecret(page: Page, o: { ref?: string; selector?: stri
     loginRunning(page, false);
     await handle.dispose().catch(() => {});
   }
-  const entry = { at: new Date().toISOString(), browser: where.browser, domain: host, pasted: describe(source), field: name, approval };
+  const entry = { at: new Date().toISOString(), browser: where.browser, domain: host, pasted: describe(source), field: name, approval, ...(sensitive ? { sensitive: true } : {}) };
   try {
     mkdirSync(config.home, { recursive: true });
     appendFileSync(join(config.home, 'fill-audit.log'), JSON.stringify(entry) + '\n', { mode: 0o600 });
