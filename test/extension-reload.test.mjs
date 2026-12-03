@@ -15,6 +15,8 @@ const workerOf = (version) => `service-worker-${version}.js`;
 test('the worker file is named after the version, and is the only one', () => {
   const manifest = JSON.parse(read('manifest.json'));
   assert.equal(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version, manifest.version);
+  // The server reports its own number (fl_extension, the relay handshake): it must be the same one.
+  assert.match(readFileSync(new URL('../src/version.ts', import.meta.url), 'utf8'), new RegExp(`^export const VERSION = '${manifest.version.replaceAll('.', '\\.')}';$`, 'm'));
   // A version bump renames the file: forgetting it would leave browsers on the code of the previous version.
   assert.equal(manifest.background.service_worker, workerOf(manifest.version));
   assert.deepEqual(readdirSync(source).filter((f) => /^service-worker.*\.js$/.test(f)), [workerOf(manifest.version)]);
