@@ -1004,7 +1004,7 @@ async function adoptOpenTab(p) {
 const FILL_DEFAULTS = { enabled: true, confirm: false, allDomains: true, domains: [], totp: true, capture: true, askSecrets: true, vaultsAllow: [], vaultsDeny: [], sensitive: 'block', sensitiveSites: [], sensitiveOpen: [] };
 // The first version with the setting above. An extension updated from an older one keeps filling those sites as it
 // did (see onInstalled): only a new installation starts with them blocked.
-const SENSITIVE_SINCE = [2, 9, 0];
+const SENSITIVE_SINCE = [2, 12, 6];
 const CONFIRM_MS = 2 * 60 * 1000;
 const HISTORY_MAX = 200;
 const pendingFills = new Map();

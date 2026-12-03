@@ -423,16 +423,16 @@ test('a bank, payment or crypto site is blocked until the user opens it, asked o
 
   // An extension updated from before the setting keeps filling those sites; a later update or a new installation changes nothing.
   await settings({ confirm: true });
-  await sw.evaluate(() => keepSensitiveSitesOpen({ reason: 'update', previousVersion: '2.8.0' }));
+  await sw.evaluate(() => keepSensitiveSitesOpen({ reason: 'update', previousVersion: '2.12.5' }));
   assert.deepEqual(await saved(), { confirm: true, sensitive: 'allow' });
   await sw.evaluate(() => chrome.storage.local.remove('fillSettings'));
   await sw.evaluate(() => keepSensitiveSitesOpen({ reason: 'update', previousVersion: '1.4.0' }));
   assert.deepEqual(await saved(), { sensitive: 'allow' });
   await settings({ sensitive: 'block' });
-  await sw.evaluate(() => keepSensitiveSitesOpen({ reason: 'update', previousVersion: '2.8.0' }));
+  await sw.evaluate(() => keepSensitiveSitesOpen({ reason: 'update', previousVersion: '2.12.5' }));
   assert.deepEqual(await saved(), { sensitive: 'block' });
   await sw.evaluate(() => chrome.storage.local.remove('fillSettings'));
-  for (const details of [{ reason: 'install' }, { reason: 'update', previousVersion: '2.9.0' }, { reason: 'update', previousVersion: '2.10.1' }, { reason: 'update', previousVersion: '3.0.0' }]) {
+  for (const details of [{ reason: 'install' }, { reason: 'update', previousVersion: '2.12.6' }, { reason: 'update', previousVersion: '2.13.1' }, { reason: 'update', previousVersion: '3.0.0' }]) {
     await sw.evaluate((d) => keepSensitiveSitesOpen(d), details);
     assert.equal(await saved(), undefined, JSON.stringify(details));
   }
