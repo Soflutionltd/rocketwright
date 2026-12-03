@@ -14,6 +14,8 @@ The server (npm package `rocketwright`) and the browser extension carry the same
 - **Every tab has a number of its own** (`tab 47`), unique across all your browsers, that stays while the tab is open whatever tabs open, close or move around it; a browser restarted gives its restored tabs their numbers back by their address. The extension's icon shows the number of the tab you are on, and the popup reads `Antoine › Window 1 › Tab 47`, with its sections now titled *Browser*, *Window · 1* and *Tab · 47*. Tell your agent "work in tab 47" (or "Soflution, window 2, tab 47"): `fl_adopt` takes `number`, with `browser` and `window` checked against where the tab really is (a tab elsewhere is refused, never taken). `fl_tabs all:true` and the `Where:` line give the number too.
 - Fixed: a window of a browser you named in the popup was called after Rocketwright's key (`brave-antoine 1`) instead of your name (`Antoine 1`).
 - A tab or window name made of digits only is refused: it would be read as a number.
+- Fixed: an action with a key Rocketwright does not know was run without it, without a word: `{do:"eval", code:"..."}` (instead of `js`) answered `null`. It is now refused before anything runs, the key named (`fl_act` and `fl_desktop`).
+- A click or a download that waits in vain on an element now says why a person could not use it either: hidden, cut off by its container (a result area still loading, 2 px high), covered by another element (with that element named), or disabled. It used to say only `Timeout 8000ms exceeded`.
 
 ## 2.10.0 (2026-12-03)
 

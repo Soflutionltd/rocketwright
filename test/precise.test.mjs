@@ -237,3 +237,16 @@ test('a recorded flow exported as a Playwright Test file, variables from the env
   assert.ok(!spec.includes('parking'), 'the recorded value of a variable stays out of the file');
   await assert.rejects(mcp.call('fl_flow_export', { name: 'no-such-flow' }), /does not exist/);
 });
+
+test('an element that cannot be used says why, and an action with an unknown key is refused before anything runs', async () => {
+  const tab = tabOf(await mcp.call('fl_open', { url: site.url + '/unusable', text: 0 }));
+  const cut = await mcp.call('fl_act', { tab, actions: [{ do: 'click', selector: '#cut' }], snapshot: false });
+  assert.match(cut, /FAILED click: the element cannot be used: it is cut off by its container <div>[^(]*\(\d+ x 2 px\), so it does not show/);
+  const covered = await mcp.call('fl_act', { tab, actions: [{ do: 'click', selector: '#under' }], snapshot: false });
+  assert.match(covered, /FAILED click: the element cannot be used: another element covers it: <div> "Loading"/);
+  // "code" instead of "js": refused with the key named, never run as an empty eval answering null.
+  const wrong = await mcp.call('fl_act', { tab, actions: [{ do: 'eval', code: '1 + 1' }], snapshot: false }).catch((e) => e.message);
+  assert.match(wrong, /Unknown key "code" in an action: nothing was run\. eval takes its code in "js"/);
+  assert.match(await mcp.call('fl_act', { tab, actions: [{ do: 'eval', js: '1 + 1' }], snapshot: false }), /eval -> 2/);
+  await mcp.call('fl_close', { tab });
+});

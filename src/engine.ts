@@ -1480,6 +1480,42 @@ async function unaskedInBrowser(page: Page, known: Set<number> | null, since: nu
 }
 
 /** Whether code parses (never runs it): new Function only compiles its body. */
+/**
+ * Why an element Playwright waited on in vain cannot be clicked or typed into: hidden, cut off by a container
+ * (a result area still 2 px high), covered by another element, or disabled. Empty when nothing is found.
+ */
+async function whyNotUsable(loc: Locator): Promise<string> {
+  return loc.evaluate((el) => {
+    const describe = (n: Element) => {
+      const cls = typeof n.className === 'string' ? n.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
+      const words = ((n as HTMLElement).innerText || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+      return `<${n.tagName.toLowerCase()}${cls ? '.' + cls : ''}>${words ? ` "${words}"` : ''}`;
+    };
+    const style = getComputedStyle(el);
+    const box = el.getBoundingClientRect();
+    if (style.display === 'none' || style.visibility === 'hidden' || box.width === 0 || box.height === 0) return 'it is hidden, not shown on the page';
+    // The part of the element its scrolling or clipping containers let through.
+    let left = box.left, top = box.top, right = box.right, bottom = box.bottom;
+    for (let n = el.parentElement; n; n = n.parentElement) {
+      const s = getComputedStyle(n);
+      if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+      const b = n.getBoundingClientRect();
+      left = Math.max(left, b.left); top = Math.max(top, b.top); right = Math.min(right, b.right); bottom = Math.min(bottom, b.bottom);
+      if (right - left < box.width / 2 || bottom - top < box.height / 2) {
+        return `it is cut off by its container ${describe(n)} (${Math.round(b.width)} x ${Math.round(b.height)} px), so it does not show: often the area is still loading`;
+      }
+    }
+    if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') return 'it is disabled';
+    if (style.pointerEvents === 'none') return 'it does not take clicks (pointer-events: none)';
+    const x = (left + right) / 2, y = (top + bottom) / 2;
+    if (x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight) {
+      const over = document.elementFromPoint(x, y);
+      if (over && over !== el && !el.contains(over)) return `another element covers it: ${describe(over)}`;
+    }
+    return '';
+  }, undefined, { timeout: 2000 }).catch(() => '');
+}
+
 function compiles(code: string): boolean {
   try {
     new Function(`return ${code}`);
@@ -1715,6 +1751,7 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
   for (let i = 0; i < actions.length; i++) {
     const a = actions[i]!;
     recorder.beginAction(page);
+    let acted: Locator | undefined;
     try {
       // A click may have led to a site outside the user's list: stop there, read nothing.
       assertAllowed(page.url());
@@ -1732,6 +1769,7 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
       if (!live) throw new Error('No target given (ref, selector, role, text, label or placeholder).');
       if (a.within && a.ref) throw new Error('within narrows a role, text, label, placeholder or selector target; a ref is already exact.');
       let loc = a.within ? await closestTo(live.loc, a.within) : live.loc.first();
+      acted = loc;
       const seen = seenRefs(page);
       if (a.ref && (await live.loc.count()) === 0) {
         // The site re-rendered the element (common after typing): find it again from its fingerprint.
@@ -1739,6 +1777,7 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
         const again = known ? await resolveTarget(page, known, 3000) : null;
         if (!again) throw new Error(`Ref ${a.ref} is no longer on the page, take a new snapshot.`);
         loc = again;
+        acted = loc;
       }
       const target = await loc.evaluate(describeScript, undefined, { timeout: 3000 }).catch(() => undefined);
       if (target) {
@@ -1771,7 +1810,10 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
       }
       if (r.download) notes.push(`#${i} downloaded -> ${savedWords(r.download)}`);
     } catch (e) {
-      notes.push(`#${i} FAILED ${a.do}: ${(e as Error).message.split('\n')[0]}`);
+      const first = (e as Error).message.split('\n')[0]!;
+      // Playwright only says it waited: say what kept the element from being used, as a person would see it.
+      const why = acted && /Timeout \d+ms exceeded/.test(first) ? await whyNotUsable(acted) : '';
+      notes.push(`#${i} FAILED ${a.do}: ${why ? `the element cannot be used: ${why}. Nothing was done to it; wait for the page to finish, or take a new snapshot. (${first})` : first}`);
       break;
     }
   }

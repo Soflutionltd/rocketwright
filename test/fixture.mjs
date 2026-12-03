@@ -94,6 +94,9 @@ export function startFixture(port = 0) {
           setTimeout(() => { busy.hidden = true; out.textContent = 'all deleted'; }, 700);
         };
       </script>`);
+    if (url.pathname === '/unusable') return html('Result', `<h1>Result</h1>
+      <div id="area" style="position:relative;height:2px;overflow:hidden;margin-top:40px"><button type="button" id="cut" style="position:absolute;top:-30px">Get result</button></div>
+      <div style="position:relative;margin-top:20px"><button type="button" id="under">Save</button><div style="position:absolute;inset:0;background:#fff">Loading</div></div>`);
     if (url.pathname === '/drag') return html('Board', `<h1>Board</h1>
       <div id="todo" class="col" style="min-height:80px;border:1px solid #999"><div id="card" draggable="true" style="padding:8px;background:#eee">Write tests</div></div>
       <div id="done" class="col" style="min-height:80px;border:1px solid #999;margin-top:20px">Done</div>
