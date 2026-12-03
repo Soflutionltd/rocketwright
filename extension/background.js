@@ -51,7 +51,9 @@ async function refreshBadge() {
     const win = w && WINDOW_KEY.test(w.key) ? `window ${w.key.slice(1)}` : '';
     // null: this tab shows the badge of the whole browser again.
     chrome.action.setBadgeText({ tabId: t.id, text: n }).catch(() => {});
-    chrome.action.setTitle({ tabId: t.id, title: n ? `Rocketwright: ${[browser, win, `tab ${n}`].filter(Boolean).join(' › ')}` : null }).catch(() => {});
+    // setTitle takes no null (Chrome throws before the promise): the manifest's title stands for the default.
+    const title = n ? `Rocketwright: ${[browser, win, `tab ${n}`].filter(Boolean).join(' › ')}` : chrome.runtime.getManifest().action.default_title;
+    chrome.action.setTitle({ tabId: t.id, title }).catch(() => {});
   }
   if (recording) {
     chrome.action.setBadgeBackgroundColor({ color: '#E5262B' });
