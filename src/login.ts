@@ -510,7 +510,8 @@ function vaultNote(all: SourceSpec[], searched: Searched, rules: VaultRules): st
   if (rules.allow.length || rules.deny.length) parts.push(`the user's vault settings: ${rules.allow.length ? `only ${rules.allow.join(', ')}` : 'every vault'}${rules.deny.length ? `, never ${rules.deny.join(', ')}` : ''}`);
   if (searched.excluded.size) parts.push(`${searched.excluded.size} matching login(s) left out by those settings`);
   // A service account only opens the shared vaults it was given when created: never Private, never a later vault.
-  if (process.env.OP_SERVICE_ACCOUNT_TOKEN) parts.push('a 1Password service account only opens the shared vaults it was given (never Private, not a vault created after it); the 1Password app integration opens every vault');
+  // The token may also reach op through a wrapper (ROCKETWRIGHT_PASSWORDS=1password:/path/to/wrapper) that sets it.
+  if (process.env.OP_SERVICE_ACCOUNT_TOKEN || process.env.ROCKETWRIGHT_OP_SERVICE_TOKEN) parts.push('a 1Password service account only opens the shared vaults it was given (never Private, not a vault created after it); the 1Password app integration opens every vault');
   return `; ${parts.join('; ')}`;
 }
 
