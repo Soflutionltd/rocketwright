@@ -6,6 +6,8 @@ The server (npm package `rocketwright`) and the browser extension carry the same
 
 ## Unreleased
 
+- **Tabs survive a restart of Rocketwright behind a hub.** When McpHub restarts Rocketwright (its configuration reloaded, McpHub updated), each conversation it names takes its tabs of your browsers back at its next call, under the same ids (`t8` stays `t8`), for 10 minutes; the answer says so. Another conversation cannot take them. Tabs of the dedicated browser are not kept.
+- `fl_tabs all:true` and `fl_tabs` for a browser say who shares the listed tabs: your conversation, every conversation of a project, or every agent of the process.
 - **Tab numbers now follow the tabs order**: the browsers one after another, each window by window, each window from left to right, with no gap (the last tab of a window of 27 tabs is 27, the one before it 26). A tab opened, closed or moved renumbers the tabs after it, and the badges follow. Until 2.11.0 a tab kept a number of its own, which left gaps and climbed past 100 for about 100 tabs.
 
 - **No more pauses after a click.** After a click, a key, a choice, a box checked, a drag, a file sent, `goto` or `back`, `fl_act` now waits by itself until the page has loaded what the action asked for: the requests it started are answered, then the page stops changing (at most 10 s; images, fonts and streams do not count). An action that loads nothing costs about a tenth of a second. Measured with `bench/settle.mjs` (10 steps, a result coming 0.3 to 1.2 s after each click): 58.2 s with the 3 s pauses agents used to add, 1.3 s without them but 0 right reads out of 10, now 12.5 s with 10 right reads out of 10. `settle: false` goes on at once.

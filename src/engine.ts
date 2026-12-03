@@ -14,6 +14,7 @@ import { recorder } from './recorder.js';
 import { conversationById, conversationLine, currentConversation, LOCAL, runAs, type Conversation } from './conversation.js';
 import type { DesktopStep } from './desktop.js';
 import { holdsState } from './hub.js';
+import { BOOK_KEEP_MS, bookable, readBook, writeBook, type BookedTab } from './tab-book.js';
 import { activateProcess, profileOf, stepOfFrameUrl, type HumanStep } from './human-step.js';
 import { lockPid } from './profiles.js';
 import { browserDownloads, checkFilename, downloadFolder, freePath, mimeOf, placeFile, removeBrowserDownload, savedWords, waitForBrowserDownload, type BrowserDownload, type SavedFile } from './downloads.js';
@@ -88,6 +89,17 @@ const tabs = new Map<string, Page>();
 /** Last address and browser of tabs no longer driven, to tell the agent why when it calls them again, or open the page again. */
 const goneTabs = new Map<string, { url: string; browser: string; owner: string; targetId?: string }>();
 let nextTab = 1;
+/**
+ * Tabs the previous process drove for conversations a hub names (see tab-book.ts), not taken back yet, by id: their
+ * ids stay theirs, and each conversation takes its own back at its next call.
+ */
+const bookFile = join(config.home, 'run', 'tabs.json');
+const dormant = new Map<string, BookedTab>(readBook(bookFile).map((t) => [t.id, t]));
+for (const id of dormant.keys()) nextTab = Math.max(nextTab, Number(id.slice(1)) + 1);
+// The relay keeps them as long: past that, they are the user's again for good.
+if (dormant.size) setTimeout(() => { dormant.clear(); bookTabs(); }, BOOK_KEEP_MS).unref();
+let booking = true;
+let lastBook = '';
 
 interface ConsoleEntry { level: 'error' | 'warning' | 'info' | 'pageerror'; text: string; at: string }
 interface PageState {
@@ -840,6 +852,68 @@ export async function recoverTab(id: string): Promise<boolean> {
   return true;
 }
 
+/** The process is stopping: its tabs stay written down as they are, for the process started in its place. */
+export function stopBooking() {
+  booking = false;
+}
+
+/** Writes down the tabs of conversations a hub names, with those of the previous process not taken back yet. */
+export function bookTabs() {
+  if (!booking) return;
+  const booked: BookedTab[] = [];
+  for (const [id, page] of tabs) {
+    const s = stateOf(page);
+    if (page.isClosed() || !s.viaExtension || !s.targetId || !s.owner || !bookable(s.owner)) continue;
+    booked.push({ id, owner: s.owner, browser: s.browser, targetId: s.targetId, url: page.url(), ...(s.openedByAgent ? { opened: true } : {}) });
+  }
+  booked.push(...dormant.values());
+  const text = JSON.stringify(booked);
+  if (text === lastBook) return;
+  try {
+    writeBook(bookFile, booked);
+    lastBook = text;
+  } catch (e) {
+    console.error(`rocketwright: could not write the tabs down: ${(e as Error).message}`);
+  }
+}
+
+/**
+ * Rocketwright restarted (its hub reloaded it): the tabs the previous process drove for this conversation are taken
+ * back, under their ids, while the relay keeps them for it and they are still on the same site. Answers those back.
+ */
+export async function resumeMine(): Promise<string[]> {
+  const me = currentConversation().id;
+  const mine = [...dormant.values()].filter((t) => t.owner === me);
+  if (!mine.length) return [];
+  const back: string[] = [];
+  for (const t of mine) {
+    dormant.delete(t.id);
+    if (await resumeBooked(t).catch(() => false)) back.push(t.id);
+  }
+  bookTabs();
+  return back;
+}
+
+async function resumeBooked(t: BookedTab): Promise<boolean> {
+  const relay = getRelayClient();
+  const where = relay ? await getDriven(t.browser).catch(() => null) : null;
+  if (!relay || !where?.viaExtension) return false;
+  const owned = new Set(tabs.values());
+  const claimed = await relay.request('resume', { key: where.name, targetId: t.targetId, origin: siteOf(t.url) }, 10000).catch(() => null) as ({ url?: string } & WindowFields) | null;
+  if (!claimed) return false;
+  let page: Page | undefined;
+  for (let i = 0; !page && i < 50; i++) {
+    const fresh = where.ctx.pages().filter((p) => !owned.has(p) && !p.isClosed());
+    page = fresh.find((p) => p.url() === claimed.url) ?? (fresh.length === 1 ? fresh[0] : undefined);
+    if (!page) await sleep(100);
+  }
+  if (!page) return false;
+  setWindow(page, claimed);
+  register(page, where, t.owner, t.id);
+  if (t.opened) stateOf(page).openedByAgent = true;
+  return true;
+}
+
 /** Take over a tab of a user browser by the id fl_tabs all:true listed (the browser's own tab id). */
 export async function adoptTabById(tabId: number, browserName?: string): Promise<string> {
   const where = await getDriven(browserName);
@@ -986,6 +1060,7 @@ export async function letGo(id: string) {
 function forgetTab(id: string) {
   tabs.delete(id);
   holdsState(tabs.size > 0);
+  bookTabs();
 }
 
 /**

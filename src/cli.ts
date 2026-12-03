@@ -11,6 +11,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { loadToken } from './auth.js';
 import { shutdown } from './browser.js';
+import { stopBooking } from './engine.js';
 import { config } from './config.js';
 import { installNativeHost } from './pairing.js';
 import { runRelayDaemon } from './relay.js';
@@ -67,7 +68,7 @@ if (flag('separate-profile')) {
 // The shared relay daemon (started by Rocketwright itself): it never returns, the rest is the MCP server.
 if (flag('relay')) await runRelayDaemon(loadToken(opt('token', '')));
 
-const stop = async () => { await shutdown(); process.exit(0); };
+const stop = async () => { stopBooking(); await shutdown(); process.exit(0); };
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
 

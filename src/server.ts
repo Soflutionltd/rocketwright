@@ -2,7 +2,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, recoverTab, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type Step } from './engine.js';
+import { act, bookTabs, recoverTab, resumeMine, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { getDriven } from './browser.js';
 import { actDesktop, listApps, snapshotApp, type DesktopAction } from './desktop.js';
@@ -35,8 +35,11 @@ export { VERSION };
 type ToolResult = { content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; isError?: boolean };
 const text = (t: string): ToolResult => ({ content: [{ type: 'text', text: t }] });
 const guard = <A>(fn: (a: A) => Promise<string>) => async (a: A): Promise<ToolResult> => {
+  // Rocketwright restarted (its hub reloaded it): this conversation's tabs are taken back first, under their ids.
+  const back = await resumeMine().catch(() => []);
+  const told = back.length ? `Rocketwright restarted since your last call: ${back.length > 1 ? `tabs ${back.join(', ')} were` : `tab ${back[0]} was`} taken back as they were.\n` : '';
   try {
-    return text(redact(await fn(a)));
+    return text(redact(told + await fn(a)));
   } catch (e) {
     // A tab the browser let go after 5 minutes without use is taken back by itself, once, and the call runs again.
     const lost = /^Tab (t\d+) (?:not found|is no longer driven)/.exec((e as Error).message)?.[1];
@@ -47,7 +50,9 @@ const guard = <A>(fn: (a: A) => Promise<string>) => async (a: A): Promise<ToolRe
         return { ...text(redact(`Error: ${(again as Error).message.split('\n')[0]}`)), isError: true };
       }
     }
-    return { ...text(redact(`Error: ${(e as Error).message.split('\n')[0]}`)), isError: true };
+    return { ...text(redact(`${told}Error: ${(e as Error).message.split('\n')[0]}`)), isError: true };
+  } finally {
+    bookTabs();
   }
 };
 

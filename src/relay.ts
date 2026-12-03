@@ -169,6 +169,8 @@ class CdpView {
 
 /** How long a browser whose extension dropped its connection keeps its tabs and the agents' connections. */
 const EXTENSION_GRACE_MS = 60 * 1000;
+/** How long a tab let go because its Rocketwright process went away may be taken back by the process started in its place. */
+const LEFT_KEEP_MS = 10 * 60 * 1000;
 
 /** handleCdp already sent the reply itself (in order with the events it held back). */
 const HANDLED = Symbol('handled');
@@ -195,6 +197,12 @@ class ExtensionBridge {
    * one back (see reclaim) while it is still on the same site.
    */
   private idle = new Map<string, { tabId: number; client: ClientConn }>();
+  /**
+   * Tabs released because the Rocketwright process that drove them went away (it restarts: a hub reloads it), by
+   * target id, for LEFT_KEEP_MS: the process started in its place may take one back (see resume) on the same site.
+   * Knowing the target id is what it takes: Rocketwright tells it to no one but the process that drove the tab.
+   */
+  private left = new Map<string, { tabId: number; at: number }>();
   /** The client that last drove this browser: it receives the recordings made by demonstration. */
   lastClient: ClientConn | null = null;
   private demoClient: ClientConn | null = null;
@@ -522,6 +530,20 @@ class ExtensionBridge {
   }
 
   /**
+   * A tab the client's process drove before it restarted, by its target id: taken back while nobody took it since and
+   * it is still on the same site.
+   */
+  async resume(client: ClientConn, targetId: string, origin: string): Promise<Awaited<ReturnType<ExtensionBridge['claim']>>> {
+    const left = this.left.get(targetId);
+    if (!left || Date.now() - left.at > LEFT_KEEP_MS || this.legacy || !origin || origin === 'null') return null;
+    this.left.delete(targetId);
+    const listed = await this.request('listTabs', {}, 5000) as { id?: number; origin?: string; attached?: boolean }[];
+    const now = Array.isArray(listed) ? listed.find((t) => t.id === left.tabId) : undefined;
+    if (!now || now.attached || (now.origin || '') !== origin) return null;
+    return this.claim(client, '', 'contains', left.tabId);
+  }
+
+  /**
    * Closes a tab of the user's browser no conversation drives, by the browser's own tab id (fl_tabs all:true lists
    * them): the extension decides, by the rules its user set for taking tabs over.
    */
@@ -621,6 +643,9 @@ class ExtensionBridge {
     for (const tab of [...this.tabsById.values()]) {
       if (tab.owner !== view) continue;
       released.push(tab.tabId);
+      // Its process may be restarting: the one started in its place may take it back (see resume).
+      this.left.set(tab.targetInfo.targetId, { tabId: tab.tabId, at: Date.now() });
+      while (this.left.size > 200) this.left.delete(this.left.keys().next().value as string);
       this.tabsById.delete(tab.tabId);
       this.tabsBySession.delete(tab.sessionId);
       for (const [sid, t] of this.childSessions) if (t === tab.tabId) this.childSessions.delete(sid);
@@ -897,6 +922,8 @@ export class ExtensionRelay {
         return this.bridgeFor(p.key).closeLost(client, String(p.targetId || ''));
       case 'reclaim':
         return this.bridgeFor(p.key).reclaim(client, String(p.targetId || ''), String(p.origin || ''));
+      case 'resume':
+        return this.bridgeFor(p.key).resume(client, String(p.targetId || ''), String(p.origin || ''));
       case 'closeOpen':
         return this.bridgeFor(p.key).closeOpen(Number(p.tabId));
       case 'downloads':
