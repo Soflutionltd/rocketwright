@@ -240,7 +240,7 @@ export function buildServer(): McpServer {
       account: z.string().optional().describe('Username or e-mail of the account the user asked to work on. Set it whenever the user said whose account it is (a client, a colleague, a second account of theirs): a saved login for any other account is then refused instead of used, even when it is the only one for the site.'),
       source: z.string().optional().describe('Only this source: browser, 1password, bitwarden, dashlane, lastpass, protonpass, keepassxc or command.'),
       submit: z.boolean().optional().describe('Press Enter after filling (default true).'),
-      field: z.string().optional().describe('Ref (eN) of the one password or one-time code field to fill, e.g. a "Confirm access" password prompt. Any other kind of field is refused.'),
+      field: z.string().optional().describe('Ref (eN, from fl_snapshot) of the one password or one-time code field to fill, e.g. a "Confirm access" password prompt; never a field name of the saved login. Any other kind of field is refused.'),
       reopen: z.boolean().optional().describe('Default true: when this tab ran your JavaScript, or was cut off by another extension (a password manager\'s frame), its page is opened again in a fresh tab and filled there; the answer gives the new tab id. false: refuse instead.'),
       ...snapOpts,
     },

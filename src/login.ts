@@ -393,7 +393,8 @@ async function useAccount(page: Page, account: Account, token: string, ref?: str
   let targets: { frame: Frame | null; m: Marked; field?: Locator; kind?: 'pass' | 'otp' }[];
   if (ref) {
     // The agent named the field: it must be a password or code input, on the account's website.
-    const loc = elementByRef(page, ref);
+    const loc = elementByRef(page, ref.trim());
+    if (!(await loc.count())) throw new Error(`No element ${ref} on this page now: take a new snapshot (fl_snapshot) and pass the ref of the password or code field. Nothing was filled.`);
     await assertStillOn(loc, sites);
     const kind = await loc.evaluate(secretKind, undefined, { timeout: TIMEOUT });
     if (!kind) throw new Error(`Refused: field ${ref} is not a password or one-time code field. Rocketwright only fills secrets there, never in a free text field.`);
@@ -471,6 +472,10 @@ async function useAccount(page: Page, account: Account, token: string, ref?: str
  */
 export async function signIn(page: Page, opts: { item?: string; source?: string; submit?: boolean; account?: string; field?: string; username?: string }): Promise<{ text: string; source: string; item?: string }> {
   let expected = opts.account?.trim().toLowerCase() || undefined;
+  // field is a ref of the page, never a field name of the vault item: anything else would wait for an element in vain.
+  if (opts.field !== undefined && !/^(?:f\d+:)?e\d+$/.test(opts.field.trim())) {
+    throw new Error(`field must be the ref of a password or code field on the page (eN, or fN:eN in a frame), from fl_snapshot; "${opts.field.slice(0, 40)}" is not one. To pick the saved login, use item. Nothing was filled.`);
+  }
   if (opts.account !== undefined && !expected) throw new Error('account is empty: give the username or e-mail of the account the user asked for, or leave it out.');
   if (opts.username !== undefined) {
     const u = opts.username.trim();

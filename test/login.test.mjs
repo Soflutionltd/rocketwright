@@ -103,6 +103,11 @@ describe('1Password CLI source', () => {
     const snap = await mcp.call('fl_snapshot', { tab });
     const ref = (name) => new RegExp(`\\[(e\\d+)\\][^\\n]*${name}`, 'i').exec(snap)?.[1];
     await assert.rejects(mcp.call('fl_login', { tab, field: ref('email'), submit: false }), /Refused: field e\d+ is not a password or one-time code field/);
+    // A field name of the vault item, or a ref no longer on the page: refused at once, not after a timeout.
+    const started = Date.now();
+    await assert.rejects(mcp.call('fl_login', { tab, field: 'password', submit: false }), /field must be the ref of a password or code field on the page \(eN/);
+    await assert.rejects(mcp.call('fl_login', { tab, field: 'e9999', submit: false }), /No element e9999 on this page now: take a new snapshot/);
+    assert.ok(Date.now() - started < 4000, 'both refused without waiting for the element');
     const out = await mcp.call('fl_login', { tab, field: ref('password'), submit: false });
     assert.match(out, /filled password\./);
     assert.ok(!leaks(out));
