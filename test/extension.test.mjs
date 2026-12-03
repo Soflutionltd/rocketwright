@@ -84,14 +84,14 @@ test('the extension pairs by itself and is listed by name', async () => {
   await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(snap)[1] });
 });
 
-test('the popup shows the browser\'s name, ready to change, and a name typed whole is kept as it is', async () => {
+test('the popup shows the browser, window and tab it is in, as read-only names, and a name given whole is kept as it is', async () => {
   const popup = await ctx.newPage();
   await popup.goto(`chrome-extension://${new URL(sw.url()).host}/popup.html`);
-  // Neither a name typed by the user nor a profile name: agents only see the brand, so the popup asks for a name
-  // instead of showing "chromium" as if it were one.
-  await popup.waitForFunction(() => document.getElementById('labelCard').classList.contains('ask'));
-  assert.equal(await popup.inputValue('#label'), '');
-  assert.match(await popup.textContent('#nameInfo'), /no name yet: agents only see "chromium"/);
+  // Neither a name given by the user nor a profile name: agents only see the brand, said in orange.
+  await popup.waitForFunction(() => document.getElementById('browserName').classList.contains('missing'));
+  assert.equal(await popup.textContent('#browserName'), 'Unnamed (chromium)');
+  // Nothing to type: the names are Rocketwright's.
+  assert.equal(await popup.locator('#here input, #here button').count(), 0);
   await popup.close();
   const rename = async (label, expected) => {
     await sw.evaluate(async (l) => { await chrome.storage.local.set({ label: l }); ws?.close(); ws = null; await connect(); }, label);

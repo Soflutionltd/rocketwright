@@ -1134,31 +1134,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const found = (await windowNames()).find((w) => w.id === msg.windowId);
         return reply({ key: found?.key || '', name: found?.name || '', manual: !!found?.manual });
       }
-      case 'setWindowName':
-        try {
-          const name = await renameWindow(msg.windowId, msg.name);
-          refreshBadge();
-          return reply({ name, text: 'Saved.' });
-        } catch (e) {
-          return reply({ text: `Error: ${e.message}` });
-        }
       case 'tabName': {
         const x = (await tabNames())[msg.tabId];
         return reply({ name: x?.name || '', manual: !!x?.manual, number: (await tabNumbersNow())[msg.tabId] || 0 });
       }
-      case 'setTabName':
-        try {
-          return reply({ name: await renameTab(msg.tabId, msg.name), text: 'Saved.' });
-        } catch (e) {
-          return reply({ text: `Error: ${e.message}` });
-        }
-      case 'setLabel':
-        // The name agents use to pick this browser (e.g. "Work" becomes brave-work): reconnect to apply it.
-        await store.set({ label: String(msg.label || '').trim().slice(0, 60) });
-        ws?.close();
-        ws = null;
-        await connect();
-        return reply({ text: 'Saved.' });
       case 'share': {
         if (!ws || ws.readyState !== WebSocket.OPEN) return reply({ text: 'Error: connect to Rocketwright first.' });
         try {

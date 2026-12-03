@@ -32,7 +32,10 @@
   #path { padding: 0 16px 12px; margin-top: -4px; font-size: 12px; font-weight: 500; color: var(--ink-muted); overflow-wrap: anywhere; }
   #path b { color: var(--ink); font-weight: 600; }
   #path .missing { color: var(--warn); }
-  .card.ask { box-shadow: inset 0 0 0 1.5px var(--warn); }
+  #here .row { justify-content: space-between; padding: 9px 14px; }
+  #here .key { color: var(--ink-muted); font-weight: 500; }
+  #here .val { color: var(--accent); font-weight: 600; overflow-wrap: anywhere; text-align: right; }
+  #here .val.missing { color: var(--warn); }
   footer { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 16px 14px; font-size: 12px; color: var(--ink-muted); }
 </style>
 </head>
@@ -57,26 +60,11 @@
     </section>
 
     <section class="group">
-      <h2>Browser</h2>
-      <div class="card block" id="labelCard">
-        <div class="line"><input id="label" placeholder="Name this browser, e.g. Work, Personal" maxlength="60" autocomplete="off"><button id="saveLabel" class="fit">Save</button></div>
-        <div id="nameInfo" class="status"></div>
-      </div>
-    </section>
-
-    <section class="group">
-      <h2>Window <span id="windowKey"></span></h2>
-      <div class="card block">
-        <div class="line"><input id="windowName" placeholder="e.g. Accounting, Client site" maxlength="40" autocomplete="off"><button id="saveWindowName" class="fit">Save</button></div>
-        <div id="windowNameInfo" class="status"></div>
-      </div>
-    </section>
-
-    <section class="group">
-      <h2>Tab <span id="tabNumber"></span></h2>
-      <div class="card block">
-        <div class="line"><input id="tabName" placeholder="e.g. Invoices, Client A" maxlength="40" autocomplete="off"><button id="saveTabName" class="fit">Save</button></div>
-        <div id="tabNameInfo" class="status"></div>
+      <h2>Here</h2>
+      <div class="card" id="here">
+        <div class="row"><span class="key">Browser</span><span class="val" id="browserName"></span></div>
+        <div class="row"><span class="key">Window</span><span class="val" id="windowNumber"></span></div>
+        <div class="row"><span class="key">Tab</span><span class="val" id="tabNumber"></span></div>
       </div>
     </section>
 
