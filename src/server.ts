@@ -2,7 +2,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, bookTabs, recoverTab, resumeMine, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type Step } from './engine.js';
+import { act, bookTabs, explainCutOff, recoverTab, resumeMine, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { getDriven } from './browser.js';
 import { actDesktop, listApps, snapshotApp, type DesktopAction } from './desktop.js';
@@ -50,7 +50,9 @@ const guard = <A>(fn: (a: A) => Promise<string>) => async (a: A): Promise<ToolRe
         return { ...text(redact(`Error: ${(again as Error).message.split('\n')[0]}`)), isError: true };
       }
     }
-    return { ...text(redact(`${told}Error: ${(e as Error).message.split('\n')[0]}`)), isError: true };
+    const tab = (a as { tab?: unknown } | undefined)?.tab;
+    const cut = await explainCutOff(typeof tab === 'string' ? tab : undefined, (e as Error).message).catch(() => null);
+    return { ...text(redact(`${told}Error: ${cut ?? (e as Error).message.split('\n')[0]}`)), isError: true };
   } finally {
     bookTabs();
   }

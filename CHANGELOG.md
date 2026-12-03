@@ -6,6 +6,7 @@ The server (npm package `rocketwright`) and the browser extension carry the same
 
 ## Unreleased
 
+- **A tab lost while an action runs says why.** `fl_act` answered Playwright's own words, "Target page, context or browser has been closed": it now says why the tab stopped being driven (closed in the browser, swapped by the browser for another tab, a password manager's frame, Rocketwright stopping), that the action may or may not have taken effect, and how to take the tab back. Each such loss now leaves a line in `~/.rocketwright/relay.log`, and so does a driven tab closed in the browser.
 - **Tabs survive a restart of Rocketwright behind a hub.** When McpHub restarts Rocketwright (its configuration reloaded, McpHub updated), each conversation it names takes its tabs of your browsers back at its next call, under the same ids (`t8` stays `t8`), for 10 minutes; the answer says so. Another conversation cannot take them. Tabs of the dedicated browser are not kept.
 - `fl_tabs all:true` and `fl_tabs` for a browser say who shares the listed tabs: your conversation, every conversation of a project, or every agent of the process.
 - **Tab numbers now follow the tabs order**: the browsers one after another, each window by window, each window from left to right, with no gap (the last tab of a window of 27 tabs is 27, the one before it 26). A tab opened, closed or moved renumbers the tabs after it, and the badges follow. Until 2.11.0 a tab kept a number of its own, which left gaps and climbed past 100 for about 100 tabs.

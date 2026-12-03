@@ -1,5 +1,5 @@
 // Live driving: tabs, compact snapshots, batched actions, smart waits, network capture.
-import { existsSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, realpathSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import type { BrowserContext, Dialog, Frame, Locator, Page, Request } from 'playwright-core';
@@ -850,6 +850,31 @@ export async function recoverTab(id: string): Promise<boolean> {
   goneTabs.delete(id);
   register(page, where, currentConversation().id, id);
   return true;
+}
+
+/** Playwright's words when the page it acted on went away under it. */
+const CUT_OFF = /Target page, context or browser has been closed|Target closed|Browser has been (?:closed|disconnected)/i;
+
+/**
+ * An action cut off because its tab stopped being driven while it ran: why, in place of Playwright's words ("Target
+ * page closed"), noted in relay.log so that a loss nobody saw is still told afterwards. null for any other error.
+ */
+export async function explainCutOff(id: string | undefined, message: string): Promise<string | null> {
+  if (!CUT_OFF.test(message)) return null;
+  const page = id ? tabs.get(id) : undefined;
+  const url = page ? page.url() : id ? goneTabs.get(id)?.url : undefined;
+  const relay = getRelayClient();
+  // The extension's reason comes on another socket than the page's end: it may arrive a moment later.
+  let why = !booking ? 'Rocketwright is stopping (its hub restarts it)' : undefined;
+  for (let i = 0; !why && relay && i < 10; i++) {
+    why = relay.lostReason(url, 15_000) ?? relay.lostReason(undefined, 3_000);
+    if (!why) await new Promise((r) => setTimeout(r, 100));
+  }
+  const tab = id ? `Tab ${id}` : 'The tab';
+  try {
+    appendFileSync(join(config.home, 'relay.log'), `${new Date().toISOString()} ${tab.toLowerCase()} lost during an action of ${conversationLine(currentConversation())} (${why ?? 'no reason from the browser'}): ${message.split('\n')[0]}\n`);
+  } catch { /* the note is a help, the answer still says it */ }
+  return `${tab} stopped being driven while the action ran: ${why ?? 'the browser let it go without saying why'}. The action may or may not have taken effect: look at the page (fl_tabs all:true, then fl_adopt) before doing it again.`;
 }
 
 /** The process is stopping: its tabs stay written down as they are, for the process started in its place. */
@@ -1950,6 +1975,8 @@ const needsElement = (a: Action) =>
 export async function act(page: Page, actions: Action[], opts: { snapshot?: boolean; max?: number; text?: number; diff?: boolean; within?: string } = {}) {
   const notes: string[] = [];
   const startUrl = page.url();
+  // Its id while it is driven: a tab cut off midway has none any more, and the answer still names it.
+  const tabId = idOf(page);
   // The downloads the browser already has: any new one by the end was started by these actions (see unaskedInBrowser).
   const since = Date.now() - 1000;
   const touches = actions.some((x) => !['wait', 'resize', 'dialog', 'eval', 'request', 'scroll', 'hover', 'fill', 'type', 'upload'].includes(x.do));
@@ -2027,6 +2054,8 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
       const first = (e as Error).message.split('\n')[0]!;
       // Playwright only says it waited: say what kept the element from being used, as a person would see it.
       const why = acted && /Timeout \d+ms exceeded/.test(first) ? await whyNotUsable(acted) : '';
+      const cut = await explainCutOff(tabId, first);
+      if (cut) { notes.push(`#${i} FAILED ${a.do}: ${cut}`); break; }
       notes.push(`#${i} FAILED ${a.do}: ${why ? `the element cannot be used: ${why}. Nothing was done to it; wait for the page to finish, or take a new snapshot. (${first})` : first}`);
       break;
     }

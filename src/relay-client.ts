@@ -50,8 +50,8 @@ export class RelayClient {
   private lost: { url: string; reason: string; at: number }[] = [];
 
   /** Why the tab last seen on this URL is no longer driven, if the extension said so in the last 10 minutes. */
-  lostReason(url?: string): string | undefined {
-    const recent = this.lost.filter((l) => Date.now() - l.at < 10 * 60_000);
+  lostReason(url?: string, within = 10 * 60_000): string | undefined {
+    const recent = this.lost.filter((l) => Date.now() - l.at < within);
     return (url ? recent.filter((l) => l.url === url).at(-1) : recent.at(-1))?.reason;
   }
 

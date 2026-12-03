@@ -794,9 +794,19 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 // reason: "target_closed", or "canceled_by_user" when the user closed the debugging bar.
 // The browser also says "target_closed" when the tab is still open but debugging it is no longer allowed: most
 // often another extension (a password manager) put its own frame in the page. Say so instead of "closed".
+// Tabs the browser swapped for another tab (a page it had loaded in advance, a tab woken from memory saving): the
+// debugger of the old one ends as if it were closed, while the user sees the same tab go on.
+const replacedTabs = new Set();
+chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
+  if (!attached.has(removedTabId)) return;
+  replacedTabs.add(removedTabId);
+  setTimeout(() => replacedTabs.delete(removedTabId), 60_000);
+});
+
 async function detachReason(tabId, reason) {
   if (reason !== 'target_closed') return reason === 'canceled_by_user' ? 'debugging cancelled from the browser bar' : reason;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab && replacedTabs.has(tabId)) return 'the browser swapped this tab for another one showing the page (a page it had loaded in advance, or a tab woken from memory saving): it is open under a new tab number, fl_tabs all:true lists it';
   if (!tab) return 'tab closed';
   // The other extension's frame may still be loading when the browser cuts in: try again a moment later.
   let last = '';

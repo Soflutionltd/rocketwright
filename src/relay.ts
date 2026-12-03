@@ -334,6 +334,11 @@ class ExtensionBridge {
         return this.dropTab(m.tabId);
       }
       case 'tabClosed': {
+        const tab = this.tabsById.get(m.tabId);
+        if (tab?.owner) {
+          log(`${this.key}: tab ${m.tabId} closed in the browser`);
+          tab.owner.client.send({ type: 'tabLost', url: String(tab.targetInfo.url || ''), reason: 'the tab was closed in the browser' });
+        }
         for (const [targetId, lost] of this.lost) if (lost.tabId === Number(m.tabId)) this.lost.delete(targetId);
         for (const [targetId, idle] of this.idle) if (idle.tabId === Number(m.tabId)) this.idle.delete(targetId);
         return this.dropTab(m.tabId);
