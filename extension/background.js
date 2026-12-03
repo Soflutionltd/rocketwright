@@ -750,10 +750,10 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 });
 
 // ---------- the user's open tabs ----------
-// An agent may take over a tab the user already has open (fl_adopt), without sharing it first, unless the user
-// turned that off or listed the site. Password manager vaults are listed from the start; banks are for the user to add.
+// An agent may take over a tab the user already has open (fl_adopt), without sharing it first, once the user
+// turned that on, and never on a listed site. Password manager vaults are listed from the start; banks are for the user to add.
 const ADOPT_DEFAULTS = {
-  adoptOpenTabs: true,
+  adoptOpenTabs: false,
   neverAdopt: ['1password.com', '1password.eu', '1password.ca', 'bitwarden.com', 'bitwarden.eu', 'lastpass.com', 'dashlane.com', 'keepersecurity.com', 'pass.proton.me'],
 };
 
@@ -817,7 +817,7 @@ async function adoptOpenTab(p) {
 // ---------- password filling ----------
 // The user's settings for the passwords and codes Rocketwright fills from their password manager. Only the
 // options page writes them; Rocketwright asks before every fill, and no Rocketwright tool can change them.
-const FILL_DEFAULTS = { enabled: true, confirm: false, allDomains: true, domains: [], totp: true, capture: true, askSecrets: true, vaultsAllow: [], vaultsDeny: [] };
+const FILL_DEFAULTS = { enabled: true, confirm: true, allDomains: true, domains: [], totp: true, capture: true, askSecrets: true, vaultsAllow: [], vaultsDeny: [] };
 const CONFIRM_MS = 2 * 60 * 1000;
 const HISTORY_MAX = 200;
 const pendingFills = new Map();
@@ -1111,7 +1111,19 @@ async function autoConnect() {
 }
 const ensureAlarm = () => chrome.alarms.create('rocketwright-reconnect', { periodInMinutes: 0.5 });
 chrome.runtime.onStartup.addListener(() => { ensureAlarm(); autoConnect(); });
-chrome.runtime.onInstalled.addListener(async () => {
+// Up to 2.9.0 the defaults were to fill passwords without asking and to let agents take over open tabs. An
+// installation updated from there keeps them, written down as its own choice: only new installations start strict.
+async function keepEarlierDefaults({ reason, previousVersion }) {
+  if (reason !== 'update' || !previousVersion || previousVersion.localeCompare('2.9.1', undefined, { numeric: true }) >= 0) return;
+  const { fillSettings: fill, adoptSettings: adopt } = await store.get(['fillSettings', 'adoptSettings']);
+  const kept = {};
+  if (fill?.confirm === undefined) kept.fillSettings = { ...fill, confirm: false };
+  if (adopt?.adoptOpenTabs === undefined) kept.adoptSettings = { ...adopt, adoptOpenTabs: true };
+  if (Object.keys(kept).length) await store.set(kept);
+}
+
+chrome.runtime.onInstalled.addListener(async (details) => {
+  await keepEarlierDefaults(details);
   await chrome.storage.local.remove('recording');
   ensureAlarm();
   autoConnect();

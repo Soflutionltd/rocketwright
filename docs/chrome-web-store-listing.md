@@ -21,7 +21,7 @@ Teach by demonstration
 Type a name, click Start recording and do the task yourself. Rocketwright records your clicks, typing, selections and checkboxes with robust element fingerprints, then replays the task on its own in milliseconds per step, without an AI model in the loop. Password fields are never recorded.
 
 You stay in control
-- The agent drives the tabs it opens itself and the tabs you share from the popup. Unless you turn it off in the settings, it may also take over a tab you already have open; the sites you list there are never taken (password manager sites are listed from the start).
+- The agent drives the tabs it opens itself and the tabs you share from the popup. Once you turn it on in the settings, it may also take over a tab you already have open; the sites you list there are never taken (password manager sites are listed from the start).
 - The popup shows who drives what: for each driven tab, the conversation, the window and the site. A click takes you to the tab.
 - Each window has a short number and a name, so you can tell your agent which window to work in, or keep it to one window.
 - The extension talks only to the Rocketwright server running on your own computer (127.0.0.1), protected by a secret token. Nothing is sent to any other server.
@@ -42,7 +42,7 @@ Let a local AI agent (the Rocketwright MCP server running on the user's own comp
 ### Justification: debugger
 
 ```text
-Rocketwright drives tabs for the user's local AI agent by sending Chrome DevTools Protocol commands to them (navigate, click, type, read the page). chrome.debugger is the only extension API that provides this. It is attached only to tabs the agent opened, tabs the user shared from the popup and, unless the user turned that off in the settings, a tab the user has open that the agent asks for by its address (never a site the user listed). Chrome shows its debugging bar while it is attached.
+Rocketwright drives tabs for the user's local AI agent by sending Chrome DevTools Protocol commands to them (navigate, click, type, read the page). chrome.debugger is the only extension API that provides this. It is attached only to tabs the agent opened, tabs the user shared from the popup and, when the user turned that on in the settings, a tab the user has open that the agent asks for by its address (never a site the user listed). Chrome shows its debugging bar while it is attached.
 ```
 
 ### Justification: tabs

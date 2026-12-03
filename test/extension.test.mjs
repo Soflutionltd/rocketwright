@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { startFixture } from './fixture.mjs';
-import { connect, refOf, testEnv, zipEntries } from './helpers.mjs';
+import { allowWithoutAsking, connect, refOf, testEnv, zipEntries } from './helpers.mjs';
 
 const extPath = new URL('../extension', import.meta.url).pathname;
 const fakeOp = new URL('./fake-op.mjs', import.meta.url).pathname;
@@ -56,6 +56,7 @@ before(async () => {
     args: [`--disable-extensions-except=${extPath}`, `--load-extension=${extPath}`],
   });
   sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+  await allowWithoutAsking(sw);
   await waitFor(async () => /Extension connected/.test(await mcp.call('fl_extension')), 20000);
 });
 
@@ -303,14 +304,46 @@ test('the opened tab stays behind the one the user is on, and survives the exten
   await mcp.call('fl_close', { tab });
 });
 
+test('a new installation asks before each fill and leaves open tabs alone; one updated from 2.9.0 keeps its ways', async () => {
+  const read = () => sw.evaluate(async () => ({ confirm: (await fillSettings()).confirm, adopt: (await adoptSettings()).adoptOpenTabs, saved: await chrome.storage.local.get(['fillSettings', 'adoptSettings']) }));
+  const update = (details, saved) => sw.evaluate(async ([d, s]) => {
+    await chrome.storage.local.remove(['fillSettings', 'adoptSettings']);
+    await chrome.storage.local.set(s);
+    await keepEarlierDefaults(d);
+  }, [details, saved]);
+  await sw.evaluate(() => chrome.storage.local.remove(['fillSettings', 'adoptSettings']));
+  const own = await ctx.newPage();
+  await own.goto(site.url + '/details');
+  try {
+    assert.deepEqual(await read(), { confirm: true, adopt: false, saved: {} });
+    await assert.rejects(mcp.call('fl_adopt', { url: '/details', browser: 'chromium' }), /taking over open tabs is turned off/);
+
+    // Updated from a version whose defaults were the other way: what it ran on is written down, nothing else.
+    await update({ reason: 'update', previousVersion: '2.9.0' }, {});
+    assert.deepEqual(await read(), { confirm: false, adopt: true, saved: { fillSettings: { confirm: false }, adoptSettings: { adoptOpenTabs: true } } });
+    await update({ reason: 'update', previousVersion: '2.10.0' }, {});
+    assert.deepEqual(await read(), { confirm: true, adopt: false, saved: {} });
+    await update({ reason: 'install' }, {});
+    assert.deepEqual(await read(), { confirm: true, adopt: false, saved: {} });
+    // A choice the user made is never touched, and their other settings stay.
+    await update({ reason: 'update', previousVersion: '2.8.0' }, { fillSettings: { confirm: true, totp: false }, adoptSettings: { adoptOpenTabs: false } });
+    assert.deepEqual((await read()).saved, { fillSettings: { confirm: true, totp: false }, adoptSettings: { adoptOpenTabs: false } });
+    await update({ reason: 'update', previousVersion: '2.8.0' }, { fillSettings: { totp: false }, adoptSettings: { neverAdopt: ['bank.example'] } });
+    assert.deepEqual((await read()).saved, { fillSettings: { totp: false, confirm: false }, adoptSettings: { neverAdopt: ['bank.example'], adoptOpenTabs: true } });
+  } finally {
+    await allowWithoutAsking(sw);
+    await own.close();
+  }
+});
+
 test('password filling follows the extension settings, and only the user answers a confirmation', async () => {
-  const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ fillSettings: s }), v);
+  const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ fillSettings: { confirm: false, ...s } }), v);
   const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', text: 0 }))[1];
   // A fresh load of the form: after a fill, the page is closed to scripts until it changes.
   const empty = () => mcp.call('fl_act', { tab, actions: [{ do: 'goto', url: site.url + '/login' }] });
   const leaks = (text) => text.includes('S3cret') || text.includes('123456');
 
-  // Default: filled without asking, and recorded in the extension's history without any value.
+  // The user turned the question off: filled without asking, and recorded in the extension's history without any value.
   assert.match(await mcp.call('fl_login', { tab, submit: false }), /filled username, password, one-time code\./);
   const history = async () => (await sw.evaluate(() => chrome.storage.local.get('fillHistory'))).fillHistory || [];
   const fillHistory = await waitFor(async () => { const h = await history(); return h.length ? h : null; });
@@ -365,7 +398,7 @@ test('password filling follows the extension settings, and only the user answers
 });
 
 test('an agent takes over a tab the user has open, unless the settings say no', async () => {
-  const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ adoptSettings: s }), v);
+  const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ adoptSettings: { adoptOpenTabs: true, ...s } }), v);
   // The user's own tab, never shared from the extension.
   const own = await ctx.newPage();
   await own.goto(site.url + '/details');
@@ -388,7 +421,7 @@ test('an agent takes over a tab the user has open, unless the settings say no', 
 });
 
 test('a tab no conversation drives is closed by its id, by the rules the user set for taking tabs over', async () => {
-  const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ adoptSettings: s }), v);
+  const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ adoptSettings: { adoptOpenTabs: true, ...s } }), v);
   const browserId = (url) => sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
   const own = await ctx.newPage();
   await own.goto(site.url + '/details');
@@ -621,7 +654,7 @@ test('fl_capture_secret puts a token a page shows once straight into the vault, 
   await page.goto(`${site.url}/token-created?t=${token}`);
   await sw.evaluate(() => chrome.storage.local.set({ fillSettings: { capture: false } }));
   await assert.rejects(mcp.call('fl_capture_secret', { browser: 'chromium', url: '/token-created', kind: 'prefix', prefix: 'github_pat_', to: 'mcphub:X' }), /capturing secrets shown on a page is turned off/);
-  await sw.evaluate(() => chrome.storage.local.set({ fillSettings: {} }));
+  await sw.evaluate(() => chrome.storage.local.set({ fillSettings: { confirm: false } }));
   // Replacing a name the vault already holds is said to the user, and a refusal stores nothing.
   const count = stored().length;
   const replace = await confirm({ browser: 'chromium', url: '/token-created', kind: 'prefix', prefix: 'github_pat_', to: 'mcphub:EXISTING_TOKEN' }, '#deny');
@@ -639,7 +672,7 @@ test('fl_capture_secret puts a token a page shows once straight into the vault, 
   assert.equal(stored().length, count + 1);
   assert.deepEqual(windows, [], 'no question asked');
   ctx.off('page', onPage);
-  await sw.evaluate(() => chrome.storage.local.set({ fillSettings: {} }));
+  await sw.evaluate(() => chrome.storage.local.set({ fillSettings: { confirm: false } }));
   await page.close();
 });
 
@@ -684,7 +717,7 @@ test('fl_paste_secret types a vault secret into a field after the user\'s click,
   // A 1Password vault the user excluded is not read, even with a click.
   await sw.evaluate(() => chrome.storage.local.set({ fillSettings: { vaultsDeny: ['Clients'] } }));
   await assert.rejects(mcp.call('fl_paste_secret', { tab, label: 'API key', from: '1password:clients/Deploy key' }), /the vault "clients" is not one Rocketwright may use/);
-  await sw.evaluate(() => chrome.storage.local.set({ fillSettings: {} }));
+  await sw.evaluate(() => chrome.storage.local.set({ fillSettings: { confirm: false } }));
   // The site stays sealed a few minutes after the paste: the next page may show the secret again.
   assert.match(await mcp.call('fl_extract', { tab, js: 'return 1' }), /Blocked: this page holds a password, code or secret/);
   // Questions turned off by the user, in the extension: the paste goes ahead without a window, and says so.
@@ -701,7 +734,7 @@ test('fl_paste_secret types a vault secret into a field after the user\'s click,
   assert.equal(await quiet.evaluate(() => document.querySelector('[name=key]').value), vaultValue);
   assert.deepEqual(asked, [], 'no question asked');
   ctx.off('page', onAsk);
-  await sw.evaluate(() => chrome.storage.local.set({ fillSettings: {} }));
+  await sw.evaluate(() => chrome.storage.local.set({ fillSettings: { confirm: false } }));
   await mcp.call('fl_release', { tab: quietTab });
   await quiet.close();
   // An older McpHub printed "NAME = value": that line is never typed into the field.

@@ -1,6 +1,6 @@
 // Settings page: the only place where the password filling settings change.
 const $ = (id) => document.getElementById(id);
-const DEFAULTS = { enabled: true, confirm: false, allDomains: true, domains: [], totp: true, capture: true, askSecrets: true, vaultsAllow: [], vaultsDeny: [] };
+const DEFAULTS = { enabled: true, confirm: true, allDomains: true, domains: [], totp: true, capture: true, askSecrets: true, vaultsAllow: [], vaultsDeny: [] };
 
 // Bare domains only: "https://www.GitHub.com/login" becomes "github.com".
 function cleanDomain(line) {
@@ -9,7 +9,7 @@ function cleanDomain(line) {
 }
 
 const ADOPT_DEFAULTS = {
-  adoptOpenTabs: true,
+  adoptOpenTabs: false,
   neverAdopt: ['1password.com', '1password.eu', '1password.ca', 'bitwarden.com', 'bitwarden.eu', 'lastpass.com', 'dashlane.com', 'keepersecurity.com', 'pass.proton.me'],
 };
 

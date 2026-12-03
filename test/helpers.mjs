@@ -65,3 +65,7 @@ export function zipEntries(file) {
   }
   return out;
 }
+
+// A new installation asks before each fill and leaves the user's open tabs alone. Most tests are about what
+// happens once the user turned both off, as an installation from before 2.9.1 still runs.
+export const allowWithoutAsking = (worker) => worker.evaluate(() => chrome.storage.local.set({ fillSettings: { confirm: false }, adoptSettings: { adoptOpenTabs: true } }));
