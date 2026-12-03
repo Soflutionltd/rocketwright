@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TabNumbers, NUMBER_COOLDOWN_MS, NUMBER_FORGET_MS } from '../dist/tab-numbers.js';
+import { TabNumbers, NUMBER_COOLDOWN_MS, NUMBER_FORGET_MS, RESTORE_GRACE_MS } from '../dist/tab-numbers.js';
 
 const T0 = 1_000_000_000_000;
 
@@ -30,7 +30,7 @@ test('after a browser restart, restored tabs take their numbers back by their ad
   const back = reg.sync('A', 's2', [{ tabId: 1, url: 'https://c.test/' }, { tabId: 2, url: 'https://a.test/' }, { tabId: 3, url: 'https://new.test/' }], T0 + 5000);
   assert.equal(back[2], 1);
   assert.equal(back[1], 3);
-  // 2 (b.test) was freed a moment ago: the new tab gets 4.
+  // 2 (b.test) still waits for its tab: the new tab gets 4.
   assert.equal(back[3], 4);
   // The extension reloaded (new session, same tab ids and addresses): every tab keeps its number.
   assert.deepEqual(reg.sync('A', 's3', [{ tabId: 1, url: 'https://c.test/' }, { tabId: 2, url: 'https://a.test/' }, { tabId: 3, url: 'https://new.test/' }], T0 + 6000), { 1: 3, 2: 1, 3: 4 });
@@ -47,4 +47,21 @@ test('a browser not connected keeps its numbers, forgotten after two weeks; the 
   assert.deepEqual(again.find(1), { instance: 'A', session: 's1', tabId: 5 });
   assert.deepEqual(again.sync('B', 'x1', [{ tabId: 9, url: 'https://b.test/' }], T0 + NUMBER_FORGET_MS + 1), { 9: 2 });
   assert.equal(again.find(1), undefined);
+});
+
+test('after a restart, tabs restored a few at a time, some first without an address, all take their numbers back', () => {
+  const reg = new TabNumbers(null);
+  const before = Array.from({ length: 5 }, (_, i) => ({ tabId: 100 + i, url: `https://site${i}.test/` }));
+  reg.sync('A', 's1', before, T0);
+  // The browser restarted: one tab first, then one with no address yet.
+  assert.deepEqual(reg.sync('A', 's2', [{ tabId: 1, url: 'https://site3.test/' }, { tabId: 2, url: '' }], T0 + 1000), { 1: 4 });
+  // The others come back, the second one with its address now.
+  const all = reg.sync('A', 's2', [{ tabId: 1, url: 'https://site3.test/' }, { tabId: 2, url: 'https://site0.test/' }, { tabId: 3, url: 'https://site1.test/' }, { tabId: 4, url: 'https://site2.test/' }, { tabId: 5, url: 'https://site4.test/' }], T0 + 3000);
+  assert.deepEqual(all, { 1: 4, 2: 1, 3: 2, 4: 3, 5: 5 });
+  // A tab of the last session that never comes back frees its number once the wait is over, not before.
+  reg.sync('A', 's3', [{ tabId: 50, url: 'https://site0.test/' }], T0 + 4000);
+  assert.equal(reg.find(2), undefined, 'a number waiting for its tab names no tab');
+  assert.deepEqual(reg.sync('A', 's3', [{ tabId: 50, url: 'https://site0.test/' }, { tabId: 51, url: 'https://new.test/' }], T0 + 5000), { 50: 1, 51: 6 });
+  reg.sync('A', 's3', [{ tabId: 50, url: 'https://site0.test/' }, { tabId: 51, url: 'https://new.test/' }], T0 + 4000 + RESTORE_GRACE_MS);
+  assert.equal(reg.sync('A', 's3', [{ tabId: 50, url: 'https://site0.test/' }, { tabId: 51, url: 'https://new.test/' }, { tabId: 52, url: 'https://late.test/' }], T0 + 4000 + RESTORE_GRACE_MS + NUMBER_COOLDOWN_MS)[52], 2);
 });

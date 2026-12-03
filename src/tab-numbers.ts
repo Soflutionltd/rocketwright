@@ -7,6 +7,11 @@ import { dirname } from 'node:path';
 
 /** A freed number waits this long before another tab gets it: "tab 12" never names a new tab right after the old one closed. */
 export const NUMBER_COOLDOWN_MS = 10 * 60 * 1000;
+/**
+ * After a browser restart its tabs come back a few at a time, some first without an address: the numbers of the last
+ * session not found yet wait this long for them before they are freed.
+ */
+export const RESTORE_GRACE_MS = 2 * 60 * 1000;
 /** Numbers of a browser not seen for this long are forgotten (a browser profile no longer used). */
 export const NUMBER_FORGET_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -23,6 +28,8 @@ type Entry = {
   seenAt: number;
   /** When the tab closed; the number is free again NUMBER_COOLDOWN_MS later. */
   freedAt?: number;
+  /** A tab of the last session not found again since the browser restarted, at that time: its number waits for it. */
+  waitingSince?: number;
 };
 
 export class TabNumbers {
@@ -49,6 +56,7 @@ export class TabNumbers {
     const placed = new Set<number>();
     const give = (e: Entry, t: OpenTab) => {
       Object.assign(e, { session, tabId: t.tabId, url: t.url, seenAt: now });
+      delete e.waitingSince;
       numbers[t.tabId] = e.n;
       placed.add(t.tabId);
     };
@@ -68,10 +76,16 @@ export class TabNumbers {
       const t = e.url ? tabs.find((x) => !placed.has(x.tabId) && x.url === e.url) : undefined;
       if (t) back(e, t);
     }
-    for (const e of before) e.freedAt = now;
-    // New tabs: the smallest number no tab holds, nor freed less than NUMBER_COOLDOWN_MS ago.
+    // Not back yet: kept for the tabs still being restored, freed once the wait is over.
+    for (const e of before) {
+      e.waitingSince ??= now;
+      if (now - e.waitingSince >= RESTORE_GRACE_MS) { e.freedAt = now; delete e.waitingSince; }
+    }
+    const waiting = before.some((e) => e.freedAt === undefined);
+    // New tabs: the smallest number no tab holds, nor freed less than NUMBER_COOLDOWN_MS ago. A tab with no address
+    // yet, while numbers wait for restored tabs, may be one of them: it is numbered once its address is known.
     for (const t of tabs) {
-      if (placed.has(t.tabId)) continue;
+      if (placed.has(t.tabId) || (waiting && !t.url)) continue;
       const held = new Set(this.entries.map((e) => e.n));
       let n = 1;
       while (held.has(n)) n++;
@@ -85,13 +99,13 @@ export class TabNumbers {
 
   /** Who holds a number now: the browser profile and the tab id, or undefined when no open tab has it. */
   find(n: number): { instance: string; session: string; tabId: number } | undefined {
-    const e = this.entries.find((x) => x.n === n && x.freedAt === undefined);
+    const e = this.entries.find((x) => x.n === n && x.freedAt === undefined && x.waitingSince === undefined);
     return e && { instance: e.instance, session: e.session, tabId: e.tabId };
   }
 
   /** The number of a tab of a browser profile, if it has one. */
   numberOf(instance: string, tabId: number): number | undefined {
-    return this.entries.find((x) => x.instance === instance && x.tabId === tabId && x.freedAt === undefined)?.n;
+    return this.entries.find((x) => x.instance === instance && x.tabId === tabId && x.freedAt === undefined && x.waitingSince === undefined)?.n;
   }
 
   private prune(now: number) {
@@ -113,5 +127,5 @@ function isEntry(x: unknown): x is Entry {
   const e = x as Entry;
   return !!e && typeof e === 'object' && Number.isInteger(e.n) && e.n > 0 && typeof e.instance === 'string'
     && typeof e.session === 'string' && Number.isInteger(e.tabId) && typeof e.url === 'string' && typeof e.seenAt === 'number'
-    && (e.freedAt === undefined || typeof e.freedAt === 'number');
+    && (e.freedAt === undefined || typeof e.freedAt === 'number') && (e.waitingSince === undefined || typeof e.waitingSince === 'number');
 }
