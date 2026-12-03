@@ -2,7 +2,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type Step } from './engine.js';
+import { act, recoverTab, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { getDriven } from './browser.js';
 import { actDesktop, listApps, snapshotApp, type DesktopAction } from './desktop.js';
@@ -38,6 +38,15 @@ const guard = <A>(fn: (a: A) => Promise<string>) => async (a: A): Promise<ToolRe
   try {
     return text(redact(await fn(a)));
   } catch (e) {
+    // A tab the browser let go after 5 minutes without use is taken back by itself, once, and the call runs again.
+    const lost = /^Tab (t\d+) (?:not found|is no longer driven)/.exec((e as Error).message)?.[1];
+    if (lost && await recoverTab(lost).catch(() => false)) {
+      try {
+        return text(redact(`Tab ${lost} had been released by the browser after 5 minutes without use: taken back on the same page.\n${await fn(a)}`));
+      } catch (again) {
+        return { ...text(redact(`Error: ${(again as Error).message.split('\n')[0]}`)), isError: true };
+      }
+    }
     return { ...text(redact(`Error: ${(e as Error).message.split('\n')[0]}`)), isError: true };
   }
 };
@@ -101,7 +110,7 @@ const browserOpt = z.string().optional().describe('Which browser: "agent" (dedic
 
 const snapOpts = {
   text: z.number().optional().describe('Characters of page text to include (default 400, 0 for none).'),
-  max: z.number().optional().describe('Max interactive elements listed (default 100).'),
+  max: z.number().optional().describe('Max interactive elements listed (default 100; 40 when fl_act ends on another page).'),
   within: z.string().optional().describe('List only the part of the page around this text (a row, a card, a section), or "dialog" for the open dialog. An open modal dialog is listed by itself unless within is "page".'),
 };
 

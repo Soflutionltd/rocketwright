@@ -440,6 +440,27 @@ test('a tab no conversation drives is closed by its id, by the rules the user se
   await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(await mcp.call('fl_adopt', { id: sharedId, browser: 'chromium', text: 0 }))[1] });
 });
 
+test('a tab the extension let go after 5 minutes without use is taken back under its id, unless it went to another site', async () => {
+  const browserId = (url) => sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
+  const idle = (id) => sw.evaluate((tabId) => detach(tabId, 'idle'), id);
+  const lost = (tab) => waitFor(async () => !new RegExp(`${tab} `).test(await mcp.call('fl_tabs')));
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', evenIfSiteOpen: true, newTab: true, text: 0 }))[1];
+  await idle(await browserId(site.url + '/search'));
+  await lost(tab);
+  const back = await mcp.call('fl_snapshot', { tab });
+  assert.match(back, new RegExp(`^Tab ${tab} had been released by the browser after 5 minutes without use: taken back on the same page\\.`));
+  assert.match(back, /URL: .*\/search/);
+  assert.match(await mcp.call('fl_tabs'), new RegExp(`${tab} `));
+
+  // Let go, then the user took it to another site: it is theirs, nothing is taken.
+  await idle(await browserId(site.url + '/search'));
+  await lost(tab);
+  const page = ctx.pages().find((p) => p.url() === site.url + '/search');
+  await page.goto(site.url.replace('127.0.0.1', 'localhost') + '/search');
+  await assert.rejects(mcp.call('fl_snapshot', { tab }), new RegExp(`Tab ${tab} (not found|is no longer driven)`));
+  await page.close();
+});
+
 test('a tab the agent drove and the browser cut off is still closed by its tab id, unless it went elsewhere or was let go on purpose', async () => {
   const browserId = (url) => sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
   const count = () => sw.evaluate(async () => (await chrome.tabs.query({})).length);

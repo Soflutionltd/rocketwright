@@ -190,6 +190,11 @@ class ExtensionBridge {
    * target id, with the site they were on then: the client that lost one may still close it (see closeLost).
    */
   private lost = new Map<string, { tabId: number; client: ClientConn; origin: string }>();
+  /**
+   * Tabs a client drove that the extension released after 5 minutes without use, by target id: the same client may take
+   * one back (see reclaim) while it is still on the same site.
+   */
+  private idle = new Map<string, { tabId: number; client: ClientConn }>();
   /** The client that last drove this browser: it receives the recordings made by demonstration. */
   lastClient: ClientConn | null = null;
   private demoClient: ClientConn | null = null;
@@ -313,11 +318,16 @@ class ExtensionBridge {
           // left idle, or whose debugging the user cancelled stays the user's, and is not for the agent to close.
           const cutByBrowser = typeof m.url === 'string' && reason !== 'tab closed' && !reason.startsWith('debugging cancelled');
           if (tab.owner && cutByBrowser) this.rememberLost(tab, tab.owner.client, url);
+          if (tab.owner && reason === 'idle') {
+            this.idle.set(tab.targetInfo.targetId, { tabId: tab.tabId, client: tab.owner.client });
+            while (this.idle.size > 100) this.idle.delete(this.idle.keys().next().value as string);
+          }
         }
         return this.dropTab(m.tabId);
       }
       case 'tabClosed': {
         for (const [targetId, lost] of this.lost) if (lost.tabId === Number(m.tabId)) this.lost.delete(targetId);
+        for (const [targetId, idle] of this.idle) if (idle.tabId === Number(m.tabId)) this.idle.delete(targetId);
         return this.dropTab(m.tabId);
       }
       case 'foreignExtension': {
@@ -495,6 +505,20 @@ class ExtensionBridge {
     if ((now.origin || '') !== lost.origin) return { closed: false, refused: 'it went on to another site since Rocketwright stopped driving it: it is the user\'s tab now' };
     await this.request('closeTab', { tabId: lost.tabId }, 5000);
     return { closed: true };
+  }
+
+  /**
+   * Takes back a tab this client drove and the extension released for being idle, while it is still on the site the
+   * client last saw it on (origin): gone elsewhere since, it is the user's again. null when there is no such tab.
+   */
+  async reclaim(client: ClientConn, targetId: string, origin: string): Promise<Awaited<ReturnType<ExtensionBridge['claim']>>> {
+    const idle = this.idle.get(targetId);
+    if (!idle || idle.client !== client || this.legacy || !origin || origin === 'null') return null;
+    this.idle.delete(targetId);
+    const listed = await this.request('listTabs', {}, 5000) as { id?: number; origin?: string; attached?: boolean }[];
+    const now = Array.isArray(listed) ? listed.find((t) => t.id === idle.tabId) : undefined;
+    if (!now || now.attached || (now.origin || '') !== origin) return null;
+    return this.claim(client, '', 'contains', idle.tabId);
   }
 
   /**
@@ -863,6 +887,8 @@ export class ExtensionRelay {
         return this.bridgeFor(p.key).show(client, String(p.targetId || ''));
       case 'closeLost':
         return this.bridgeFor(p.key).closeLost(client, String(p.targetId || ''));
+      case 'reclaim':
+        return this.bridgeFor(p.key).reclaim(client, String(p.targetId || ''), String(p.origin || ''));
       case 'closeOpen':
         return this.bridgeFor(p.key).closeOpen(Number(p.tabId));
       case 'downloads':
