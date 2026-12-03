@@ -133,10 +133,19 @@ test('each window has an id no other window gets and a name, and the agent works
   // Named after its browser profile and its number, not after a site: its sites change, its name would not.
   assert.equal(await sw.evaluate(() => autoWindowName('W3', 'Antoine')), 'Antoine 3');
   assert.equal(await sw.evaluate(() => autoWindowName('W3', '')), 'W3');
-  const profile = await sw.evaluate(async () => {
-    const { profileName = '', name = '' } = await chrome.storage.local.get(['profileName', 'name']);
-    return String(profileName || name).replace(/\s+/g, ' ').trim();
+  // Windows take the browser's name as the user calls it: the name typed in the popup ("Antoine"), never the key
+  // Rocketwright made of it ("brave-antoine 1").
+  const named = await sw.evaluate(async () => {
+    const was = await chrome.storage.local.get(['label', 'name', 'profileName']);
+    await chrome.storage.local.set({ label: 'Antoine', name: 'brave-antoine', profileName: '' });
+    const typed = await browserName();
+    await chrome.storage.local.set({ label: '', name: 'brave-2', profileName: '' });
+    const bare = await browserName();
+    await chrome.storage.local.set({ label: was.label ?? '', name: was.name ?? '', profileName: was.profileName ?? '' });
+    return [typed, bare];
   });
+  assert.deepEqual(named, ['Antoine', 'Brave 2']);
+  const profile = await sw.evaluate(() => browserName());
 
   const before = await sw.evaluate(() => windowNames());
   const other = await sw.evaluate(async () => (await chrome.windows.create({ focused: false, url: 'about:blank' })).id);
@@ -166,15 +175,19 @@ test('each window has an id no other window gets and a name, and the agent works
   const n = mine.key.slice(1);
   const first = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', window: mine.key.toLowerCase(), text: 0 });
   // Browser, window and the tab's place counted from the left: after the window's blank tab.
-  assert.match(first, new RegExp(`^Tab t\\d+ \\[chromium\\]\\nWhere: chromium, window ${n} "Accounting" \\(id ${mine.key}\\), tab 2 from the left "[^"]+"\\n`));
+  assert.match(first, new RegExp(`^Tab t\\d+ \\[chromium\\]\\nWhere: chromium, window ${n} "Accounting" \\(id ${mine.key}\\), (?:tab \\d+ "[^"]+" \\(2 from the left\\)|tab 2 from the left "[^"]+")\\n`));
   assert.equal(await windowOf('/search'), other);
-  // The extension's icon shows the window's number on the tabs of that window.
-  const badgeOf = (path) => sw.evaluate(async (u) => chrome.action.getBadgeText({ tabId: (await chrome.tabs.query({ url: u }))[0].id }), site.url + path);
-  await waitFor(async () => (await badgeOf('/search')) === n);
+  // The extension's icon shows the tab's own number on each tab, the one agents take it by.
+  const badgeOf = (path) => sw.evaluate(async (u) => {
+    const t = (await chrome.tabs.query({ url: u }))[0];
+    const { tabNumbers = {} } = await chrome.storage.session.get('tabNumbers');
+    return { badge: await chrome.action.getBadgeText({ tabId: t.id }), number: tabNumbers[t.id] };
+  }, site.url + path);
+  await waitFor(async () => { const b = await badgeOf('/search'); return b.number && b.badge === String(b.number); });
   // Renamed since: the conversation keeps to the window by its id.
   await sw.evaluate((id) => renameWindow(id, 'Books'), other);
   const next = await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', evenIfSiteOpen: true, newTab: true, text: 0 });
-  assert.match(next, new RegExp(`^Where: chromium, window ${n} "Books" \\(id ${mine.key}\\), tab 3 from the left "[^"]+"$`, 'm'));
+  assert.match(next, new RegExp(`^Where: chromium, window ${n} "Books" \\(id ${mine.key}\\), (?:tab \\d+ "[^"]+" \\(3 from the left\\)|tab 3 from the left "[^"]+")$`, 'm'));
   assert.equal(await windowOf('/login'), other, 'the next tab follows without naming the window again');
   assert.match(await mcp.call('fl_tabs', { all: true }), new RegExp(`window ${mine.key} "Books": `));
   await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'chromium', window: 'Nowhere', evenIfSiteOpen: true, newTab: true }), new RegExp(`No window "Nowhere" \\(closed\\?\\)\\. Windows: .*${mine.key} "Books"`));
@@ -249,9 +262,10 @@ test('the popup says which conversation drives which tab, by window and place', 
   await popup.goto(`chrome-extension://${new URL(sw.url()).host}/popup.html`);
   await popup.waitForSelector('#driven button.driven');
   const text = await popup.locator('#driven').innerText();
-  assert.match(text, /Claude Code · Courly: Entra sign-in\s+Window \d+.*, tab \d+ "[^"]+" · 127\.0\.0\.1/);
+  // Each row: window, then the tab's number (its place from the left while it has none yet), name and site.
+  assert.match(text, /Claude Code · Courly: Entra sign-in\s+Window \d+ › (?:Tab \d+|tab \d+ from the left) "[^"]+" · 127\.0\.0\.1/);
   assert.match(text, /Claude Code · Shop: Invoices/);
-  assert.match(text, /<b>bold<\/b>\s+Window 9, tab 4 · example\.com/);
+  assert.match(text, /<b>bold<\/b>\s+Window 9 › tab 4 from the left · example\.com/);
   assert.equal(await popup.locator('#driven b').count(), 0);
   await popup.close();
   await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(first)[1] }, who('c1', 'Courly'));

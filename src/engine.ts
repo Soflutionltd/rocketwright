@@ -443,6 +443,12 @@ export function windowLabel(key: string, name?: string): string {
 }
 
 /** "window 1" for W1, the id itself for any other (a name given by an extension of 2.2.0). */
+/** A tab for people: its number when it has one ("tab 47 \"Github\" (3 from the left)"), else its place from the left. */
+function tabWords(index: number, number?: number, name?: string): string {
+  const own = name ? ` "${name}"` : '';
+  return number ? `tab ${number}${own} (${index} from the left)` : `tab ${index} from the left${own}`;
+}
+
 function windowWords(key: string, name?: string): string {
   const n = /^w(\d+)$/i.exec(key)?.[1];
   const own = name && name.toLowerCase() !== key.toLowerCase() ? ` "${name}"` : '';
@@ -459,12 +465,12 @@ export async function tabWhere(id: string): Promise<string> {
   const s = stateOf(page);
   if (!s.viaExtension) return '';
   const now = s.targetId
-    ? await getRelayClient()?.request('where', { key: s.browser, targetId: s.targetId }, 5000).catch(() => null) as { windowKey?: string; windowName?: string; index?: number; name?: string } | null | undefined
+    ? await getRelayClient()?.request('where', { key: s.browser, targetId: s.targetId }, 5000).catch(() => null) as { windowKey?: string; windowName?: string; index?: number; name?: string; number?: number } | null | undefined
     : null;
   if (now?.windowKey) {
     s.window = now.windowKey;
     s.windowName = now.windowName || now.windowKey;
-    return `${s.browser}, ${windowWords(now.windowKey, now.windowName)}, tab ${now.index} from the left${now.name ? ` "${now.name}"` : ''}`;
+    return `${s.browser}, ${windowWords(now.windowKey, now.windowName)}, ${tabWords(now.index ?? 0, now.number, now.name)}`;
   }
   return s.window ? `${s.browser}, ${windowWords(s.window, s.windowName)}` : '';
 }
@@ -484,7 +490,7 @@ export async function showPage(page: Page): Promise<string> {
   const relay = getRelayClient();
   if (!relay || !s.targetId) throw new Error('This tab cannot be shown: Rocketwright does not know it in the extension (take it again with fl_adopt).');
   const done = await relay.request('show', { key: s.browser, targetId: s.targetId }, 8000) as
-    { windowKey?: string; windowName?: string; index?: number; minimized?: boolean; focused?: boolean; active?: boolean } | null;
+    { windowKey?: string; windowName?: string; index?: number; number?: number; minimized?: boolean; focused?: boolean; active?: boolean } | null;
   if (!done) throw new Error('This tab is no longer yours in the extension (closed, or taken by another conversation).');
   const problems: string[] = [];
   if (!done.active) problems.push('the browser did not make it the active tab');
@@ -498,7 +504,7 @@ export async function showPage(page: Page): Promise<string> {
     s.window = done.windowKey;
     s.windowName = done.windowName || done.windowKey;
   }
-  const where = `${s.browser}, ${done.windowKey ? windowWords(done.windowKey, done.windowName) : 'its window'}, tab ${done.index} from the left`;
+  const where = `${s.browser}, ${done.windowKey ? windowWords(done.windowKey, done.windowName) : 'its window'}, ${tabWords(Number(done.index), Number(done.number) || undefined)}`;
   return problems.length
     ? `Shown to the user, in part: ${where}. Not done: ${problems.join('; ')}. Tell the user where the tab is.`
     : `Shown to the user: ${where} is in front of them.`;
@@ -557,7 +563,7 @@ export async function waitForPerson(page: Page, seconds: number): Promise<boolea
 }
 
 /** A tab of a user browser as the extension lists it. */
-interface ListedTab { id?: number; window?: number; windowKey?: string; windowName?: string; name?: string; origin?: string; title?: string; attached?: boolean }
+interface ListedTab { id?: number; window?: number; windowKey?: string; windowName?: string; name?: string; number?: number; origin?: string; title?: string; attached?: boolean }
 
 const inWindow = (t: ListedTab, wanted: string) => {
   const w = wanted.toLowerCase();
@@ -783,6 +789,35 @@ export async function adoptTabById(tabId: number, browserName?: string): Promise
   assertAllowed(page.url());
   setWindow(page, claimed);
   return register(page, where);
+}
+
+/**
+ * A tab of the user's browsers taken by its number ("tab 47", on the extension's badge and in its popup): unique across
+ * all the browsers, so the number alone finds it. A browser or window given with it must be where the tab is, else
+ * nothing is taken: the user said one thing and meant another.
+ */
+export async function adoptTabByNumber(n: number, browserName?: string, windowWanted?: string): Promise<string> {
+  const relay = getRelayClient();
+  if (!relay) throw new Error('Tab numbers name tabs of the user\'s browsers, and the extension relay is turned off (ROCKETWRIGHT_RELAY=off).');
+  await relay.ensure();
+  const held = await relay.request('tabNumber', { n }, 5000).catch(() => null) as { key?: string; tabId?: number } | null;
+  if (!held?.key || typeof held.tabId !== 'number') {
+    throw new Error(`No open tab has number ${n}: closed, or its browser is not connected (or its Rocketwright extension is older than 2.11.0). The user sees each tab's number on the extension's badge and in its popup; fl_tabs all:true lists them.`);
+  }
+  if (browserName) {
+    const asked = relay.find(browserName);
+    if (asked?.key !== held.key) throw new Error(`Tab ${n} is in ${held.key}, not in ${browserName}: nothing was taken. Ask the user which tab they mean.`);
+  }
+  if (windowWanted) {
+    const listed = await relay.request('tabs', { key: held.key }, 5000).catch(() => null) as ListedTab[] | null;
+    const tab = Array.isArray(listed) ? listed.find((t) => t.id === held.tabId) : undefined;
+    const w = windowWanted.trim();
+    const wanted = /^\d+$/.test(w) ? `W${w}` : w;
+    if (tab && !inWindow(tab, wanted)) {
+      throw new Error(`Tab ${n} is in ${held.key}, ${tab.windowKey ? windowWords(tab.windowKey, tab.windowName) : 'another window'}, not in window ${w}: nothing was taken. Ask the user which tab they mean.`);
+    }
+  }
+  return adoptTabById(held.tabId, held.key);
 }
 
 /**

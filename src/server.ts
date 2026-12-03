@@ -2,7 +2,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type Step } from './engine.js';
+import { act, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { getDriven } from './browser.js';
 import { actDesktop, listApps, snapshotApp, type DesktopAction } from './desktop.js';
@@ -107,7 +107,7 @@ export const SERVER_INSTRUCTIONS = [
   'Before the first browser task of a conversation, call fl_extension to see which user browsers are connected and which profiles are installed but not open.',
   '- Several user browsers connected: ask the user which one to work in (each is named after its profile or the name set in the extension, e.g. "brave-soflution"), unless they already named it. Remember the answer for the rest of the conversation.',
   '- Exactly one connected: use it, and say which one in one line.',
-  '- A user browser with several windows: each window has a short number that it keeps while it is open (W1, W2: the smallest number no open window has) and a name ("Cloudflare"); fl_tabs all:true lists them, and the user sees both in the extension popup. fl_open and fl_adopt answer where the tab is: "Where: brave-soflution, window 1 \"Github\" (id W1), tab 3 from the left". Tell the user that way, in their language ("navigateur Soflution, fenêtre 1, onglet 3"). Keep to windows by their id. When the user names a window ("work in window 1", "work in Docix"), pass window:"W1" to fl_open once: this conversation then stays in that window. Never pick another window than the one the user named. Each tab has a name too, its own in its browser ("Github", "Github 2", or one the user gave it in the popup), shown by fl_tabs all:true and in the Where line: when the user names a tab ("take the Invoices tab"), fl_adopt {browser, name:"Invoices"}. One task, one window: newWindow:true opens a window only once per conversation (the next ones go to it), and never while the site is already open in a window (that window is used).',
+  '- A user browser with several windows: each window has a short number that it keeps while it is open (W1, W2: the smallest number no open window has) and a name ("Cloudflare"); fl_tabs all:true lists them, and the user sees both in the extension popup. Each tab has a number too, unique across all the user\'s browsers and kept while the tab is open ("tab 47"): the user reads it on the extension\'s badge, and the popup shows the whole address "Soflution › Window 2 › Tab 47". fl_open and fl_adopt answer where the tab is: "Where: brave-soflution, window 2 (id W2), tab 47 \"Github\" (3 from the left)". Tell the user that way, in their language ("Soflution › fenêtre 2 › onglet 47"). When the user gives a tab number ("work in tab 47", "Soflution, window 2, tab 47"), fl_adopt {number:47}, with browser and window when they said them: a tab elsewhere is then refused, never taken. Keep to windows by their id. When the user names a window ("work in window 1", "work in Docix"), pass window:"W1" to fl_open once: this conversation then stays in that window. Never pick another window than the one the user named. Each tab has a name too, its own in its browser ("Github", "Github 2", or one the user gave it in the popup), shown by fl_tabs all:true and in the Where line: when the user names a tab ("take the Invoices tab"), fl_adopt {browser, name:"Invoices"}. One task, one window: newWindow:true opens a window only once per conversation (the next ones go to it), and never while the site is already open in a window (that window is used).',
   '- None connected: right away, tell the user to install the Rocketwright extension in the browser and profile they use, and give them its link: ' + EXTENSION_URL + ' (Chrome, Edge, Brave, Arc; or Load unpacked from the release zip in <brand>://extensions with Developer mode on). Then they open its popup, check it shows "Connected to Rocketwright" with a green dot (otherwise click Connect), and optionally give the browser a name. Until one is connected, a task that needs their sessions (an account they are signed in to) waits for it; any other task runs in the dedicated "agent" browser.',
   'Never switch to another profile of the user than the one agreed, and never sign in for them by typing a password: use fl_login (their password manager) or let them sign in by hand.',
   '- Each conversation sees and drives its own tabs only: a tab of another conversation is refused, and the user sees who drives which tab in the extension popup. Name your task with fl_open task:"..." (a few words, in the user\'s language) at your first fl_open, so the user knows which conversation is yours.',
@@ -176,16 +176,20 @@ export function buildServer(): McpServer {
   }));
 
   s.registerTool('fl_adopt', {
-    description: 'Take control of a tab the user already has open in the browser (first match on a URL substring, its id from fl_tabs all:true, or its name), e.g. a site they just signed in to by hand. Returns its snapshot.',
+    description: 'Take control of a tab the user already has open in the browser (its number, first match on a URL substring, its id from fl_tabs all:true, or its name), e.g. a site they just signed in to by hand. Returns its snapshot.',
     inputSchema: {
+      number: z.number().int().positive().optional().describe('The tab\'s number, as the user reads it on the extension\'s badge or popup ("tab 47", "Soflution › Window 2 › Tab 47"): unique across all their browsers, browser not needed. With browser or window, the tab must be there or nothing is taken.'),
+      window: z.string().optional().describe('With number only: the window the user named ("2" or "W2"), checked against where the tab is.'),
       url: z.string().min(3).optional().describe('Substring of the tab URL (at least 3 characters), e.g. "github.com/settings"'),
       id: z.number().int().optional().describe('Instead of url: the tab\'s #id listed by fl_tabs all:true, with its browser.'),
       name: z.string().min(1).optional().describe('Instead of url: the tab\'s name, as fl_tabs all:true lists it or as the user calls it ("Github 2", "Invoices"), with its browser.'),
       browser: browserOpt, show: showOpt, ...snapOpts,
     },
-  }, guard(async ({ url, id: tabId, name, browser, show, text: t, max, within }) => {
-    if ([url, tabId, name].filter((x) => x !== undefined).length !== 1) throw new Error('Give url, id or name (from fl_tabs all:true), one of the three.');
-    const id = tabId !== undefined ? await adoptTabById(tabId, browser) : name !== undefined ? await adoptTabByName(name, browser) : await adoptTab(url!, browser);
+  }, guard(async ({ number, window, url, id: tabId, name, browser, show, text: t, max, within }) => {
+    if ([number, url, tabId, name].filter((x) => x !== undefined).length !== 1) throw new Error('Give number, url, id or name (from fl_tabs all:true), one of the four.');
+    if (window !== undefined && number === undefined) throw new Error('window goes with number only.');
+    const id = number !== undefined ? await adoptTabByNumber(number, browser, window)
+      : tabId !== undefined ? await adoptTabById(tabId, browser) : name !== undefined ? await adoptTabByName(name, browser) : await adoptTab(url!, browser);
     const shown = show ? `${await showPage(getTab(id))}\n` : '';
     return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}${shown}` + (await snapshot(getTab(id), { text: t, max, within }));
   }));
@@ -351,7 +355,7 @@ export function buildServer(): McpServer {
     const out = [...own];
     let ids = false;
     for (const b of wanted ? [wanted] : relay.browsers) {
-      let open: { id?: number; origin: string; title: string; window: number; windowKey?: string; windowName?: string; name?: string; attached: boolean }[];
+      let open: { id?: number; origin: string; title: string; window: number; windowKey?: string; windowName?: string; name?: string; number?: number; attached: boolean }[];
       try {
         open = await relay.request('tabs', { key: b.key });
       } catch (e) {
@@ -364,11 +368,11 @@ export function buildServer(): McpServer {
       out.push(`${b.key}: ${open.length} tab(s)${hidden ? `, ${hidden} on sites outside the allowed list, not shown` : ''}`);
       for (const x of open.filter((y) => !offList(y))) {
         if (typeof x.id === 'number') ids = true;
-        out.push(`  ${typeof x.id === 'number' ? `#${x.id} ` : ''}${x.name ? `"${x.name}" ` : ''}window ${x.windowKey ? windowLabel(x.windowKey, x.windowName) : x.windowName ? `"${x.windowName}"` : x.window}: ${x.origin || '(blank)'}  ${x.title}${x.attached ? '  [driven]' : ''}`);
+        out.push(`  ${x.number ? `tab ${x.number} ` : ''}${typeof x.id === 'number' ? `#${x.id} ` : ''}${x.name ? `"${x.name}" ` : ''}window ${x.windowKey ? windowLabel(x.windowKey, x.windowName) : x.windowName ? `"${x.windowName}"` : x.window}: ${x.origin || '(blank)'}  ${x.title}${x.attached ? '  [driven]' : ''}`);
       }
     }
     if (!relay.browsers.length) out.push('No user browser connected.');
-    out.push(ids ? 'Take one over with fl_adopt {browser:"<name>", id:<#id>} or {browser:"<name>", name:"<tab name>"} (one marked [driven] belongs to a conversation already).' : 'Take one over with fl_adopt {browser:"<name>", url:"<part of its address>"} (reload the extension in that browser to get ids).');
+    out.push(ids ? 'Take one over with fl_adopt {number:<tab number>}, {browser:"<name>", id:<#id>} or {browser:"<name>", name:"<tab name>"} (one marked [driven] belongs to a conversation already).' : 'Take one over with fl_adopt {browser:"<name>", url:"<part of its address>"} (reload the extension in that browser to get ids).');
     return out.join('\n');
   }));
 

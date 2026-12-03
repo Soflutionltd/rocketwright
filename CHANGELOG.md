@@ -4,7 +4,13 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
-## 2.10.0 (unreleased)
+## Unreleased
+
+- **Every tab has a number of its own** (`tab 47`), unique across all your browsers, that stays while the tab is open whatever tabs open, close or move around it; a browser restarted gives its restored tabs their numbers back by their address. The extension's icon shows the number of the tab you are on, and the popup reads `Antoine › Window 1 › Tab 47`, with its sections now titled *Browser*, *Window · 1* and *Tab · 47*. Tell your agent "work in tab 47" (or "Soflution, window 2, tab 47"): `fl_adopt` takes `number`, with `browser` and `window` checked against where the tab really is (a tab elsewhere is refused, never taken). `fl_tabs all:true` and the `Where:` line give the number too.
+- Fixed: a window of a browser you named in the popup was called after Rocketwright's key (`brave-antoine 1`) instead of your name (`Antoine 1`).
+- A tab or window name made of digits only is refused: it would be read as a number.
+
+## 2.10.0 (2026-12-03)
 
 - **A page that needs you is put in front of you.** New `fl_show`: the tab becomes active, its window comes out of the Dock and to the front, and the browser's app comes in front of the app you are in (macOS, by its process: a second instance of the same browser is told apart). The agent calls it before any message that sends you to a tab, and `fl_open`, `fl_adopt` and `fl_release` take `show: true`. `fl_show` with `wait` waits for you to finish the step.
 - **A CAPTCHA or a bank's 3-D Secure check is shown to you by itself**, once per step (hCaptcha, reCAPTCHA, Cloudflare Turnstile, Arkose, 3-D Secure frames really on screen; invisible widgets are left alone), and the answer tells the agent the page waits for you. A field for a one-time code only reminds the agent to fill it with `fl_mail_code` or `fl_login`, or to show it to you. Otherwise nothing takes your screen.

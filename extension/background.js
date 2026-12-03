@@ -35,20 +35,23 @@ async function setStatus(status, detail = '') {
   refreshBadge();
 }
 
-// The badge of each window shows that window's number ("1" for W1), so the user sees at a glance which window an
-// agent means by "window 1"; the tooltip adds its name and how many tabs are driven. A recording shows REC
-// everywhere instead, and a browser that is not connected shows nothing.
+// The badge of each tab shows that tab's number ("47"), the one agents take it by ("work in tab 47"); the tooltip
+// gives the whole address: browser, window, tab. A recording shows REC everywhere instead, and a browser that is not
+// connected shows nothing.
 async function refreshBadge() {
   const { status, recording } = await store.get(['status', 'recording']);
   const connected = status === 'connected' && !recording;
   const tabs = await chrome.tabs.query({});
   const wins = connected ? new Map((await windowNames()).map((w) => [w.id, w])) : new Map();
+  const { tabNumbers: numbers = {} } = connected ? await chrome.storage.session.get('tabNumbers') : {};
+  const browser = connected ? await browserName() : '';
   for (const t of tabs) {
     const w = wins.get(t.windowId);
-    const n = w && WINDOW_KEY.test(w.key) ? w.key.slice(1) : null;
+    const n = connected && numbers[t.id] ? String(numbers[t.id]) : null;
+    const win = w && WINDOW_KEY.test(w.key) ? `window ${w.key.slice(1)}` : '';
     // null: this tab shows the badge of the whole browser again.
     chrome.action.setBadgeText({ tabId: t.id, text: n }).catch(() => {});
-    chrome.action.setTitle({ tabId: t.id, title: n ? `Rocketwright: window ${n}${w.name !== w.key ? ` "${w.name}"` : ''}, ${attached.size} tab${attached.size === 1 ? '' : 's'} driven` : null }).catch(() => {});
+    chrome.action.setTitle({ tabId: t.id, title: n ? `Rocketwright: ${[browser, win, `tab ${n}`].filter(Boolean).join(' › ')}` : null }).catch(() => {});
   }
   if (recording) {
     chrome.action.setBadgeBackgroundColor({ color: '#E5262B' });
@@ -71,6 +74,41 @@ function refreshBadgeSoon() {
 chrome.tabs.onCreated.addListener(refreshBadgeSoon);
 chrome.tabs.onAttached.addListener(refreshBadgeSoon);
 chrome.tabs.onUpdated.addListener((_tabId, change) => { if (change.status) refreshBadgeSoon(); });
+
+// ---- Tab numbers ------------------------------------------------------------------------------------
+// Each tab has a number of its own, unique across all the browsers connected to Rocketwright ("tab 47"), that stays
+// while the tab is open. Rocketwright gives them (it sees every browser): the extension sends its open tabs whenever
+// one opens, closes or changes address, and gets the numbers back. The browser session tells Rocketwright when the
+// browser restarted (tab ids then change): restored tabs get their numbers back by their address.
+async function browserSession() {
+  const { browserSession: known } = await chrome.storage.session.get('browserSession');
+  if (known) return known;
+  const made = crypto.randomUUID();
+  await chrome.storage.session.set({ browserSession: made });
+  return made;
+}
+
+let numbersSoon = null;
+function sendTabsSoon() {
+  if (numbersSoon) return;
+  numbersSoon = setTimeout(async () => {
+    numbersSoon = null;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const tabs = (await chrome.tabs.query({})).map((t) => ({ tabId: t.id, url: t.pendingUrl || t.url || '' }));
+    send({ type: 'tabs', session: await browserSession(), tabs });
+  }, 300);
+}
+chrome.tabs.onCreated.addListener(sendTabsSoon);
+chrome.tabs.onRemoved.addListener(sendTabsSoon);
+chrome.tabs.onReplaced.addListener(sendTabsSoon);
+chrome.tabs.onUpdated.addListener((_tabId, change) => { if (change.url) sendTabsSoon(); });
+
+/** The browser as people call it: the name the user gave it, else its profile's, else Rocketwright's ("Brave 2"). */
+async function browserName() {
+  const { label = '', profileName = '', name = '' } = await store.get(['label', 'profileName', 'name']);
+  const spoken = String(name).split('-').filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+  return String(label || profileName || spoken).replace(/\s+/g, ' ').trim();
+}
 
 function send(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
@@ -191,6 +229,7 @@ async function openConnection() {
       for (const tabId of attached) if (!lastUsed.has(tabId)) lastUsed.set(tabId, Date.now());
       // Back after a service worker restart or a dropped connection: the tabs still attached are kept.
       sock.send(JSON.stringify({ type: 'attached', tabIds: [...attached] }));
+      sendTabsSoon();
     }
     if (welcomed) onMessage(m);
   };
@@ -224,6 +263,12 @@ async function onMessage(m) {
     return;
   }
   if (m.type === 'pong') return;
+  if (m.type === 'tabNumbers') {
+    const numbers = m.numbers && typeof m.numbers === 'object' ? m.numbers : {};
+    await chrome.storage.session.set({ tabNumbers: numbers });
+    refreshBadgeSoon();
+    return;
+  }
   if (m.type === 'demoResult') {
     demoWaiters.get(m.reqId)?.(m.text);
     demoWaiters.delete(m.reqId);
@@ -369,8 +414,8 @@ async function nameWindows() {
   const tabs = await chrome.tabs.query({});
   const { windowNames: stored = {} } = await chrome.storage.session.get('windowNames');
   const { namedWindows: saved = [] } = await chrome.storage.local.get('namedWindows');
-  const { profileName = '', name: browserName = '' } = await store.get(['profileName', 'name']);
-  const profile = String(profileName || browserName).replace(/\s+/g, ' ').trim().slice(0, WINDOW_NAME_MAX - 4);
+  // Windows are named after the browser as the user calls it ("Antoine 1"), never after Rocketwright's key ("brave-antoine 1").
+  const profile = (await browserName()).slice(0, WINDOW_NAME_MAX - 4);
   const hosts = new Map(wins.map((w) => [w.id, hostsOf(tabs.filter((t) => t.windowId === w.id))]));
   const live = {};
   for (const w of wins) if (stored[w.id]?.key) live[w.id] = stored[w.id];
@@ -432,7 +477,7 @@ async function drivenTabs() {
   const kept = Object.fromEntries(Object.entries(tabLabels).filter(([id]) => attached.has(Number(id))));
   if (Object.keys(kept).length !== Object.keys(tabLabels).length) await chrome.storage.session.set({ tabLabels: kept });
   // Read as they are, without naming windows again: the popup redraws on every storage change.
-  const { windowNames: wins = {}, tabNames: names = {} } = await chrome.storage.session.get(['windowNames', 'tabNames']);
+  const { windowNames: wins = {}, tabNames: names = {}, tabNumbers: numbers = {} } = await chrome.storage.session.get(['windowNames', 'tabNames', 'tabNumbers']);
   const tabs = (await chrome.tabs.query({})).filter((t) => attached.has(t.id));
   return tabs.map((t) => {
     const w = wins[t.windowId];
@@ -440,7 +485,7 @@ async function drivenTabs() {
     try { site = new URL(t.url).host; } catch { /* a blank tab */ }
     return {
       tabId: t.id, windowId: t.windowId, windowKey: w?.key || '', windowName: w?.name || '', index: t.index + 1,
-      tabName: names[t.id]?.name || '', site, title: t.title || '', label: kept[t.id] ?? kept[t.openerTabId] ?? '',
+      number: numbers[t.id] || 0, tabName: names[t.id]?.name || '', site, title: t.title || '', label: kept[t.id] ?? kept[t.openerTabId] ?? '',
     };
   }).sort((a, b) => a.windowKey.localeCompare(b.windowKey, undefined, { numeric: true }) || a.index - b.index);
 }
@@ -492,6 +537,8 @@ async function renameTab(tabId, wanted) {
   }
   if (Object.entries(all).some(([id, x]) => Number(id) !== tabId && x.name.toLowerCase() === name.toLowerCase())) throw new Error(`Another tab is already named "${name}".`);
   if (WINDOW_KEY.test(name)) throw new Error(`"${name}" looks like a window id: choose another name.`);
+  // A number is a tab's number: "47" as the name of another tab would send agents to the wrong one.
+  if (/^\d+$/.test(name)) throw new Error(`"${name}" is a tab number: choose a name with letters.`);
   stored[tabId] = { name, base: all[tabId].base, manual: true };
   await chrome.storage.session.set({ tabNames: stored });
   await tabNames();
@@ -501,6 +548,8 @@ async function renameTab(tabId, wanted) {
 /** How a window is told to agents and to the user: its id, and its name when it has one of its own. */
 const windowLabel = (w) => (w.name && w.name !== w.key ? `${w.key} "${w.name}"` : w.key);
 const windowInfo = (w) => (w ? { id: w.id, key: w.key, name: w.name } : undefined);
+/** Each tab's number by tab id, as Rocketwright gave them (empty before the first answer). */
+const tabNumbersNow = async () => (await chrome.storage.session.get('tabNumbers')).tabNumbers || {};
 
 /** The window an agent named: its id ("W7"), else its exact name whatever the case, else the only one starting with it. */
 async function windowByName(wanted) {
@@ -525,6 +574,7 @@ async function renameWindow(windowId, wanted) {
   if (all.some((w) => w.id !== windowId && w.name.toLowerCase() === name.toLowerCase())) throw new Error(`Another window is already named "${name}".`);
   // An id is never a name: "W3" typed as the name of W7 would send agents to the wrong window.
   if (WINDOW_KEY.test(name) && name.toLowerCase() !== win.key.toLowerCase()) throw new Error(`"${name}" looks like a window id: choose another name.`);
+  if (/^\d+$/.test(name) && `w${name}` !== win.key.toLowerCase()) throw new Error(`"${name}" is a window number: choose a name with letters.`);
   const { windowNames: stored = {} } = await chrome.storage.session.get('windowNames');
   stored[windowId] = { key: win.key, name, manual: true };
   await chrome.storage.session.set({ windowNames: stored });
@@ -546,7 +596,7 @@ async function showTabNow(tabId) {
   const [win, now] = await Promise.all([chrome.windows.get(tab.windowId), chrome.tabs.get(tabId)]);
   const named = (await windowNames()).find((w) => w.id === tab.windowId);
   return {
-    windowKey: named?.key || '', windowName: named?.name || '', index: now.index + 1,
+    windowKey: named?.key || '', windowName: named?.name || '', index: now.index + 1, number: (await tabNumbersNow())[tabId] || 0,
     minimized: win.state === 'minimized', focused: !!win.focused, active: !!now.active, wasMinimized: before.state === 'minimized',
   };
 }
@@ -679,11 +729,12 @@ async function handle(method, p) {
       const all = await chrome.tabs.query({});
       const named = new Map((await windowNames()).map((w) => [w.id, w]));
       const tabNamed = await tabNames();
+      const numbers = await tabNumbersNow();
       return all.map((t) => {
         let origin = '';
         try { origin = t.url ? new URL(t.url).origin : ''; } catch { /* chrome:// and the like */ }
         const w = named.get(t.windowId);
-        return { id: t.id, window: t.windowId, index: t.index + 1, windowKey: w?.key || '', windowName: w?.name || '', name: tabNamed[t.id]?.name || '', origin: origin === 'null' ? '' : origin, title: t.title || '', attached: attached.has(t.id) };
+        return { id: t.id, window: t.windowId, index: t.index + 1, windowKey: w?.key || '', windowName: w?.name || '', name: tabNamed[t.id]?.name || '', number: numbers[t.id] || 0, origin: origin === 'null' ? '' : origin, title: t.title || '', attached: attached.has(t.id) };
       });
     }
     case 'windows':
@@ -1054,7 +1105,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         }
       case 'tabName': {
         const x = (await tabNames())[msg.tabId];
-        return reply({ name: x?.name || '', manual: !!x?.manual });
+        return reply({ name: x?.name || '', manual: !!x?.manual, number: (await tabNumbersNow())[msg.tabId] || 0 });
       }
       case 'setTabName':
         try {

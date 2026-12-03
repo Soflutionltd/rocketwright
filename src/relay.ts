@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { chosenName, profileOfInstance, profileReadProblems } from './profiles.js';
 import { macFor, macMatches, RELAY_PROTOCOL, slug, urlMatches, type BrowserInfo, type MatchMode } from './relay-protocol.js';
 import { VERSION } from './version.js';
+import { TabNumbers } from './tab-numbers.js';
 
 interface Tab {
   tabId: number;
@@ -331,6 +332,12 @@ class ExtensionBridge {
         return;
       }
       case 'attached': return this.keepOnly(Array.isArray(m.tabIds) ? m.tabIds.map(Number) : []);
+      case 'tabs': {
+        // Every open tab of this browser (2.11.0 on): each gets its number, unique across the browsers.
+        const open = Array.isArray(m.tabs) ? m.tabs.map((t: { tabId?: unknown; url?: unknown }) => ({ tabId: Number(t?.tabId), url: String(t?.url || '') })) : [];
+        this.send({ type: 'tabNumbers', numbers: this.relay.tabNumbers.sync(this.instance, String(m.session || ''), open) });
+        return;
+      }
       case 'shared': { this.addTab(m.tabId, m.targetInfo, null); return; }
       case 'opened': {
         // A tab opened from a driven tab: driven by the same conversation. Nobody drives the opener any more: let it go.
@@ -422,14 +429,14 @@ class ExtensionBridge {
    * Where a tab of this client is right now: its window (id and name) and its place in that window, counted from
    * the left (1 = leftmost). null: not this client's tab, or an extension too old to say.
    */
-  async where(client: ClientConn, targetId: string): Promise<{ windowKey: string; windowName: string; index: number; name: string } | null> {
+  async where(client: ClientConn, targetId: string): Promise<{ windowKey: string; windowName: string; index: number; name: string; number?: number } | null> {
     if (this.legacy) return null;
     const tab = [...this.tabsById.values()].find((t) => t.targetInfo.targetId === targetId && t.owner?.client === client);
     if (!tab) return null;
-    const listed = await this.request('listTabs', {}, 5000) as { id?: number; index?: number; windowKey?: string; windowName?: string; name?: string }[];
+    const listed = await this.request('listTabs', {}, 5000) as { id?: number; index?: number; windowKey?: string; windowName?: string; name?: string; number?: number }[];
     const found = Array.isArray(listed) ? listed.find((t) => t.id === tab.tabId) : undefined;
     if (!found || typeof found.index !== 'number') return null;
-    return { windowKey: found.windowKey || '', windowName: found.windowName || '', index: found.index, name: found.name || '' };
+    return { windowKey: found.windowKey || '', windowName: found.windowName || '', index: found.index, name: found.name || '', ...(found.number ? { number: found.number } : {}) };
   }
 
   /**
@@ -722,6 +729,7 @@ export class ExtensionRelay {
   private clients = new Set<ClientConn>();
   private idleTimer: NodeJS.Timeout | null = null;
   private names = new BrowserNames();
+  readonly tabNumbers = new TabNumbers(join(config.home, 'tab-numbers.json'), (e) => log(`could not save tab numbers: ${e.message}`));
 
   constructor(private readonly token: string, readonly port: number, readonly version: string,
     private readonly idleMs: number, private readonly onIdle: () => void) {}
@@ -857,6 +865,12 @@ export class ExtensionRelay {
         return this.bridgeFor(p.key).closeLost(client, String(p.targetId || ''));
       case 'closeOpen':
         return this.bridgeFor(p.key).closeOpen(Number(p.tabId));
+      case 'tabNumber': {
+        // Which browser holds tab number n now, and its tab id there: the number alone names a tab.
+        const held = this.tabNumbers.find(Number(p.n));
+        const bridge = held && [...this.bridges.values()].find((b) => b.instance === held.instance && (b.connected || b.reconnecting));
+        return held && bridge ? { key: bridge.key, tabId: held.tabId } : null;
+      }
       case 'tabs': {
         const bridge = this.bridgeFor(p.key);
         if (bridge.legacy) throw new Error(`${bridge.key}: extension ${bridge.info.version} cannot list its tabs, reload it to update.`);

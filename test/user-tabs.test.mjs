@@ -56,12 +56,12 @@ test('fl_tabs all lists the user\'s open tabs with an id, and fl_adopt takes one
   assert.match(listed, /^Driven by you: none\.$/m);
   const line = listed.split('\n').find((l) => / Search$/.test(l));
   assert.ok(line, listed);
-  assert.match(line, new RegExp(`^  #(\\d+) "[^"]+" window W\\d+(?: "[^"]+")?: ${site.url.replace(/[.]/g, '\\.')}  Search$`));
-  assert.match(listed, /fl_adopt \{browser:"<name>", id:<#id>\}/);
+  assert.match(line, new RegExp(`^  (?:tab \\d+ )?#(\\d+) "[^"]+" window W\\d+(?: "[^"]+")?: ${site.url.replace(/[.]/g, '\\.')}  Search$`));
+  assert.match(listed, /fl_adopt \{number:<tab number>\}, \{browser:"<name>", id:<#id>\}/);
   const id = Number(/#(\d+)/.exec(line)[1]);
-  await assert.rejects(mcp.call('fl_adopt', { browser: 'chromium', id, url: '/search' }), /Give url, id or name/);
+  await assert.rejects(mcp.call('fl_adopt', { browser: 'chromium', id, url: '/search' }), /Give number, url, id or name/);
   const snap = await mcp.call('fl_adopt', { browser: 'chromium', id, text: 0 });
-  assert.match(snap, /^Tab (t\d+) \[chromium\]\nWhere: chromium, window \d+(?: "[^"]+")? \(id W\d+\), tab \d+ from the left "[^"]+"\nURL: .*\/search\?user=1/);
+  assert.match(snap, /^Tab (t\d+) \[chromium\]\nWhere: chromium, window \d+(?: "[^"]+")? \(id W\d+\), (?:tab \d+ "[^"]+" \(\d+ from the left\)|tab \d+ from the left "[^"]+")\nURL: .*\/search\?user=1/);
   const tab = /Tab (t\d+)/.exec(snap)[1];
   const after = await mcp.call('fl_tabs', { browser: 'chromium' });
   assert.match(after, new RegExp(`Driven by you:\\n  ${tab}  \\[chromium\\]  .*\\/search\\?user=1`));
@@ -97,12 +97,49 @@ test('each tab has a name of its own in its browser, the user can change it, and
   await assert.rejects(sw.evaluate(async () => renameTab((await chrome.tabs.query({})).find((t) => t.url.includes('first=1')).id, 'invoices')), /already named/);
   const listed = await mcp.call('fl_tabs', { all: true });
   assert.match(listed, /#\d+ "Invoices" window W\d+/);
+  // A tab name is never a number: "47" would be another tab's number.
+  await assert.rejects(sw.evaluate((id) => renameTab(id, '47'), idB), /is a tab number/);
   await assert.rejects(mcp.call('fl_adopt', { browser: 'chromium', name: 'Nope' }), /No tab "Nope" in chromium .*"Invoices"/);
   const snap = await mcp.call('fl_adopt', { browser: 'chromium', name: 'invoices', text: 0 });
-  assert.match(snap, /^Tab (t\d+) \[chromium\]\nWhere: chromium, window \d+(?: "[^"]+")? \(id W\d+\), tab \d+ from the left "Invoices"\nURL: .*second=1/);
+  assert.match(snap, /^Tab (t\d+) \[chromium\]\nWhere: chromium, window \d+(?: "[^"]+")? \(id W\d+\), (?:tab \d+ "Invoices" \(\d+ from the left\)|tab \d+ from the left "Invoices")\nURL: .*second=1/);
   await mcp.call('fl_release', { tab: /Tab (t\d+)/.exec(snap)[1] });
   // Cleared, it gets its automatic name back.
   assert.equal(await sw.evaluate((id) => renameTab(id, ''), idB), nb);
+  await a.close();
+  await b.close();
+});
+
+test('each tab has a number of its own, shown on its badge, and fl_adopt takes a tab by its number', async () => {
+  const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+  const a = await ctx.newPage();
+  await a.goto(site.url + '/search?num=1');
+  const b = await ctx.newPage();
+  await b.goto(site.url + '/search?num=2');
+  const numbers = await waitFor(async () => {
+    const got = await sw.evaluate(async () => {
+      const { tabNumbers = {} } = await chrome.storage.session.get('tabNumbers');
+      const tabs = await chrome.tabs.query({});
+      const byUrl = (part) => tabs.find((t) => t.url.includes(part));
+      return { a: tabNumbers[byUrl('num=1').id], b: tabNumbers[byUrl('num=2').id], all: Object.values(tabNumbers), idA: byUrl('num=1').id };
+    });
+    return got.a && got.b ? got : null;
+  });
+  assert.notEqual(numbers.a, numbers.b);
+  assert.equal(new Set(numbers.all).size, numbers.all.length);
+  // The badge shows the tab's number, the tooltip the whole address.
+  await waitFor(async () => (await sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), numbers.idA)) === String(numbers.a));
+  assert.match(await sw.evaluate((id) => chrome.action.getTitle({ tabId: id }), numbers.idA), new RegExp(`^Rocketwright: .* › window \\d+ › tab ${numbers.a}$`));
+  const listed = await mcp.call('fl_tabs', { all: true });
+  assert.match(listed, new RegExp(`^  tab ${numbers.a} #\\d+ .*num=|^  tab ${numbers.a} #\\d+ "[^"]+" window W\\d+`, 'm'));
+  assert.match(listed, /fl_adopt \{number:<tab number>\}/);
+  // A browser or a window given with the number must be where the tab is: else nothing is taken.
+  await assert.rejects(mcp.call('fl_adopt', { number: numbers.a, window: '99' }), new RegExp(`Tab ${numbers.a} is in chromium, window \\d+ .*not in window 99: nothing was taken`));
+  await assert.rejects(mcp.call('fl_adopt', { number: 9999 }), /No open tab has number 9999/);
+  await assert.rejects(mcp.call('fl_adopt', { url: '/search', window: '1' }), /window goes with number only/);
+  const win = await sw.evaluate(async (id) => { const t = await chrome.tabs.get(id); return (await windowNames()).find((w) => w.id === t.windowId).key.slice(1); }, numbers.idA);
+  const snap = await mcp.call('fl_adopt', { number: numbers.a, browser: 'chromium', window: win, text: 0 });
+  assert.match(snap, new RegExp(`^Tab (t\\d+) \\[chromium\\]\\nWhere: chromium, window ${win}(?: "[^"]+")? \\(id W${win}\\), tab ${numbers.a} "[^"]+" \\(\\d+ from the left\\)\\nURL: .*num=1`));
+  await mcp.call('fl_release', { tab: /Tab (t\d+)/.exec(snap)[1] });
   await a.close();
   await b.close();
 });
@@ -135,7 +172,7 @@ test('fl_show puts a tab in front: active in its window, the window out of the D
     return { windowId: t.windowId, tabId: t.id, other: other.id };
   });
   const out = await mcp.call('fl_show', { tab });
-  assert.match(out, /^Shown to the user(, in part)?: chromium, window \d+(?: "[^"]+")? \(id W\d+\), tab \d+ from the left/);
+  assert.match(out, /^Shown to the user(, in part)?: chromium, window \d+(?: "[^"]+")? \(id W\d+\), tab \d+/);
   assert.doesNotMatch(out, /did not make it the active tab|still in the Dock/);
   const now = await sw.evaluate(async ({ windowId, tabId }) => {
     const [w, t] = await Promise.all([chrome.windows.get(windowId), chrome.tabs.get(tabId)]);

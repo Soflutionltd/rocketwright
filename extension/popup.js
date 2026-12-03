@@ -4,6 +4,7 @@ let tab = null;
 let labelLoaded = false;
 let windowNameLoaded = false;
 let tabNameLoaded = false;
+let tabName = { name: '', manual: false };
 // What the top line shows: browser › window › tab.
 const path = { browser: '', window: '', tab: '' };
 
@@ -17,13 +18,14 @@ function renderPath(named, connected) {
     unnamed ? Object.assign(document.createElement('span'), { className: 'missing', textContent: 'Unnamed browser' })
       : path.browser && Object.assign(document.createElement('b'), { textContent: path.browser }),
     path.window && document.createTextNode(`${path.browser || unnamed ? ' › ' : ''}${path.window}`),
-    path.tab && document.createTextNode(`${path.browser || unnamed || path.window ? ' › ' : ''}${path.tab}`),
+    path.tab && (path.browser || unnamed || path.window) && document.createTextNode(' › '),
+    path.tab && Object.assign(document.createElement('b'), { textContent: path.tab }),
   ].filter(Boolean);
   $('path').replaceChildren(...parts);
 }
 
 async function render() {
-  const s = await chrome.storage.local.get(['status', 'statusDetail', 'token', 'port', 'recording', 'label', 'name', 'named']);
+  const s = await chrome.storage.local.get(['status', 'statusDetail', 'token', 'port', 'recording', 'label', 'name', 'named', 'profileName']);
   const connected = s.status === 'connected';
   $('dot').className = s.status || '';
   $('status').textContent = connected ? 'Connected to Rocketwright.' : (s.statusDetail || 'Not connected.');
@@ -38,17 +40,20 @@ async function render() {
   $('nameInfo').textContent = !connected
     ? 'Each browser profile gets a name of its own, the same in all its windows.'
     : named
-      ? `Agents pick this browser profile as "${s.name}", whatever the window. Change it above if you like.`
+      ? `Agents know this browser as "${s.name}", whatever the window. Change its name above if you like.`
       : `This browser has no name yet: agents only see "${s.name}". Give it one (e.g. Work) to tell it from your other browsers.`;
-  path.browser = named && (s.label || s.name) ? spoken(s.label && !s.name ? s.label : s.name) : '';
+  // As people call it: the name the user gave, else the profile's ("Soflution"), else Rocketwright's ("Brave 2").
+  path.browser = named ? (s.label || s.profileName || (s.name ? spoken(s.name) : '')) : '';
   // This window's id (never given to another window) and name (its profile's and its number), the name ready to change.
   if (tab && !windowNameLoaded) {
     const { key, name, manual } = await send({ type: 'windowName', windowId: tab.windowId });
-    $('windowKey').textContent = key ? `· ${key}` : '';
+    // "W2" is window 2 of this browser: counted in this browser only, kept while the window is open.
+    const n = /^w\d+$/i.test(key || '') ? key.slice(1) : '';
+    $('windowKey').textContent = n ? `· ${n}` : '';
     $('windowName').value = name || '';
-    path.window = name && name !== key ? `${key} "${name}"` : key || '';
-    $('windowNameInfo').textContent = key
-      ? `Agents know this window as ${key}${name && name !== key ? ` "${name}"` : ''}: tell yours "work in window ${key}" and its tabs open here. ${manual ? 'You chose this name.' : 'Name it above if you like.'}`
+    path.window = n ? `Window ${n}` : '';
+    $('windowNameInfo').textContent = n
+      ? `Window ${n} of this browser, until it closes: tell your agent "work in window ${n}" and its tabs open here. ${manual ? 'You chose this name.' : 'Name it above if you like.'}`
       : '';
     windowNameLoaded = true;
   }
@@ -56,11 +61,18 @@ async function render() {
   if (tab && !tabNameLoaded) {
     const { name, manual } = await send({ type: 'tabName', tabId: tab.id });
     $('tabName').value = name || '';
-    path.tab = name || '';
-    $('tabNameInfo').textContent = name
-      ? `Agents can take this tab by its name: "work in tab ${name}". ${manual ? 'You chose this name; clear it to get the automatic one back.' : 'Named after its site; name it above if you like.'}`
-      : '';
+    tabName = { name: name || '', manual: !!manual };
     tabNameLoaded = true;
+  }
+  // The tab's number comes from Rocketwright a moment after the tab opened: read again on each change.
+  if (tab) {
+    const { number } = await send({ type: 'tabName', tabId: tab.id });
+    $('tabNumber').textContent = number ? `· ${number}` : '';
+    path.tab = number ? `Tab ${number}` : tabName.name;
+    const how = tabName.manual ? 'You chose this name; clear it to get the automatic one back.' : 'Named after its site; name it above if you like.';
+    $('tabNameInfo').textContent = number
+      ? `Tab ${number} in all your browsers, as long as it stays open: tell your agent "work in tab ${number}"${tabName.name ? ` or "work in tab ${tabName.name}"` : ''}. ${how}`
+      : tabName.name ? `Agents can take this tab by its name: "work in tab ${tabName.name}". ${how}` : '';
   }
   renderPath(named, connected);
   $('connect').classList.toggle('hidden', connected);
@@ -103,7 +115,7 @@ async function renderDriven(connected) {
     const where = document.createElement('span');
     where.className = 'where';
     const n = /^w\d+$/i.test(t.windowKey) ? t.windowKey.slice(1) : t.windowKey;
-    where.textContent = `Window ${n}${t.windowName && t.windowName !== t.windowKey ? ` "${t.windowName}"` : ''}, tab ${t.index}${t.tabName ? ` "${t.tabName}"` : ''}${t.site ? ` · ${t.site}` : ''}`;
+    where.textContent = `Window ${n} › ${t.number ? `Tab ${t.number}` : `tab ${t.index} from the left`}${t.tabName ? ` "${t.tabName}"` : ''}${t.site ? ` · ${t.site}` : ''}`;
     const who = document.createElement('span');
     who.className = 'who';
     who.textContent = t.label || 'An agent';
