@@ -1047,6 +1047,8 @@ export class ExtensionRelay {
           throw e;
         }
       }
+      case 'nameBrowser':
+        return this.nameBrowser(this.bridgeFor(p.key), String(p.profile || ''));
       case 'retire':
         // A newer Rocketwright replaces this daemon, only when nobody else depends on it.
         if (this.clients.size > 1) throw new Error('other Rocketwright processes still use this relay');
@@ -1095,6 +1097,31 @@ export class ExtensionRelay {
       if (bridge.closed(ws, code, String(reason || ''))) this.forget(bridge);
       else this.broadcastBrowsers();
     });
+  }
+
+  /**
+   * Gives a browser whose profile name cannot be read the name of the profile Rocketwright just opened in it (a
+   * profile written in ~/.rocketwright/profiles.json): kept in browsers.json, so it comes back under that name. The
+   * extension is asked to reconnect, and gets the new name in the relay's welcome. A name typed by the user in the
+   * popup is never overridden, nor a browser an agent drives right now.
+   */
+  private nameBrowser(bridge: ExtensionBridge, profile: string): { key: string } {
+    const name = profile.trim().slice(0, 60);
+    const key = `${browserKey(bridge.info.browser)}-${slug(name)}`;
+    if (!slug(name)) throw new Error('profile: the name of the browser profile.');
+    if (bridge.info.label) throw new Error(`${bridge.key} is named "${bridge.info.label}" in its Rocketwright extension popup: the user's name is kept.`);
+    if (bridge.info.profile && slug(bridge.info.profile) !== slug(name)) throw new Error(`${bridge.key} runs in profile "${bridge.info.profile}", not "${name}".`);
+    if ([...this.bridges.values()].some((b) => b.key === key && b.instance !== bridge.instance) || this.names.takenBy(key, bridge.instance)) {
+      throw new Error(`${key} is already the name of another browser (~/.rocketwright/browsers.json): nothing was renamed.`);
+    }
+    if (bridge.key === key) return { key };
+    if (bridge.views.size) throw new Error(`${bridge.key} is driven by an agent right now: it is renamed once its tabs are let go.`);
+    this.names.set(bridge.instance, key, name);
+    log(`${bridge.key}: named ${key} (profile "${name}" opened by Rocketwright)`);
+    this.bridges.delete(bridge.key);
+    bridge.retire();
+    this.broadcastBrowsers();
+    return { key };
   }
 
   private register(ws: WebSocket, hello: Hello, legacy: boolean): ExtensionBridge {

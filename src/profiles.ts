@@ -9,6 +9,7 @@ import { existsSync, readdirSync, readFileSync, readlinkSync, statSync } from 'n
 import { homedir, platform } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { config } from './config.js';
 import { slug } from './relay-protocol.js';
 import { launchViaHub } from './hub.js';
 
@@ -56,6 +57,8 @@ export interface LocalProfile {
   separate?: boolean;
   /** The browser's own default name ("Person 1", "Votre Chromium"): it says nothing, so it never names a browser. */
   defaultName?: boolean;
+  /** Written by the user in ~/.rocketwright/profiles.json, not read from the browser's files. */
+  configured?: boolean;
 }
 
 /** The name a profile gives its browser: the one the user chose, never the browser's default. */
@@ -108,21 +111,7 @@ export function knownBrowsers(): KnownBrowser[] {
   const home = homedir();
   if (platform() === 'darwin') {
     const support = join(home, 'Library/Application Support');
-    const mac = [
-      ['chrome', 'Google/Chrome', 'Google Chrome'],
-      ['chrome', 'Google/Chrome Beta', 'Google Chrome Beta'],
-      ['chrome', 'Google/Chrome Canary', 'Google Chrome Canary'],
-      // The agent's own measuring browser: a brand of its own, so "chrome-<name>" never picks one of its profiles.
-      ['chrome-testing', 'Google/Chrome for Testing', 'Google Chrome for Testing'],
-      ['chromium', 'Chromium', 'Chromium'],
-      ['brave', 'BraveSoftware/Brave-Browser', 'Brave Browser'],
-      ['brave', 'BraveSoftware/Brave-Browser-Beta', 'Brave Browser Beta'],
-      ['edge', 'Microsoft Edge', 'Microsoft Edge'],
-      // Arc keeps its own spaces and ignores --profile-directory: listed, never opened by profile.
-      ['arc', 'Arc/User Data', null],
-      ['vivaldi', 'Vivaldi', 'Vivaldi'],
-      ['opera', 'com.operasoftware.Opera', 'Opera'],
-    ] as const;
+    const mac = MAC_BROWSERS;
     const main: KnownBrowser[] = mac.map(([brand, dir, app]) => ({ brand, dataDir: join(support, dir), app }));
     // The first app of each brand opens its separate instances.
     const apps = new Map<string, string | null>();
@@ -139,14 +128,92 @@ export function knownBrowsers(): KnownBrowser[] {
   return [];
 }
 
+/** The Chromium browsers of macOS: brand, data folder under ~/Library/Application Support, application. */
+const MAC_BROWSERS = [
+      ['chrome', 'Google/Chrome', 'Google Chrome'],
+      ['chrome', 'Google/Chrome Beta', 'Google Chrome Beta'],
+      ['chrome', 'Google/Chrome Canary', 'Google Chrome Canary'],
+      // The agent's own measuring browser: a brand of its own, so "chrome-<name>" never picks one of its profiles.
+      ['chrome-testing', 'Google/Chrome for Testing', 'Google Chrome for Testing'],
+      ['chromium', 'Chromium', 'Chromium'],
+      ['brave', 'BraveSoftware/Brave-Browser', 'Brave Browser'],
+      ['brave', 'BraveSoftware/Brave-Browser-Beta', 'Brave Browser Beta'],
+      ['edge', 'Microsoft Edge', 'Microsoft Edge'],
+      // Arc keeps its own spaces and ignores --profile-directory: listed, never opened by profile.
+      ['arc', 'Arc/User Data', null],
+      ['vivaldi', 'Vivaldi', 'Vivaldi'],
+      ['opera', 'com.operasoftware.Opera', 'Opera'],
+] as const;
+
+/**
+ * Browser profiles the user named in ~/.rocketwright/profiles.json, for browsers whose files Rocketwright may not read
+ * (macOS keeps other apps out of a browser's data folder):
+ *   { "chrome-soflution": { "app": "Google Chrome", "dir": "Profile 5" } }
+ * The key is the name fl_open takes; "dir" is the last part of "Profile Path" at chrome://version in that profile.
+ * Optional: "name" (shown, defaults to the key without the brand), "dataDir" (a data folder of its own).
+ */
+export function profilesFile(): string {
+  return join(config.home, 'profiles.json');
+}
+
+/** An entry of profiles.json that cannot be used yet, with what to fill in. */
+export interface ProfileSettingProblem { key: string; problem: string }
+
+let settingProblems: ProfileSettingProblem[] = [];
+export function profileSettingProblems(): ProfileSettingProblem[] {
+  return settingProblems;
+}
+
+/** The profiles written in profiles.json (read each time: the user may fill it in while Rocketwright runs). */
+export function configuredProfiles(): LocalProfile[] {
+  settingProblems = [];
+  let raw: string;
+  try { raw = readFileSync(profilesFile(), 'utf8'); } catch { return []; }
+  let entries: Record<string, { app?: unknown; dir?: unknown; name?: unknown; dataDir?: unknown }>;
+  try {
+    entries = JSON.parse(raw);
+    if (!entries || typeof entries !== 'object' || Array.isArray(entries)) throw new Error('not an object');
+  } catch (e) {
+    settingProblems.push({ key: '*', problem: `${profilesFile()} is not valid JSON (${(e as Error).message})` });
+    return [];
+  }
+  const out: LocalProfile[] = [];
+  for (const [key, entry] of Object.entries(entries)) {
+    const app = typeof entry?.app === 'string' ? entry.app.trim() : '';
+    const known = MAC_BROWSERS.find(([, , a]) => a !== null && a.toLowerCase() === app.toLowerCase());
+    const brand = known?.[0];
+    const name = slug(key);
+    if (!known || !brand || !name.startsWith(`${brand}-`) || name.length <= brand.length + 1) {
+      settingProblems.push({ key, problem: `"${key}": "app" must be a browser Rocketwright knows (${MAC_BROWSERS.filter(([, , a]) => a).map(([, , a]) => a).join(', ')}) and the key its brand, a dash and a name (e.g. "chrome-soflution" for Google Chrome)` });
+      continue;
+    }
+    const dir = typeof entry.dir === 'string' ? entry.dir.trim() : '';
+    if (!dir || dir.includes('/') || dir.includes('..') || dir.length > 100) {
+      settingProblems.push({ key, problem: `"${key}" has no profile folder: fill in "dir" in ${profilesFile()} with the last part of "Profile Path" shown at chrome://version in that ${known[2]} profile (e.g. "Profile 5")` });
+      continue;
+    }
+    const dataDir = typeof entry.dataDir === 'string' && isAbsolute(entry.dataDir) ? entry.dataDir : join(homedir(), 'Library/Application Support', known[1]);
+    const shown = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 60) : name.slice(brand.length + 1);
+    out.push({ brand, dataDir, app: known[2], dir, name: shown, configured: true });
+  }
+  return out;
+}
+
 /** Browsers whose profile list this process may not read (a sandbox, macOS privacy settings), with why. */
 const unreadable = new Map<string, string>();
 export function profileReadProblems(): string[] {
   return [...unreadable].map(([dir, code]) => `${dir} (${code})`);
 }
 
-/** Every profile of every installed browser, with the name the user gave it. */
+/** Every profile of every installed browser, with the name the user gave it. A profile in profiles.json wins. */
 export function localProfiles(): LocalProfile[] {
+  const configured = configuredProfiles();
+  const same = (p: LocalProfile) => configured.some((c) => c.brand === p.brand && (slug(c.name) === slug(p.name) || (c.dataDir === p.dataDir && c.dir === p.dir)));
+  return [...configured, ...readProfiles().filter((p) => !same(p))];
+}
+
+/** The profiles each browser lists in its Local State, when this process may read it. */
+function readProfiles(): LocalProfile[] {
   const out: LocalProfile[] = [];
   for (const b of knownBrowsers()) {
     let state: any;

@@ -15,7 +15,8 @@ import { join } from 'node:path';
 import { config } from './config.js';
 import { loadToken } from './auth.js';
 import { macosAppsSync } from './macos-apps.js';
-import { dataDirInUse, EXTENSION_STORE_URL, extensionDir, extensionInstall, matchProfiles, openProfile, profileOpen, profileReadProblems, type LocalProfile } from './profiles.js';
+import { dataDirInUse, EXTENSION_STORE_URL, extensionDir, extensionInstall, matchProfiles, openProfile, profileOpen, profileReadProblems, profileSettingProblems, type LocalProfile } from './profiles.js';
+import { slug } from './relay-protocol.js';
 import { getRelayClient, relayClient, type RelayClient } from './relay-client.js';
 import { VERSION } from './version.js';
 import { startCdpFilter, type CdpFilter } from './cdp-filter.js';
@@ -195,6 +196,9 @@ async function findOrOpen(relay: RelayClient, name: string | undefined, launch: 
   }
   const profile = matches[0];
   if (!profile) {
+    // An entry of profiles.json for this name that is not filled in: say what to write, rather than wait.
+    const unfinished = profileSettingProblems().find((p) => p.key === '*' || slug(p.key) === slug(name) || slug(p.key).endsWith(`-${slug(name)}`));
+    if (unfinished && !relay.find(name)) throw new Error(`Browser "${name}" cannot be opened yet: ${unfinished.problem}.${openFoldersHint(name)}`);
     return relay.waitFor(name, config.extensionWaitMs).catch((e: Error) => {
       // A browser whose profiles this process may not read cannot be opened by name: say so rather than nothing.
       const problems = profileReadProblems();
@@ -222,15 +226,80 @@ async function findOrOpen(relay: RelayClient, name: string | undefined, launch: 
         `If its extension still does not connect once open: ${whyNotConnected(profile)}${alternatives}`
     );
   }
+  // A profile from profiles.json: its browser's files cannot be read, so the extension that shows up after the launch
+  // (a new connection, or a new window of a connected browser) is that profile's, and gets its name.
+  const before = profile.configured ? await windowsOf(relay, profile.brand) : null;
   try {
     await openProfile(profile);
   } catch (e) {
     throw new Error(`Could not open ${profile.brand} profile "${profile.name}"${where}: ${(e as Error).message}${launchHint(e as NodeJS.ErrnoException)}`);
   }
+  const deadline = Date.now() + Math.max(config.extensionWaitMs, 45000);
+  if (before) await nameOpened(relay, name, profile, before, deadline);
   try {
-    return await live(Math.max(config.extensionWaitMs, 45000));
+    return await live(Math.max(1000, deadline - Date.now()));
   } catch {
     throw new Error(`Opened ${profile.brand} profile "${profile.name}"${where} with the Rocketwright extension loaded, but it did not connect: ${whyNotConnected(profile)}${alternatives}`);
+  }
+}
+
+/** The windows of each connected browser of this brand, by its name: what a launch is compared with. */
+async function windowsOf(relay: RelayClient, brand: string): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+  for (const b of relay.browsers) {
+    if (b.away || (b.key !== brand && !b.key.startsWith(`${brand}-`))) continue;
+    try {
+      const tabs = await relay.request('tabs', { key: b.key }, 5000) as { window: number; windowKey?: string }[];
+      out.set(b.key, new Set(tabs.map((t) => t.windowKey || String(t.window))));
+    } catch {
+      out.set(b.key, new Set());
+    }
+  }
+  return out;
+}
+
+/**
+ * After Rocketwright opened a profile of profiles.json: the one browser of that brand that connected since, unnamed,
+ * or that shows a window it did not have, runs that profile. The relay gives it the profile's name, kept for its next
+ * connections. Two such browsers at once: nothing is named, rather than the wrong one.
+ */
+async function nameOpened(relay: RelayClient, name: string, profile: LocalProfile, before: Map<string, Set<string>>, deadline: number): Promise<void> {
+  while (Date.now() < deadline) {
+    const now = relay.find(name);
+    if (now && !now.away) return;
+    const after = await windowsOf(relay, profile.brand);
+    const found: string[] = [];
+    for (const [key, windows] of after) {
+      const info = relay.browsers.find((b) => b.key === key);
+      if (!info || info.label || (info.profile && slug(info.profile) !== slug(profile.name))) continue;
+      const was = before.get(key);
+      if (was ? [...windows].some((w) => !was.has(w)) : !info.profile) found.push(key);
+    }
+    if (found.length > 1) {
+      throw new Error(`Opened ${profile.brand} profile "${profile.name}", but ${found.join(' and ')} both changed at that moment: none was named "${profile.brand}-${slug(profile.name)}". Close the window opened by mistake, then fl_open again.`);
+    }
+    if (found.length === 1) {
+      await relay.request('nameBrowser', { key: found[0], profile: profile.name }, 5000).catch((e: Error) => {
+        throw new Error(`Opened ${profile.brand} profile "${profile.name}" (connected as ${found[0]}), but it could not be named: ${/Unknown method nameBrowser/.test(e.message) ? 'the Rocketwright relay is older than this Rocketwright; it is replaced once no other agent uses it' : e.message}`);
+      });
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+/** The profile folders the running browser of that name has open (lsof reads no file, only what the process holds). */
+function openFoldersHint(name: string): string {
+  if (platform() !== 'darwin') return '';
+  const brand = slug(name).split('-')[0];
+  const app = brand === 'brave' ? 'Brave Browser' : brand === 'edge' ? 'Microsoft Edge' : brand === 'chrome' ? 'Google Chrome' : '';
+  if (!app) return '';
+  try {
+    const out = execFileSync('/usr/sbin/lsof', ['-Fn', '-c', app], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const dirs = [...new Set([...out.matchAll(/^n.*?\/Application Support\/[^\n]*?\/((?:Default|Profile \d+|Guest Profile))\//gm)].map((m) => m[1]!))];
+    return dirs.length ? ` ${app} has these profile folders open right now: ${dirs.join(', ')}.` : '';
+  } catch {
+    return '';
   }
 }
 
