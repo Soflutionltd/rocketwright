@@ -69,7 +69,12 @@ const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid
 app.isNil() ? 'gone' : (app.activateWithOptions($.NSApplicationActivateAllWindows) ? 'ok' : 'refused');`;
   return new Promise((resolve) => {
     execFile('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 5000 }, (err, out) => {
-      if (err) return resolve(`macOS refused to run osascript (${err.message.split('\n')[0]})`);
+      if (err) {
+        const first = err.message.split('\n')[0] ?? '';
+        // A sandbox around Rocketwright (McpHub "shield") forbids starting programs it does not list.
+        if (/EPERM|EACCES/.test(first)) return resolve(`Rocketwright runs in a sandbox that forbids osascript, which brings the browser to the front (${first}). In McpHub, add "allowExec": ["osascript"] to the sandbox of the rocketwright server, then restart it; meanwhile tell the user which browser, window and tab to look at`);
+        return resolve(`macOS refused to run osascript (${first})`);
+      }
       const said = String(out).trim();
       resolve(said === 'ok' ? '' : said === 'gone' ? `process ${pid} is gone` : `macOS did not bring process ${pid} to the front`);
     });
