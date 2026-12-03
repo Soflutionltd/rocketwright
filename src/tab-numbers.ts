@@ -1,137 +1,95 @@
-// Tab numbers: each tab of every connected browser gets a number of its own ("tab 47"), unique across all the
-// browsers, that never changes while the tab is open, whatever tabs open, close or move around it. The relay gives
-// them, the only one that sees every browser, and keeps them in ~/.rocketwright/tab-numbers.json so that a browser
-// restarted gives its restored tabs their numbers back.
+// Tab numbers: each tab of every connected browser gets a number ("tab 47") from its place, as the user sees it:
+// the browsers one after another, each browser window by window (W1, W2...), each window from left to right. The
+// numbers follow one another with no gap, and the badge of a tab always shows the number agents take it by. A tab
+// opened, closed or moved renumbers the tabs after it. The relay gives them, the only one that sees every browser,
+// and keeps the order of the browsers in ~/.rocketwright/tab-numbers.json so that it stays the same after a restart.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-/** A freed number waits this long before another tab gets it: "tab 12" never names a new tab right after the old one closed. */
-export const NUMBER_COOLDOWN_MS = 10 * 60 * 1000;
-/**
- * After a browser restart its tabs come back a few at a time, some first without an address: the numbers of the last
- * session not found yet wait this long for them before they are freed.
- */
-export const RESTORE_GRACE_MS = 2 * 60 * 1000;
-/** Numbers of a browser not seen for this long are forgotten (a browser profile no longer used). */
-export const NUMBER_FORGET_MS = 14 * 24 * 60 * 60 * 1000;
-
-/** A tab as its extension lists it: the browser's own id (it changes when the browser restarts) and its address. */
-export type OpenTab = { tabId: number; url: string };
-
-type Entry = {
-  n: number;
-  /** The browser profile (the extension's instance id), and its browser session: a new session = the browser restarted. */
-  instance: string;
-  session: string;
-  tabId: number;
-  url: string;
-  seenAt: number;
-  /** When the tab closed; the number is free again NUMBER_COOLDOWN_MS later. */
-  freedAt?: number;
-  /** A tab of the last session not found again since the browser restarted, at that time: its number waits for it. */
-  waitingSince?: number;
-};
+/** The numbers of the tabs of one browser, by tab id. */
+export type Numbers = Record<number, number>;
 
 export class TabNumbers {
-  private entries: Entry[] = [];
+  /** The browser profiles (the extensions' instance ids), in the order they first connected. */
+  private order: string[] = [];
+  /** The open tabs of each connected browser, by tab id, in their order in the browser. */
+  private open = new Map<string, number[]>();
+  private given = new Map<string, Numbers>();
 
   constructor(private readonly file: string | null, private readonly onSaveError: (e: Error) => void = () => {}) {
     if (!file || !existsSync(file)) return;
     try {
-      const read = JSON.parse(readFileSync(file, 'utf8')) as { entries?: unknown };
-      if (Array.isArray(read.entries)) this.entries = read.entries.filter(isEntry);
-    } catch { this.entries = []; }
+      const read = JSON.parse(readFileSync(file, 'utf8')) as { order?: unknown; entries?: { instance?: unknown; n?: unknown }[] };
+      if (Array.isArray(read.order)) this.order = read.order.filter((x): x is string => typeof x === 'string');
+      else if (Array.isArray(read.entries)) {
+        // Before 2.12.0 each tab kept a number of its own: the browser that held the smallest numbers comes first.
+        const first = new Map<string, number>();
+        for (const e of read.entries) {
+          if (typeof e?.instance !== 'string' || !Number.isInteger(e.n)) continue;
+          first.set(e.instance, Math.min(first.get(e.instance) ?? Infinity, Number(e.n)));
+        }
+        this.order = [...first.entries()].sort((a, b) => a[1] - b[1]).map(([id]) => id);
+      }
+    } catch { this.order = []; }
   }
 
   /**
-   * Numbers every open tab of one browser, as of now, and answers them by tab id. A tab keeps its number while it is
-   * open. After the browser restarted (another session), a tab showing the same address as a tab of the last session
-   * takes that tab's number back. Tabs closed since free their numbers.
+   * The open tabs of one browser, in their order (window by window, left to right): every browser is numbered again,
+   * and the browsers whose numbers changed are answered with all their numbers.
    */
-  sync(instance: string, session: string, open: OpenTab[], now = Date.now()): Record<number, number> {
-    this.prune(now);
-    const tabs = open.filter((t) => Number.isInteger(t.tabId)).map((t) => ({ tabId: t.tabId, url: String(t.url || '') }));
-    const mine = this.entries.filter((e) => e.instance === instance && e.freedAt === undefined);
-    const numbers: Record<number, number> = {};
-    const placed = new Set<number>();
-    const give = (e: Entry, t: OpenTab) => {
-      Object.assign(e, { session, tabId: t.tabId, url: t.url, seenAt: now });
-      delete e.waitingSince;
-      numbers[t.tabId] = e.n;
-      placed.add(t.tabId);
-    };
-    // Same session: the same tab, by its id. A tab the browser put to sleep to save memory (or replaced) comes back
-    // under a new id with the same address: it keeps its number. Otherwise the tab closed.
-    const gone: Entry[] = [];
-    for (const e of mine.filter((x) => x.session === session)) {
-      const t = tabs.find((x) => x.tabId === e.tabId && !placed.has(x.tabId));
-      if (t) give(e, t); else gone.push(e);
+  sync(instance: string, tabIds: number[]): Map<string, Numbers> {
+    if (!this.order.includes(instance)) {
+      this.order.push(instance);
+      this.save();
     }
-    for (const e of gone) {
-      const t = e.url ? tabs.find((x) => !placed.has(x.tabId) && x.url === e.url) : undefined;
-      if (t) give(e, t); else e.freedAt = now;
-    }
-    // Another session (the browser or the extension restarted): the same id and address first, then the same address.
-    const before = mine.filter((x) => x.session !== session);
-    const back = (e: Entry, t: OpenTab) => { give(e, t); before.splice(before.indexOf(e), 1); };
-    for (const e of [...before]) {
-      const t = tabs.find((x) => !placed.has(x.tabId) && x.tabId === e.tabId && x.url === e.url);
-      if (t) back(e, t);
-    }
-    for (const e of [...before]) {
-      const t = e.url ? tabs.find((x) => !placed.has(x.tabId) && x.url === e.url) : undefined;
-      if (t) back(e, t);
-    }
-    // Not back yet: kept for the tabs still being restored, freed once the wait is over.
-    for (const e of before) {
-      e.waitingSince ??= now;
-      if (now - e.waitingSince >= RESTORE_GRACE_MS) { e.freedAt = now; delete e.waitingSince; }
-    }
-    const waiting = before.some((e) => e.freedAt === undefined);
-    // New tabs: the smallest number no tab holds, nor freed less than NUMBER_COOLDOWN_MS ago. A tab with no address
-    // yet, while numbers wait for restored tabs, may be one of them: it is numbered once its address is known.
-    for (const t of tabs) {
-      if (placed.has(t.tabId) || (waiting && !t.url)) continue;
-      const held = new Set(this.entries.map((e) => e.n));
-      let n = 1;
-      while (held.has(n)) n++;
-      const e: Entry = { n, instance, session, tabId: t.tabId, url: t.url, seenAt: now };
-      this.entries.push(e);
-      give(e, t);
-    }
-    this.save();
-    return numbers;
+    this.open.set(instance, [...new Set(tabIds.filter((id) => Number.isInteger(id)))]);
+    return this.renumber();
+  }
+
+  /** A browser no longer connected: its tabs give their numbers up, the browsers after it are numbered again. */
+  drop(instance: string): Map<string, Numbers> {
+    if (!this.open.delete(instance)) return new Map();
+    this.given.delete(instance);
+    return this.renumber();
   }
 
   /** Who holds a number now: the browser profile and the tab id, or undefined when no open tab has it. */
-  find(n: number): { instance: string; session: string; tabId: number } | undefined {
-    const e = this.entries.find((x) => x.n === n && x.freedAt === undefined && x.waitingSince === undefined);
-    return e && { instance: e.instance, session: e.session, tabId: e.tabId };
+  find(n: number): { instance: string; tabId: number } | undefined {
+    for (const [instance, numbers] of this.given) {
+      for (const [tabId, held] of Object.entries(numbers)) if (held === n) return { instance, tabId: Number(tabId) };
+    }
+    return undefined;
   }
 
   /** The number of a tab of a browser profile, if it has one. */
   numberOf(instance: string, tabId: number): number | undefined {
-    return this.entries.find((x) => x.instance === instance && x.tabId === tabId && x.freedAt === undefined && x.waitingSince === undefined)?.n;
+    return this.given.get(instance)?.[tabId];
   }
 
-  private prune(now: number) {
-    this.entries = this.entries.filter((e) => (e.freedAt === undefined ? now - e.seenAt < NUMBER_FORGET_MS : now - e.freedAt < NUMBER_COOLDOWN_MS));
+  private renumber(): Map<string, Numbers> {
+    const changed = new Map<string, Numbers>();
+    let n = 0;
+    for (const instance of this.order) {
+      const tabs = this.open.get(instance);
+      if (!tabs) continue;
+      const numbers: Numbers = {};
+      for (const tabId of tabs) numbers[tabId] = ++n;
+      const before = this.given.get(instance);
+      const same = before && Object.keys(before).length === tabs.length && tabs.every((id) => before[id] === numbers[id]);
+      if (same) continue;
+      this.given.set(instance, numbers);
+      changed.set(instance, numbers);
+    }
+    return changed;
   }
 
   private save() {
     if (!this.file) return;
     try {
       mkdirSync(dirname(this.file), { recursive: true });
-      writeFileSync(this.file, JSON.stringify({ entries: this.entries }) + '\n');
+      writeFileSync(this.file, JSON.stringify({ order: this.order }) + '\n');
     } catch (e) {
       this.onSaveError(e as Error);
     }
   }
-}
-
-function isEntry(x: unknown): x is Entry {
-  const e = x as Entry;
-  return !!e && typeof e === 'object' && Number.isInteger(e.n) && e.n > 0 && typeof e.instance === 'string'
-    && typeof e.session === 'string' && Number.isInteger(e.tabId) && typeof e.url === 'string' && typeof e.seenAt === 'number'
-    && (e.freedAt === undefined || typeof e.freedAt === 'number') && (e.waitingSince === undefined || typeof e.waitingSince === 'number');
 }

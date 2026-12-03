@@ -200,7 +200,7 @@ export function buildServer(): McpServer {
   s.registerTool('fl_adopt', {
     description: 'Take control of a tab the user already has open in the browser (its number, first match on a URL substring, its id from fl_tabs all:true, or its name), e.g. a site they just signed in to by hand. Returns its snapshot.',
     inputSchema: {
-      number: z.number().int().positive().optional().describe('The tab\'s number, as the user reads it on the extension\'s badge or popup ("tab 47", "Soflution › Window 2 › Tab 47"): unique across all their browsers, browser not needed. With browser or window, the tab must be there or nothing is taken.'),
+      number: z.number().int().positive().optional().describe('The tab\'s number, as the user reads it on the extension\'s badge or popup ("tab 47", "Soflution › Window 2 › Tab 47"): unique across all their browsers, browser not needed. It is its place (the browsers one after another, window by window, left to right), so a tab opened, closed or moved before it changes it: take it as soon as the user names it. With browser or window, the tab must be there or nothing is taken.'),
       window: z.string().optional().describe('With number only: the window the user named ("2" or "W2"), checked against where the tab is.'),
       url: z.string().min(3).optional().describe('Substring of the tab URL (at least 3 characters), e.g. "github.com/settings"'),
       id: z.number().int().optional().describe('Instead of url: the tab\'s #id listed by fl_tabs all:true, with its browser.'),

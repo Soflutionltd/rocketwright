@@ -76,32 +76,31 @@ chrome.tabs.onAttached.addListener(refreshBadgeSoon);
 chrome.tabs.onUpdated.addListener((_tabId, change) => { if (change.status) refreshBadgeSoon(); });
 
 // ---- Tab numbers ------------------------------------------------------------------------------------
-// Each tab has a number of its own, unique across all the browsers connected to Rocketwright ("tab 47"), that stays
-// while the tab is open. Rocketwright gives them (it sees every browser): the extension sends its open tabs whenever
-// one opens, closes or changes address, and gets the numbers back. The browser session tells Rocketwright when the
-// browser restarted (tab ids then change): restored tabs get their numbers back by their address.
-async function browserSession() {
-  const { browserSession: known } = await chrome.storage.session.get('browserSession');
-  if (known) return known;
-  const made = crypto.randomUUID();
-  await chrome.storage.session.set({ browserSession: made });
-  return made;
-}
-
+// Each tab has a number from its place, as the user sees it ("tab 47"): the browsers connected to Rocketwright one
+// after another, each window by window, each window from left to right, with no gap. Rocketwright gives them (it sees
+// every browser): the extension sends its open tabs in their order whenever one opens, closes or moves, and gets the
+// numbers back.
 let numbersSoon = null;
 function sendTabsSoon() {
   if (numbersSoon) return;
   numbersSoon = setTimeout(async () => {
     numbersSoon = null;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    const tabs = (await chrome.tabs.query({})).map((t) => ({ tabId: t.id, url: t.pendingUrl || t.url || '' }));
-    send({ type: 'tabs', session: await browserSession(), tabs });
+    // In the order the user sees them: window by window (W1, W2..., other windows last), each from left to right.
+    const place = new Map((await windowNames()).map((w) => [w.id, WINDOW_KEY.test(w.key) ? Number(w.key.slice(1)) : Infinity]));
+    const rank = (t) => place.get(t.windowId) ?? Infinity;
+    const tabs = (await chrome.tabs.query({}))
+      .sort((a, b) => rank(a) - rank(b) || a.windowId - b.windowId || a.index - b.index)
+      .map((t) => ({ tabId: t.id }));
+    send({ type: 'tabs', tabs });
   }, 300);
 }
 chrome.tabs.onCreated.addListener(sendTabsSoon);
 chrome.tabs.onRemoved.addListener(sendTabsSoon);
 chrome.tabs.onReplaced.addListener(sendTabsSoon);
-chrome.tabs.onUpdated.addListener((_tabId, change) => { if (change.url) sendTabsSoon(); });
+chrome.tabs.onMoved.addListener(sendTabsSoon);
+chrome.tabs.onAttached.addListener(sendTabsSoon);
+chrome.tabs.onDetached.addListener(sendTabsSoon);
 
 /** The browser as people call it: the name the user gave it, else its profile's, else Rocketwright's ("Brave 2"). */
 async function browserName() {

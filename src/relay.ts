@@ -25,7 +25,7 @@ import { join } from 'node:path';
 import { chosenName, profileOfInstance, profileReadProblems } from './profiles.js';
 import { macFor, macMatches, RELAY_PROTOCOL, slug, urlMatches, type BrowserInfo, type MatchMode } from './relay-protocol.js';
 import { VERSION } from './version.js';
-import { TabNumbers } from './tab-numbers.js';
+import { TabNumbers, type Numbers } from './tab-numbers.js';
 
 interface Tab {
   tabId: number;
@@ -343,9 +343,9 @@ class ExtensionBridge {
       }
       case 'attached': return this.keepOnly(Array.isArray(m.tabIds) ? m.tabIds.map(Number) : []);
       case 'tabs': {
-        // Every open tab of this browser (2.11.0 on): each gets its number, unique across the browsers.
-        const open = Array.isArray(m.tabs) ? m.tabs.map((t: { tabId?: unknown; url?: unknown }) => ({ tabId: Number(t?.tabId), url: String(t?.url || '') })) : [];
-        this.send({ type: 'tabNumbers', numbers: this.relay.tabNumbers.sync(this.instance, String(m.session || ''), open) });
+        // Every open tab of this browser in its order (2.11.0 on): the tabs of all the browsers are numbered from their place.
+        const open = Array.isArray(m.tabs) ? m.tabs.map((t: { tabId?: unknown }) => Number(t?.tabId)) : [];
+        this.relay.sendTabNumbers(this.relay.tabNumbers.sync(this.instance, open));
         return;
       }
       case 'shared': { this.addTab(m.tabId, m.targetInfo, null); return; }
@@ -803,7 +803,15 @@ export class ExtensionRelay {
   /** A browser whose extension did not come back. */
   forget(bridge: ExtensionBridge) {
     if (this.bridges.get(bridge.key) === bridge) this.bridges.delete(bridge.key);
+    if (![...this.bridges.values()].some((b) => b.instance === bridge.instance)) this.sendTabNumbers(this.tabNumbers.drop(bridge.instance));
     this.broadcastBrowsers();
+  }
+
+  /** New tab numbers to the browsers whose numbers changed, for the badges of their tabs. */
+  sendTabNumbers(changed: Map<string, Numbers>) {
+    for (const [instance, numbers] of changed) {
+      for (const b of this.bridges.values()) if (b.instance === instance && b.connected) b.send({ type: 'tabNumbers', numbers });
+    }
   }
 
   /** Who gets a recording made by demonstration in this browser: whoever drove it last, else the most recent client. */

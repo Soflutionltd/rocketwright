@@ -109,7 +109,7 @@ test('each tab has a name of its own in its browser, the user can change it, and
   await b.close();
 });
 
-test('each tab has a number of its own, shown on its badge, and fl_adopt takes a tab by its number', async () => {
+test('each tab has its place as number, shown on its badge, and fl_adopt takes a tab by its number', async () => {
   const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
   const a = await ctx.newPage();
   await a.goto(site.url + '/search?num=1');
@@ -124,8 +124,8 @@ test('each tab has a number of its own, shown on its badge, and fl_adopt takes a
     });
     return got.a && got.b ? got : null;
   });
-  assert.notEqual(numbers.a, numbers.b);
-  assert.equal(new Set(numbers.all).size, numbers.all.length);
+  assert.equal(numbers.b, numbers.a + 1, 'the next tab has the next number');
+  assert.deepEqual([...numbers.all].sort((x, y) => x - y), numbers.all.map((_, i) => i + 1), 'no gap');
   // The badge shows the tab's number, the tooltip the whole address.
   await waitFor(async () => (await sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), numbers.idA)) === String(numbers.a));
   assert.match(await sw.evaluate((id) => chrome.action.getTitle({ tabId: id }), numbers.idA), new RegExp(`^Rocketwright: .* › window \\d+ › tab ${numbers.a}$`));
@@ -140,6 +140,20 @@ test('each tab has a number of its own, shown on its badge, and fl_adopt takes a
   const snap = await mcp.call('fl_adopt', { number: numbers.a, browser: 'chromium', window: win, text: 0 });
   assert.match(snap, new RegExp(`^Tab (t\\d+) \\[chromium\\]\\nWhere: chromium, window ${win}(?: "[^"]+")? \\(id W${win}\\), tab ${numbers.a} "[^"]+" \\(\\d+ from the left\\)\\nURL: .*num=1`));
   await mcp.call('fl_release', { tab: /Tab (t\d+)/.exec(snap)[1] });
+  // Tab b dragged before tab a: they swap numbers.
+  await sw.evaluate(async () => {
+    const tabs = await chrome.tabs.query({});
+    const [ta, tb] = ['num=1', 'num=2'].map((part) => tabs.find((t) => t.url.includes(part)));
+    await chrome.tabs.move(tb.id, { windowId: ta.windowId, index: ta.index });
+  });
+  await waitFor(async () => {
+    const now = await sw.evaluate(async () => {
+      const { tabNumbers = {} } = await chrome.storage.session.get('tabNumbers');
+      const tabs = await chrome.tabs.query({});
+      return ['num=1', 'num=2'].map((part) => tabNumbers[tabs.find((t) => t.url.includes(part)).id]);
+    });
+    return now[0] === numbers.b && now[1] === numbers.a;
+  });
   await a.close();
   await b.close();
 });
