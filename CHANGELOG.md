@@ -4,7 +4,11 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
-## Unreleased
+## 2.12.5 (2026-12-03)
+
+- **`fl_open` asks McpHub to open a profile of `profiles.json` on every system.** Rocketwright asked the hub only once it had a command of its own to open the browser, so on Linux it refused before asking.
+
+## 2.12.4 (2026-12-03)
 
 - **A Chrome or Brave profile opened by name, though macOS hides the browser's files.** macOS keeps other apps out of a browser's data folder, so Rocketwright could not list its profiles, and `fl_open {browser:"chrome-soflution"}` said the profile list cannot be read. Name the profile in `~/.rocketwright/profiles.json` (`{"chrome-soflution": {"app": "Google Chrome", "dir": "Profile 5"}}`): `fl_open` opens it (through McpHub's `launch` list behind McpHub), and the extension that shows up right after takes that name for good.
 - **`fl_capture_secret` stores into the McpHub vault from inside McpHub's sandbox**, through McpHub (a `vaultWrite` list of allowed names on the rocketwright server). Into 1Password, it no longer fails with "provide the item category with '--category' flag".
