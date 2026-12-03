@@ -394,9 +394,10 @@ export async function openProfile(p: LocalProfile): Promise<void> {
   const fromStore = ext.status === 'ok' && !!ext.store;
   if (!fromStore && !existsSync(join(dir, 'manifest.json'))) throw new Error(`The Rocketwright extension folder of this installation is missing (${dir}): reinstall Rocketwright. Nothing was opened.`);
   const load = fromStore ? {} : { loadExtension: dir };
+  // A hub that offers this browser opens it on any system: ask it before needing a command of our own.
+  if (p.app && (await launchViaHub(p.app, browserArgs(p, load)))) return;
   const cmd = openCommand(p, load);
-  if (!cmd || !p.app) throw new Error(`Rocketwright cannot open ${p.brand} profile "${p.name}" by itself on this system: open it, the extension then connects.`);
-  if (await launchViaHub(p.app, browserArgs(p, load))) return;
+  if (!cmd) throw new Error(`Rocketwright cannot open ${p.brand} profile "${p.name}" by itself on this system: open it, the extension then connects.`);
   const child = spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore' });
   // A refused spawn (EPERM under a sandbox) comes as an event, not as an exception: wait for one or the other.
   await new Promise<void>((started, refused) => { child.once('spawn', started); child.once('error', refused); });
