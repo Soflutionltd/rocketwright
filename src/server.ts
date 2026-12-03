@@ -42,7 +42,14 @@ const guard = <A>(fn: (a: A) => Promise<string>) => async (a: A): Promise<ToolRe
   }
 };
 
-const actionSchema = z.object({
+/** An action with a key it does not know is refused, never run without it (eval with "code" instead of "js" answered null). */
+const onlyKnownKeys = (what: string, hint: string) => ({
+  error: (iss: { code?: string; keys?: string[] }) => iss.code === 'unrecognized_keys'
+    ? `Unknown key ${(iss.keys ?? []).map((k) => `"${k}"`).join(', ')} in ${what}: nothing was run. ${hint}`
+    : undefined,
+});
+
+const actionSchema = z.strictObject({
   do: z.enum(['click', 'dblclick', 'hover', 'drag', 'fill', 'type', 'select', 'check', 'uncheck', 'press', 'download', 'upload', 'goto', 'back', 'wait', 'scroll', 'eval', 'request', 'mouse', 'dialog', 'resize'])
     .describe('upload: files into a file input, or a button / drop zone that opens the file chooser. mouse: click at x,y (escape hatch for canvas, shadow DOM, extension overlays). dialog: how to answer the NEXT alert/confirm/prompt (default dismiss). resize: viewport width x height.'),
   ref: z.string().optional().describe('Element ref from the latest snapshot, e.g. e12 or f1:e3. Fastest way to target.'),
@@ -70,9 +77,9 @@ const actionSchema = z.object({
   dir: z.string().optional().describe('download: the folder to save the file in (absolute or ~/..., created if needed; default ~/Downloads/Rocketwright).'),
   filename: z.string().optional().describe('download: the name to give the file (a name only, no folder; default the name the site gave). An existing file is never replaced: "name (2).ext".'),
   frame: z.string().optional().describe('eval: run in this embedded frame, "f1" as refs name it or part of its address, e.g. an image shown in a frame of another site.'),
-});
+}, onlyKnownKeys('an action', 'eval takes its code in "js"; a target is ref, selector, role and name, text, label or placeholder.'));
 
-const desktopActionSchema = z.object({
+const desktopActionSchema = z.strictObject({
   do: z.enum(['click', 'dblclick', 'rightclick', 'fill', 'type', 'clear', 'press', 'select', 'check', 'uncheck', 'toggle', 'expand', 'collapse', 'focus', 'scroll', 'get', 'wait', 'launch', 'quit'])
     .describe('fill: set the whole value of a field. type: insert text. press: key combo like return, escape, cmd+s (to the app\'s window, focused on ref if given). get: read the text of ref (text "value" reads its value). wait: ms, or until text appears. launch / quit: the app.'),
   ref: z.string().optional().describe('Element ref from the latest fl_desktop snapshot of this app, e.g. d12.'),
@@ -87,7 +94,7 @@ const desktopActionSchema = z.object({
   ms: z.number().optional().describe('wait: milliseconds (or timeout when waiting for text).'),
   direction: z.enum(['up', 'down', 'left', 'right']).optional(),
   amount: z.number().int().optional().describe('scroll: units (default 3).'),
-});
+}, onlyKnownKeys('a desktop action', 'a target is ref, role and name, or nativeId.'));
 
 const browserOpt = z.string().optional().describe('Which browser: "agent" (dedicated browser, default) or one of the user\'s browsers through the Rocketwright extension: a name from fl_extension ("brave-soflution"), a browser profile name ("Soflution") or a brand ("brave", "chrome", "edge").');
 

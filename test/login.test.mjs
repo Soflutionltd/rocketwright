@@ -107,7 +107,7 @@ describe('1Password CLI source', () => {
     assert.match(out, /filled password\./);
     assert.ok(!leaks(out));
     // Only that field was filled: the form sends an empty e-mail and a (masked) password.
-    await mcp.call('fl_act', { tab, actions: [{ do: 'press', key: 'Enter', target: ref('password') }] });
+    await mcp.call('fl_act', { tab, actions: [{ do: 'press', key: 'Enter', ref: ref('password') }] });
     await mcp.call('fl_act', { tab, actions: [{ do: 'wait', text: 'Wrong credentials' }] });
     assert.match(await mcp.call('fl_network', { filter: '/api/login' }), /"email":"","password":"•••"/);
     await mcp.call('fl_close', { tab });
