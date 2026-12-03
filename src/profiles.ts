@@ -112,7 +112,8 @@ export function knownBrowsers(): KnownBrowser[] {
       ['chrome', 'Google/Chrome', 'Google Chrome'],
       ['chrome', 'Google/Chrome Beta', 'Google Chrome Beta'],
       ['chrome', 'Google/Chrome Canary', 'Google Chrome Canary'],
-      ['chrome', 'Google/Chrome for Testing', 'Google Chrome for Testing'],
+      // The agent's own measuring browser: a brand of its own, so "chrome-<name>" never picks one of its profiles.
+      ['chrome-testing', 'Google/Chrome for Testing', 'Google Chrome for Testing'],
       ['chromium', 'Chromium', 'Chromium'],
       ['brave', 'BraveSoftware/Brave-Browser', 'Brave Browser'],
       ['brave', 'BraveSoftware/Brave-Browser-Beta', 'Brave Browser Beta'],
@@ -160,11 +161,25 @@ export function localProfiles(): LocalProfile[] {
     const cache = state?.profile?.info_cache;
     if (!cache || typeof cache !== 'object') continue;
     for (const [dir, info] of Object.entries(cache as Record<string, { name?: string; is_using_default_name?: boolean }>)) {
-      if (!existsSync(join(b.dataDir, dir))) continue;
+      if (!profileDirPresent(join(b.dataDir, dir))) continue;
       out.push({ brand: b.brand, dataDir: b.dataDir, app: b.app, dir, name: String(info?.name || dir), ...(b.separate ? { separate: true } : {}), ...(info?.is_using_default_name ? { defaultName: true } : {}) });
     }
   }
   return out;
+}
+
+/**
+ * Whether a profile folder exists. A sandbox may let this process read a browser's Local State but not its profile
+ * folders (cookies, saved passwords): a folder it may not look into is there all the same.
+ */
+function profileDirPresent(dir: string): boolean {
+  try {
+    statSync(dir);
+    return true;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === 'EPERM' || code === 'EACCES';
+  }
 }
 
 /** The profile whose Rocketwright extension stored this instance id, if it can be found. */

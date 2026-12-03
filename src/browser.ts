@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { config } from './config.js';
 import { loadToken } from './auth.js';
 import { macosAppsSync } from './macos-apps.js';
-import { dataDirInUse, EXTENSION_STORE_URL, extensionDir, extensionInstall, matchProfiles, openProfile, profileOpen, type LocalProfile } from './profiles.js';
+import { dataDirInUse, EXTENSION_STORE_URL, extensionDir, extensionInstall, matchProfiles, openProfile, profileOpen, profileReadProblems, type LocalProfile } from './profiles.js';
 import { getRelayClient, relayClient, type RelayClient } from './relay-client.js';
 import { VERSION } from './version.js';
 import { startCdpFilter, type CdpFilter } from './cdp-filter.js';
@@ -186,7 +186,14 @@ async function findOrOpen(relay: RelayClient, name: string | undefined, launch: 
     throw new Error(`Several profiles are called "${name}": ${matches.map((p) => `${p.brand}-${p.name}`).join(', ')}. Name the browser too, e.g. "${matches[0]!.brand} ${matches[0]!.name}".`);
   }
   const profile = matches[0];
-  if (!profile) return relay.waitFor(name, config.extensionWaitMs);
+  if (!profile) {
+    return relay.waitFor(name, config.extensionWaitMs).catch((e: Error) => {
+      // A browser whose profiles this process may not read cannot be opened by name: say so rather than nothing.
+      const problems = profileReadProblems();
+      if (!problems.length) throw e;
+      throw new Error(`${e.message} No profile called "${name}" was found, and the profile list of these browsers cannot be read: ${problems.join(', ')}. Under a sandbox, allow reading their "Local State" file.`);
+    });
+  }
   const open = profileOpen(profile);
   // Open but still reconnecting (the extension retries every 30 s after Rocketwright restarts): give it that time.
   const soon = await live(open ? config.extensionWaitMs : Math.min(3000, config.extensionWaitMs)).catch(() => null);
