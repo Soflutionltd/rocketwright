@@ -14,6 +14,7 @@ import { savePdf } from './pdf.js';
 import { clearMocks, mock } from './mock.js';
 import { endTraceIfIdle, stopVideo, trace, video } from './evidence.js';
 import { exportFlow } from './export.js';
+import { downloadsReport } from './downloads.js';
 import { fillCode, redact, signIn } from './login.js';
 import { mailCode, mailLink } from './mail.js';
 import { recorder } from './recorder.js';
@@ -59,13 +60,16 @@ const actionSchema = z.object({
   width: z.number().int().optional(), height: z.number().int().optional(),
   accept: z.boolean().optional().describe('dialog: true to accept (OK), false to dismiss. value is the prompt answer.'),
   files: z.array(z.string()).optional().describe('upload: absolute file paths. With var, a single file becomes {{var}}.'),
-  js: z.string().optional().describe('Function body for eval, must return a value.'),
+  js: z.string().optional().describe('Function body for eval: end it with return <value> (an expression alone also answers).'),
   method: z.string().optional(), body: z.string().optional(), headers: z.record(z.string(), z.string()).optional(),
   toRef: z.string().optional().describe('drag: the element to drop on, by ref (or toSelector / toText).'),
   toSelector: z.string().optional(), toText: z.string().optional(),
   within: z.string().optional().describe('With role / text / label / placeholder / selector: the match closest to this text, e.g. {do:"click", role:"button", name:"Delete", within:"my-token"} clicks Delete in the row of my-token. "dialog": the match inside the open dialog.'),
   state: z.enum(['visible', 'hidden', 'attached', 'detached']).optional().describe('wait with ref / selector / role / label / placeholder / text: until it is visible (default) or hidden (a spinner gone).'),
   network: z.boolean().optional().describe('wait: until the page made no request for half a second.'),
+  dir: z.string().optional().describe('download: the folder to save the file in (absolute or ~/..., created if needed; default ~/Downloads/Rocketwright).'),
+  filename: z.string().optional().describe('download: the name to give the file (a name only, no folder; default the name the site gave). An existing file is never replaced: "name (2).ext".'),
+  frame: z.string().optional().describe('eval: run in this embedded frame, "f1" as refs name it or part of its address, e.g. an image shown in a frame of another site.'),
 });
 
 const desktopActionSchema = z.object({
@@ -113,7 +117,7 @@ export const SERVER_INSTRUCTIONS = [
   '- Each conversation sees and drives its own tabs only: a tab of another conversation is refused, and the user sees who drives which tab in the extension popup. Name your task with fl_open task:"..." (a few words, in the user\'s language) at your first fl_open, so the user knows which conversation is yours.',
   '- fl_open with a browser profile of this computer that is not open opens it by itself, in the background (the user\'s current app stays in front), with the Rocketwright extension loaded. A browser that is open but whose extension does not connect is never restarted: the error says why (extension off, site access "On click", extension folder moved); pass that on to the user.',
   'Verification codes and links sent by e-mail: when the user\'s mailbox (Gmail, Outlook on the web) is open in the same browser, use fl_mail_code (types the code into the form) or fl_mail_link (opens the link in a new tab) instead of asking the user to copy them. You never see the code. Ask the user only when the tool says no mailbox is open, or refuses.',
-  'Prefer fl_adopt on a tab the user already opened (fl_tabs all:true lists them with an id: fl_adopt {browser, id}), then fl_open; batch steps in fl_act; read with fl_snapshot rather than screenshots. A tab your click opens is driven at once and named in the answer.',
+  'Prefer fl_adopt on a tab the user already opened (fl_tabs all:true lists them with an id: fl_adopt {browser, id}), then fl_open; batch steps in fl_act; read with fl_snapshot rather than screenshots. A tab your click opens is driven at once and named in the answer. Files: {do:"download", ref, dir, filename} clicks once and answers the file\'s path, size and type once it is whole (a button in a frame of another site included); never click a download button again to retry, read fl_downloads first. A file a plain click downloaded is named in the answer.',
   'Putting a page in front of the user: you work in the background, silently, and nothing takes the user\'s screen, except when they have to see or do something in a page. Then, BEFORE any message that sends them to a tab (look at it, check it, sign in, solve a CAPTCHA, type a code, approve a payment), call fl_show {tab}: the tab becomes active, its window comes out of the Dock and to the front, and the browser\'s app comes in front of the app they are in. Never write "go to tab N" or "the window is behind" without having called it, and never ask them to look for a window. fl_open, fl_adopt and fl_release take show:true to do it in the same call. A CAPTCHA or a bank\'s 3-D Secure check is put in front of them by itself, and the answer says "Waiting for the user": tell them in one line what to do, then wait with fl_show {tab, wait:<seconds>}.',
   'A tab cut off by another extension (a password manager\'s frame) or where you ran JavaScript: fl_reopen opens its page in a fresh tab (fl_login does it by itself); if it gets cut off again, ask the user to set that extension\'s "Site access" to "On click".',
 ].join('\n');
@@ -298,8 +302,17 @@ export function buildServer(): McpServer {
 
   s.registerTool('fl_extract', {
     description: 'Run JavaScript in the page and return the result. Fastest way to pull tables, lists or links.',
-    inputSchema: { tab: z.string(), js: z.string().describe('Function body with return, e.g. return [...document.querySelectorAll("tr")].map(r => r.innerText)') },
-  }, guard(async ({ tab, js }) => act(getTab(tab), [{ do: 'eval', js }], { snapshot: false })));
+    inputSchema: {
+      tab: z.string(),
+      js: z.string().describe('Function body with return, e.g. return [...document.querySelectorAll("tr")].map(r => r.innerText)'),
+      frame: z.string().optional().describe('Run in this embedded frame instead of the page: "f1" as refs name it, or part of its address. Reads a frame of another site the page itself cannot.'),
+    },
+  }, guard(async ({ tab, js, frame }) => act(getTab(tab), [{ do: 'eval', js, ...(frame ? { frame } : {}) }], { snapshot: false })));
+
+  s.registerTool('fl_downloads', {
+    description: 'The latest downloads of the user\'s browsers (or of one, with browser): where each file is on this computer, size, type, date, the address it came from and whether it finished, plus each browser profile\'s default download folder, and the files Rocketwright saved itself. fl_act with {do:"download"} already waits for its file and says where it is: use this for a download a page started by itself, or to find a file again.',
+    inputSchema: { browser: browserOpt, limit: z.number().int().min(1).max(100).optional().describe('How many downloads per browser (default 10).') },
+  }, guard(async ({ browser, limit }) => downloadsReport(browser, limit ?? 10)));
 
   s.registerTool('fl_network', {
     description: 'List the API calls (fetch/XHR) the site made, with method, status, timing, body and a JSON sample. Use it to replace UI clicks with a direct {do:"request"} step: the fastest possible replay.',

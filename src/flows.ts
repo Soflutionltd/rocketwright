@@ -101,7 +101,7 @@ export async function runFlow(name: string, vars: Record<string, string> = {}, t
       const dest = s.do === 'drag' && s.toTarget ? await resolveTarget(p, s.toTarget) : null;
       if (s.do === 'drag' && !dest) throw new Error('drop target not found');
       const r = await performOn(p, loc, s, vars, dest);
-      if (r.download) outputs.push(`#${i} downloaded -> ${r.download}`);
+      if (r.download) outputs.push(`#${i} downloaded -> ${r.download.path}`);
     } catch (e) {
       const ms = Date.now() - t0;
       const msg = (e as Error).message.split('\n')[0];

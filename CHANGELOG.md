@@ -6,6 +6,11 @@ The server (npm package `rocketwright`) and the browser extension carry the same
 
 ## Unreleased
 
+- **Downloads are followed to the end, from any frame.** In your browsers the extension now sees every download (new permission *Manage your downloads*: a copy from the Chrome Web Store asks you to accept it once), a button inside an embedded frame of another site included. `{do:"download"}` clicks, waits until the file is whole, and answers its path, size and type; `dir` and `filename` put it where you want under the name you want, moved (across disks, copied then deleted: one file in the end), never over another file, and never into a hidden folder or `~/Library`. Before, in your browsers, the step waited 30 seconds for nothing while the browser saved the file on its own, so trying again made duplicates.
+- A click that downloads a file without a `download` step is now told in the answer, with where the browser saved it.
+- New `fl_downloads`: the latest downloads of your browsers (path, size, type, date, address, state) and each profile's download folder.
+- `fl_extract` and `{do:"eval"}` take `frame`, to read an embedded frame of another site (an image a generator shows in its frame). Code that reads as one expression (`document.title`, with or without its `;`) answers its value, and is never run twice, and an `eval` that returns nothing says so even with `snapshot: false`, where it used to answer only the address.
+
 - **Every tab has a number of its own** (`tab 47`), unique across all your browsers, that stays while the tab is open whatever tabs open, close or move around it; a browser restarted gives its restored tabs their numbers back by their address. The extension's icon shows the number of the tab you are on, and the popup reads `Antoine › Window 1 › Tab 47`, with its sections now titled *Browser*, *Window · 1* and *Tab · 47*. Tell your agent "work in tab 47" (or "Soflution, window 2, tab 47"): `fl_adopt` takes `number`, with `browser` and `window` checked against where the tab really is (a tab elsewhere is refused, never taken). `fl_tabs all:true` and the `Where:` line give the number too.
 - Fixed: a window of a browser you named in the popup was called after Rocketwright's key (`brave-antoine 1`) instead of your name (`Antoine 1`).
 - A tab or window name made of digits only is refused: it would be read as a number.

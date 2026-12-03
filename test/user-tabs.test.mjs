@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -142,6 +142,51 @@ test('each tab has a number of its own, shown on its badge, and fl_adopt takes a
   await mcp.call('fl_release', { tab: /Tab (t\d+)/.exec(snap)[1] });
   await a.close();
   await b.close();
+});
+
+test('a download from a frame of another site is waited for and moved where asked, a download nobody asked for is told, eval reads that frame', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rocketwright-dl-'));
+  const inner = site.url.replace('127.0.0.1', 'localhost');
+  const page = await ctx.newPage();
+  await page.goto(`${site.url}/dl-frame?inner=${encodeURIComponent(inner)}`);
+  await page.frameLocator('iframe').locator('#get').waitFor();
+  const snap = await mcp.call('fl_adopt', { browser: 'chromium', url: '/dl-frame', text: 0 });
+  const tab = /Tab (t\d+)/.exec(snap)[1];
+  const full = await mcp.call('fl_snapshot', { tab });
+  const refOf = (label) => new RegExp(`\\[(f\\d+:e\\d+)\\][^\\n]*${label}`).exec(full)?.[1];
+  assert.ok(refOf('Télécharger') && refOf('Auto'), full);
+  // One click, one file: where it was asked, under the name asked, whole.
+  const out = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'download', ref: refOf('Télécharger'), dir, filename: 'rapport.bin' }] });
+  assert.match(out, new RegExp(`#0 downloaded -> ${join(dir, 'rapport.bin').replace(/[.]/g, '\\.')} \\(12 B, application/octet-stream\\)`));
+  assert.deepEqual(readdirSync(dir), ['rapport.bin']);
+  assert.equal(readFileSync(join(dir, 'rapport.bin'), 'utf8'), 'FILE-CONTENT');
+  // The same name again: the first file is kept, the second gets its own name.
+  const again = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'download', ref: refOf('Télécharger'), dir, filename: 'rapport.bin' }] });
+  assert.match(again, /rapport \(2\)\.bin \(12 B/);
+  assert.deepEqual(readdirSync(dir).sort(), ['rapport (2).bin', 'rapport.bin']);
+  // Refused before the click: nothing is downloaded for nothing.
+  const countBefore = (await mcp.call('fl_downloads', { browser: 'chromium', limit: 100 })).split('\n').filter((l) => /complete|running|failed/.test(l)).length;
+  await assert.rejects(mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'download', ref: refOf('Télécharger'), dir, filename: '../x.bin' }] }).then((r) => { if (/FAILED/.test(r)) throw new Error(r); }), /filename is a file name only/);
+  await assert.rejects(mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'download', ref: refOf('Télécharger'), dir: '~/.ssh' }] }).then((r) => { if (/FAILED/.test(r)) throw new Error(r); }), /is a hidden folder, never a place for a file from a website/);
+  const countAfter = (await mcp.call('fl_downloads', { browser: 'chromium', limit: 100 })).split('\n').filter((l) => /complete|running|failed/.test(l)).length;
+  assert.equal(countAfter, countBefore);
+  // A plain click that downloads is told, with where the browser saved the file.
+  const clicked = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'click', ref: refOf('Auto') }] });
+  assert.match(clicked, /downloaded by the page \(no download step\), saved by the browser: \/.+ \(12 B, /);
+  // eval in the frame of the other site, and an expression without return still answers.
+  assert.match(await mcp.call('fl_extract', { tab, frame: 'localhost', js: 'document.getElementById("marker").textContent' }), /#0 eval -> "INNER-MARKER"/);
+  assert.match(await mcp.call('fl_extract', { tab, frame: 'f1', js: 'return document.title' }), /#0 eval -> "Generator"/);
+  await assert.rejects(mcp.call('fl_extract', { tab, frame: 'nowhere', js: 'return 1' }).then((r) => { if (/FAILED/.test(r)) throw new Error(r); }), /No frame "nowhere"/);
+  assert.match(await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'eval', js: 'const x = 1;' }] }), /#0 eval -> undefined \(the code returned nothing/);
+  assert.match(await mcp.call('fl_extract', { tab, js: 'document.title;' }), /#0 eval -> "Frame downloads"/);
+  // Code that fails while running is run once, never a second time as another form.
+  assert.match(await mcp.call('fl_extract', { tab, js: 'window.__runs = (window.__runs || 0) + 1, JSON.parse("not json")' }), /FAILED eval/);
+  assert.match(await mcp.call('fl_extract', { tab, js: 'return window.__runs' }), /#0 eval -> 1$/m);
+  const listed = await mcp.call('fl_downloads', { browser: 'chromium' });
+  assert.match(listed, /^chromium: default download folder \//m);
+  assert.match(listed, /complete/);
+  await mcp.call('fl_release', { tab });
+  await page.close();
 });
 
 test('a tab opened by a click (target=_blank, window.open) is driven at once and named in the answer', async () => {

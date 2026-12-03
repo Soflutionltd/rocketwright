@@ -8,6 +8,7 @@
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0lYCQAYiSV7aWOwTg5uN/TPIXHYK5RlFr/pfV0QwOlPu4xnzBRgvGi4OszBdOoJCBfsmM7EJVivkWePbHWDZ1aF6fzqlizYAeTBfZQqw3BSRNKBetAiHzSO5/SNjx0XIeftJbeoto4nFyA8UnXje2hOz1PG6SijtdT5ImM7IfmnoJ73DUm1KSVdV5rF76HkPnQVZlMLfXEhiAT37O44gKdzjHdrjMZGXLRzlvNS8Ed/OolModbYZDK79QoCZtIpnp3D4v5lYQw2bmqTqKrvnUDo4H8l3ioY4NTNpdPg7HR5PQx9toyBBOdjAvcEHJBV/TjsYVNIq0GPvtrkoHjSBHQIDAQAB",
   "permissions": [
     "debugger",
+    "downloads",
     "tabs",
     "storage",
     "alarms",

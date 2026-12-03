@@ -865,6 +865,21 @@ export class ExtensionRelay {
         return this.bridgeFor(p.key).closeLost(client, String(p.targetId || ''));
       case 'closeOpen':
         return this.bridgeFor(p.key).closeOpen(Number(p.tabId));
+      case 'downloads':
+      case 'removeDownload': {
+        // What the browser downloaded (2.11.0 on): the extension reads it, the debugger is never told.
+        const bridge = this.bridgeFor(p.key);
+        if (bridge.legacy) throw new Error(`${bridge.key}: extension ${bridge.info.version} cannot see downloads, reload it to update it.`);
+        const { key: _key, ...rest } = p;
+        try {
+          return await bridge.request(method, rest, 5000);
+        } catch (e) {
+          if (new RegExp(`Unknown method ${method}|chrome.downloads`).test((e as Error).message)) {
+            throw new Error(`${bridge.key}: its Rocketwright extension cannot see downloads yet (older than 2.11.0, or the "downloads" permission not accepted): reload it to update it.`);
+          }
+          throw e;
+        }
+      }
       case 'tabNumber': {
         // Which browser holds tab number n now, and its tab id there: the number alone names a tab.
         const held = this.tabNumbers.find(Number(p.n));

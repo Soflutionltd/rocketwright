@@ -1,5 +1,6 @@
 // Live driving: tabs, compact snapshots, batched actions, smart waits, network capture.
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import type { BrowserContext, Dialog, Frame, Locator, Page, Request } from 'playwright-core';
 import { AGENT, getDriven, type Driven } from './browser.js';
@@ -15,6 +16,7 @@ import type { DesktopStep } from './desktop.js';
 import { holdsState } from './hub.js';
 import { activateProcess, profileOf, stepOfFrameUrl, type HumanStep } from './human-step.js';
 import { lockPid } from './profiles.js';
+import { browserDownloads, checkFilename, downloadFolder, freePath, mimeOf, placeFile, removeBrowserDownload, savedWords, waitForBrowserDownload, type BrowserDownload, type SavedFile } from './downloads.js';
 
 export type ActionKind =
   | 'click' | 'dblclick' | 'hover' | 'drag' | 'fill' | 'type' | 'select' | 'check' | 'uncheck' | 'press' | 'download' | 'upload'
@@ -50,6 +52,11 @@ export interface Action {
   state?: 'visible' | 'hidden' | 'attached' | 'detached';
   /** wait: until the page made no request for half a second. */
   network?: boolean;
+  /** download: the folder to save the file in (default ~/Downloads/Rocketwright), and its new name. */
+  dir?: string;
+  filename?: string;
+  /** eval: the embedded frame to run in, "f1" (as refs name it) or part of its address. */
+  frame?: string;
   /** Element actions: the target closest to this text (a table row, a card), or "dialog" for the open dialog. */
   within?: string;
   /** drag: where to drop, by ref, selector or text. */
@@ -102,6 +109,11 @@ interface PageState {
    * outlives a reload and could read the next document of the same site.
    */
   agentJs?: boolean;
+  /** Dedicated browser: a download step waits for the next download itself; the others are saved as they come. */
+  downloadWanted?: boolean;
+  unaskedDownloads?: Promise<string>[];
+  /** User browser: downloads a download step took, not to be told again as started by the page. */
+  takenDownloads?: Set<number>;
   /** fl_login is filling this tab, or filled a password or code in its current document. */
   loginRunning?: boolean;
   secretFilled?: boolean;
@@ -258,6 +270,22 @@ function register(page: Page, where: Driven, owner = currentConversation().id): 
   // A new document: the secrets filled in the previous one are gone (the agent's scripts may not be, see agentJs),
   // unless a secret was just captured from or pasted into this site: the next page may show it again.
   page.on('domcontentloaded', () => { stateOf(page).secretFilled = false; sealIfCaptured(page); });
+  // Dedicated browser: a file a click downloads without a download step is saved too (Playwright would delete it
+  // with the browser), and fl_act says where. A user browser saves its downloads itself (see unaskedDownloads).
+  if (!where.viaExtension) page.on('download', (dl) => {
+    const s = stateOf(page);
+    if (s.downloadWanted) return;
+    (s.unaskedDownloads ??= []).push((async () => {
+      const source = dl.url().replace(/^blob:/, '');
+      const away = source.startsWith('data:') ? null : domainProblem(source);
+      if (away) { await dl.cancel().catch(() => {}); return `a download from another site was refused and not saved. ${away}`; }
+      const folder = await downloadFolder();
+      const path = freePath(folder, dl.suggestedFilename());
+      await dl.saveAs(path);
+      const { size } = await stat(path);
+      return `downloaded by the page (no download step): ${savedWords({ path, size, mime: mimeOf(path) })}`;
+    })().catch((e) => `a download started by the page failed: ${(e as Error).message.split('\n')[0]}`));
+  });
   page.on('request', (r) => recorder.onRequest(r));
   const net = (d: number) => { const s = stateOf(page); s.inflight = Math.max(0, (s.inflight || 0) + d); s.netAt = Date.now(); };
   page.on('request', () => net(1));
@@ -1366,23 +1394,117 @@ export function fillVars(v: string | undefined, vars?: Record<string, string>): 
 
 const TIMEOUT = 8000;
 
-/** Performs an element action. Returns optional artefacts (download path). */
-export async function performOn(page: Page, loc: Locator, a: Step, vars?: Record<string, string>, dest?: Locator | null): Promise<{ download?: string }> {
-  const value = fillVars(a.value, vars) ?? '';
-  if (a.do === 'download') {
-    mkdirSync(config.downloadsDir, { recursive: true });
+/** A file from a site the agent may not work on, by the address it came from. A file the page builds (blob:, data:) is its own. */
+function downloadProblem(url: string): string | null {
+  const source = url.replace(/^blob:/, '');
+  return source.startsWith('data:') ? null : domainProblem(source);
+}
+
+/**
+ * Clicks and saves the file the click downloads, once it is whole, in dir (default ~/Downloads/Rocketwright) under
+ * filename (default its own name), never over another file. In a user browser the browser saves it first in its own
+ * download folder, from whatever frame the button is in: Rocketwright waits for it there, then moves it, so there is
+ * one file in the end.
+ */
+async function downloadBy(page: Page, loc: Locator, dir?: string, filename?: string): Promise<SavedFile> {
+  const s = stateOf(page);
+  // Everything that can be refused is, before the click: nothing is downloaded for nothing.
+  checkFilename(filename);
+  const folder = await downloadFolder(dir);
+  if (s.viaExtension) {
+    const before = new Set((await browserDownloads(s.browser, undefined, 50)).map((d) => d.id));
+    const since = Date.now() - 2000;
+    await loc.click({ timeout: TIMEOUT });
+    const d = await waitForBrowserDownload(s.browser, since, before, fromThisTab(page), async (found) => {
+      (s.takenDownloads ??= new Set()).add(found.id);
+      const away = downloadProblem(found.url);
+      if (!away) return;
+      await removeBrowserDownload(s.browser, found.id);
+      throw new Error(`Blocked: the file comes from another site, it was not saved. ${away}`);
+    });
+    return placeFile(d.path, { dir: folder, filename, mime: d.mime || undefined });
+  }
+  s.downloadWanted = true;
+  try {
     const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), loc.click({ timeout: TIMEOUT })]);
-    // A file the allowed page builds itself (blob:, data:) has no other site behind it.
-    const source = dl.url().replace(/^blob:/, '');
-    const away = source.startsWith('data:') ? null : domainProblem(source);
+    const away = downloadProblem(dl.url());
     if (away) {
       await dl.cancel().catch(() => {});
       throw new Error(`Blocked: the file comes from another site, it was not saved. ${away}`);
     }
-    const path = join(config.downloadsDir, dl.suggestedFilename());
+    const failed = await dl.failure();
+    if (failed) throw new Error(`the download failed in the browser (${failed}).`);
+    const name = (filename ?? '').trim();
+    const path = freePath(folder, name || dl.suggestedFilename());
     await dl.saveAs(path);
-    return { download: path };
+    const { size } = await stat(path);
+    return { path, size, mime: mimeOf(path) };
+  } finally {
+    s.downloadWanted = false;
   }
+}
+
+const originOf = (url: string) => { try { const o = new URL(url).origin; return o === 'null' ? '' : o; } catch { return ''; } };
+
+/**
+ * Whether a download of the user's browser comes from this tab: from the site of its page or of one of its frames
+ * (the address that sent it, else the file's own). A download of another tab, or one the user started elsewhere, is
+ * not this tab's, even when it starts at the same moment.
+ */
+function fromThisTab(page: Page): (d: BrowserDownload) => boolean {
+  return (d) => {
+    const from = originOf(d.referrer) || originOf(d.url.replace(/^blob:/, ''));
+    return !from || page.frames().some((f) => originOf(f.url()) === from);
+  };
+}
+
+/** The files a user browser downloaded since an fl_act began that no download step took: said, never moved. */
+async function unaskedInBrowser(page: Page, known: Set<number> | null, since: number): Promise<string[]> {
+  const s = stateOf(page);
+  if (!known || !s.viaExtension) return [];
+  const mine = fromThisTab(page);
+  const fresh = (d: BrowserDownload) => !known.has(d.id) && !s.takenDownloads?.has(d.id) && mine(d);
+  let found = (await browserDownloads(s.browser, since, 20).catch(() => [])).filter(fresh);
+  // A file the last click started: a moment to finish, so the answer says where it is.
+  for (let i = 0; i < 20 && found.some((d) => d.state === 'in_progress'); i++) {
+    await sleep(250);
+    found = (await browserDownloads(s.browser, since, 20).catch(() => [])).filter(fresh);
+  }
+  return found.reverse().map((d) => {
+    const away = downloadProblem(d.url);
+    if (away) return `the page downloaded a file from another site: it is in the browser's downloads, not read. ${away}`;
+    if (d.state === 'complete') return `downloaded by the page (no download step), saved by the browser: ${savedWords({ path: d.path, size: d.size || d.bytes, mime: d.mime || mimeOf(d.path) })}`;
+    if (d.state === 'interrupted') return `a download started by the page failed in the browser (${d.error || 'interrupted'}).`;
+    return `a download started by the page is still running in the browser: ${d.path || d.url} (fl_downloads tells when it is done).`;
+  });
+}
+
+/** Whether code parses (never runs it): new Function only compiles its body. */
+function compiles(code: string): boolean {
+  try {
+    new Function(`return ${code}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** An embedded frame of a tab, by "f1" (as refs name it) or by part of its address: exactly one. */
+export function frameOf(page: Page, wanted: string): Frame {
+  const w = wanted.trim();
+  const frames = page.frames();
+  const byIndex = /^f(\d+)$/.exec(w);
+  const found = byIndex ? [frames[Number(byIndex[1])]].filter((f): f is Frame => !!f) : frames.filter((f) => f !== page.mainFrame() && f.url().includes(w));
+  const list = frames.map((f, i) => `f${i} ${(f.url() || 'about:blank').split('?')[0]}`).join(', ');
+  if (found.length !== 1) throw new Error(found.length ? `Several frames match "${w}": give its number. Frames: ${list}.` : `No frame "${w}" (gone? take a new snapshot). Frames: ${list}.`);
+  if (!readableFrame(found[0]!)) throw new Error(`Blocked: frame ${w} is a site the agent may not work on. ${domainProblem(found[0]!.url()) ?? ''}`);
+  return found[0]!;
+}
+
+/** Performs an element action. Returns optional artefacts (download path). */
+export async function performOn(page: Page, loc: Locator, a: Step, vars?: Record<string, string>, dest?: Locator | null): Promise<{ download?: SavedFile }> {
+  const value = fillVars(a.value, vars) ?? '';
+  if (a.do === 'download') return { download: await downloadBy(page, loc, fillVars(a.dir, vars), fillVars(a.filename, vars)) };
   if (a.do === 'upload') {
     const files = (a.files || []).map((f) => fillVars(f, vars)!);
     if (!files.length) throw new Error('upload needs files: absolute paths on this machine.');
@@ -1481,7 +1603,12 @@ export async function performPage(page: Page, a: Step, vars?: Record<string, str
       assertNoSecret(page, 'Running JavaScript');
       stateOf(page).agentJs = true;
       const body = fillVars(a.js, vars) || 'return null';
-      return page.evaluate(`(async () => { ${body} })()`);
+      // In the frame asked for (an embedded site the main page cannot read), else the page.
+      const frame = a.frame ? frameOf(page, a.frame) : page.mainFrame();
+      // Code that reads as one expression ("document.title", with or without its ";") answers its value; any other
+      // code runs as a function body. Decided by compiling here, never by running it twice.
+      const expression = body.trim().replace(/;+\s*$/, '');
+      return frame.evaluate(compiles(`(async () => (${expression}\n))`) ? `(async () => (${expression}\n))()` : `(async () => { ${body}\n})()`);
     }
     case 'request': {
       assertNoSecret(page, 'A request from the page');
@@ -1565,17 +1692,26 @@ const needsElement = (a: Action) =>
 /** Batched live actions: one round trip for a whole sequence, then one fresh snapshot. */
 export async function act(page: Page, actions: Action[], opts: { snapshot?: boolean; max?: number; text?: number; diff?: boolean; within?: string } = {}) {
   const notes: string[] = [];
+  // The downloads the browser already has: any new one by the end was started by these actions (see unaskedInBrowser).
+  const since = Date.now() - 1000;
+  const touches = actions.some((x) => !['wait', 'resize', 'dialog', 'eval', 'request', 'scroll', 'hover', 'fill', 'type', 'upload'].includes(x.do));
+  const knownDownloads = touches && stateOf(page).viaExtension
+    ? await browserDownloads(stateOf(page).browser, undefined, 50).then((l) => new Set(l.map((d) => d.id)), () => null)
+    : null;
   for (let i = 0; i < actions.length; i++) {
     const a = actions[i]!;
     recorder.beginAction(page);
     try {
       // A click may have led to a site outside the user's list: stop there, read nothing.
       assertAllowed(page.url());
+      if (a.frame && a.do !== 'eval') throw new Error('frame goes with eval only (an element in a frame is targeted by its ref, f1:e3).');
+      if ((a.dir || a.filename) && a.do !== 'download') throw new Error('dir and filename go with download only.');
       if (!needsElement(a)) {
         const v = await performPage(page, a);
         recorder.addStep(page, { ...a, ref: undefined } as Step);
         if (recorder.active && a.do === 'wait' && a.ref) notes.push(`#${i} note: a wait on a ref is replayed as a plain pause; wait on a selector, role or text to keep it in the flow.`);
         if (v !== undefined) notes.push(`#${i} ${a.do} -> ${JSON.stringify(v).slice(0, 4000)}`);
+        else if (a.do === 'eval') notes.push(`#${i} eval -> undefined (the code returned nothing: end it with return <value>)`);
         continue;
       }
       const live = liveLocator(page, a);
@@ -1619,12 +1755,17 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
         const warn = recorder.addElementStep(page, a, target, destTarget);
         if (warn) notes.push(`#${i} ${warn}`);
       }
-      if (r.download) notes.push(`#${i} downloaded -> ${r.download}`);
+      if (r.download) notes.push(`#${i} downloaded -> ${savedWords(r.download)}`);
     } catch (e) {
       notes.push(`#${i} FAILED ${a.do}: ${(e as Error).message.split('\n')[0]}`);
       break;
     }
   }
+  for (const line of await unaskedInBrowser(page, knownDownloads, since)) notes.push(line);
+  // A big file the page downloads by itself does not hold the answer back: after 10 s it is said to be running.
+  const unasked = stateOf(page).unaskedDownloads?.splice(0) ?? [];
+  const running = `a download started by the page is still running; it is saved in ${config.downloadsDir} when done (fl_downloads).`;
+  for (const line of await Promise.all(unasked.map((p) => Promise.race([p, sleep(10_000).then(() => running)])))) notes.push(line);
   const away = domainProblem(page.url());
   if (away) return [...notes, `Blocked: the tab went to another site, nothing was read from it. ${away} Close it with fl_close.`].join('\n');
   if (opts.snapshot === false) return [...notes, ...pageNotes(page), `URL: ${page.url()}`].join('\n');

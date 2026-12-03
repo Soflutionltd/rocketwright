@@ -295,6 +295,14 @@ export function startFixture(port = 0) {
     if (url.pathname === '/opener') return html('Opener', `<h1>Opener</h1><a id="link" href="/landing?k=abcdefgh12345678" target="_blank">Open landing</a>
       <button type="button" id="pop" onclick="window.open('/search')">Pop search</button>`);
     if (url.pathname === '/dl') return html('Files', `<a id="get" href="${url.searchParams.get('to')}">Get the file</a>`);
+    // A page whose download button sits in an embedded frame of another site (localhost vs 127.0.0.1).
+    if (url.pathname === '/dl-frame') {
+      const inner = String(url.searchParams.get('inner') || '');
+      return html('Frame downloads', `<h1>Frame downloads</h1><iframe title="Generator" src="${inner.replace(/"/g, '')}/dl-inner" width="400" height="200"></iframe>`);
+    }
+    if (url.pathname === '/dl-inner') {
+      return html('Generator', '<p id="marker">INNER-MARKER</p><a id="get" href="/file" download>Télécharger</a> <button id="auto" onclick="location.href=\'/file\'">Auto</button>');
+    }
     if (url.pathname === '/file') { res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="report.bin"' }); return res.end('FILE-CONTENT'); }
     if (url.pathname === '/based') return html('Based', `<base href="${url.searchParams.get('to')}"><h1>Based</h1>`);
     if (url.pathname === '/redir307') { req.resume(); res.writeHead(307, { location: url.searchParams.get('to') }); return res.end(); }

@@ -582,6 +582,41 @@ async function renameWindow(windowId, wanted) {
   return name;
 }
 
+// ---- Downloads ---------------------------------------------------------------------------------------
+// What the browser downloaded, from any frame of any tab (a button in an embedded frame of another site included):
+// the browser does not tell chrome.debugger about downloads, so Rocketwright reads them here. The path is the
+// file's on this computer, where the browser saved it (its own download folder).
+function downloadInfo(d) {
+  return {
+    id: d.id, path: d.filename || '', url: d.finalUrl || d.url || '', referrer: d.referrer || '', mime: d.mime || '',
+    state: d.state, error: d.error || '', danger: d.danger || 'safe', paused: !!d.paused, exists: d.exists !== false,
+    bytes: d.bytesReceived || 0, total: d.totalBytes > 0 ? d.totalBytes : 0, size: d.fileSize > 0 ? d.fileSize : 0,
+    startTime: d.startTime || '', endTime: d.endTime || '',
+  };
+}
+
+/** The latest downloads, newest first; since (ms since 1970): only those started after it. */
+async function listDownloads(p) {
+  if (!chrome.downloads) throw new Error('chrome.downloads is unavailable: the "downloads" permission is not granted to this extension.');
+  // One download by its id, whatever came after it.
+  if (Number.isInteger(p.id)) return (await chrome.downloads.search({ id: p.id })).map(downloadInfo);
+  const limit = Math.max(1, Math.min(Number(p.limit) || 20, 200));
+  const query = { orderBy: ['-startTime'], limit };
+  if (Number(p.since) > 0) query.startedAfter = new Date(Number(p.since)).toISOString();
+  return (await chrome.downloads.search(query)).map(downloadInfo);
+}
+
+/** A download refused (a file from a site the agent may not work on): stopped, its file deleted, gone from the list. */
+async function removeDownload(id) {
+  if (!chrome.downloads) throw new Error('chrome.downloads is unavailable: the "downloads" permission is not granted to this extension.');
+  const [d] = await chrome.downloads.search({ id: Number(id) });
+  if (!d) return { removed: false };
+  if (d.state === 'in_progress') await chrome.downloads.cancel(d.id).catch(() => {});
+  else if (d.state === 'complete' && d.exists !== false) await chrome.downloads.removeFile(d.id).catch(() => {});
+  await chrome.downloads.erase({ id: d.id }).catch(() => {});
+  return { removed: true };
+}
+
 /**
  * Puts a tab in front of the user: the tab becomes the active one of its window first (so the window comes back on
  * it), then the window comes out of the Dock and takes the focus. Answers what is true afterwards, read again,
@@ -741,6 +776,10 @@ async function handle(method, p) {
       return windowNames();
     case 'showTab':
       return showTabNow(p.tabId);
+    case 'downloads':
+      return listDownloads(p);
+    case 'removeDownload':
+      return removeDownload(p.id);
     default:
       throw new Error(`Unknown method ${method}`);
   }
