@@ -2,24 +2,9 @@ const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
 let tab = null;
 let windowLoaded = false;
-// What the top line shows: browser › window › tab.
-const path = { browser: '', window: '', tab: '' };
 
 /** "brave-soflution" as people say it: "Brave Soflution". */
 const spoken = (key) => key.split('-').filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-
-/** Connected without a name: said in orange. Not connected: the last name known, else nothing to say yet. */
-function renderPath(named, connected) {
-  const unnamed = connected && !named;
-  const parts = [
-    unnamed ? Object.assign(document.createElement('span'), { className: 'missing', textContent: 'Unnamed browser' })
-      : path.browser && Object.assign(document.createElement('b'), { textContent: path.browser }),
-    path.window && document.createTextNode(`${path.browser || unnamed ? ' › ' : ''}${path.window}`),
-    path.tab && (path.browser || unnamed || path.window) && document.createTextNode(' › '),
-    path.tab && Object.assign(document.createElement('b'), { textContent: path.tab }),
-  ].filter(Boolean);
-  $('path').replaceChildren(...parts);
-}
 
 async function render() {
   const s = await chrome.storage.local.get(['status', 'statusDetail', 'token', 'port', 'recording', 'label', 'name', 'named', 'profileName']);
@@ -32,24 +17,21 @@ async function render() {
   // A browser with no profile name has only its brand ("brave"), which says nothing when there are several.
   const named = !!s.label || s.named !== false;
   // As people call it: the name the user gave, else the profile's ("Soflution"), else Rocketwright's ("Brave 2").
-  path.browser = named ? (s.label || s.profileName || (s.name ? spoken(s.name) : '')) : '';
-  $('browserName').textContent = path.browser || (s.name ? `Unnamed (${s.name})` : '-');
+  const browser = named ? (s.label || s.profileName || (s.name ? spoken(s.name) : '')) : '';
+  $('browserName').textContent = browser || (s.name ? `Unnamed (${s.name})` : '-');
   $('browserName').classList.toggle('missing', connected && !named);
   // "W2" is window 2 of this browser: counted in this browser only, kept while the window is open.
   if (tab && !windowLoaded) {
     const { key } = await send({ type: 'windowName', windowId: tab.windowId });
     const n = /^w\d+$/i.test(key || '') ? key.slice(1) : '';
-    path.window = n ? `Window ${n}` : '';
     $('windowNumber').textContent = n || '-';
     windowLoaded = true;
   }
   // The tab's number comes from Rocketwright a moment after the tab opened: read again on each change.
   if (tab) {
-    const { number, name } = await send({ type: 'tabName', tabId: tab.id });
-    path.tab = number ? `Tab ${number}` : name || '';
+    const { number } = await send({ type: 'tabName', tabId: tab.id });
     $('tabNumber').textContent = number ? String(number) : '-';
   }
-  renderPath(named, connected);
   $('connect').classList.toggle('hidden', connected);
   $('disconnect').classList.toggle('hidden', !connected);
   $('share').disabled = !connected || !tab;
