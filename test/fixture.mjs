@@ -94,6 +94,9 @@ export function startFixture(port = 0) {
           setTimeout(() => { busy.hidden = true; out.textContent = 'all deleted'; }, 700);
         };
       </script>`);
+    if (url.pathname === '/api/slow') { setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"text":"Result ready"}'); }, 600); return; }
+    if (url.pathname === '/slow-load') return html('Slow result', `<h1>Slow result</h1><button type="button" id="load">Load</button><p id="out">Nothing yet</p>
+      <script>load.onclick = async () => { out.textContent = 'Loading'; const r = await fetch('/api/slow').then((x) => x.json()); out.textContent = r.text; };</script>`);
     if (url.pathname === '/unusable') return html('Result', `<h1>Result</h1>
       <div id="area" style="position:relative;height:2px;overflow:hidden;margin-top:40px"><button type="button" id="cut" style="position:absolute;top:-30px">Get result</button></div>
       <div style="position:relative;margin-top:20px"><button type="button" id="under">Save</button><div style="position:absolute;inset:0;background:#fff">Loading</div></div>`);

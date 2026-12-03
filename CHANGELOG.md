@@ -4,6 +4,13 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## Unreleased
+
+- **No more pauses after a click.** After a click, a key, a choice, a box checked, a drag, a file sent, `goto` or `back`, `fl_act` now waits by itself until the page has loaded what the action asked for: the requests it started are answered, then the page stops changing (at most 10 s; images, fonts and streams do not count). An action that loads nothing costs about a tenth of a second. Measured with `bench/settle.mjs` (10 steps, a result coming 0.3 to 1.2 s after each click): 58.2 s with the 3 s pauses agents used to add, 1.3 s without them but 0 right reads out of 10, now 12.5 s with 10 right reads out of 10. `settle: false` goes on at once.
+- Fixed: `fl_capture_secret` into McpHub said "Captured" when McpHub reported success but its vault never got the secret (a sandbox around Rocketwright forbidding McpHub's folder). The vault is now read back, and nothing listed means an error that says why.
+- `fl_show` blocked by a sandbox (McpHub "shield") now says what to allow (`"allowExec": ["osascript"]`) instead of `spawn EPERM`.
+- `fl_login`: the note that a 1Password service account never opens a Private vault now also shows when the account's token reaches the 1Password CLI through a wrapper.
+
 ## 2.11.0 (2026-12-03)
 
 - **Downloads are followed to the end, from any frame.** In your browsers the extension now sees every download (new permission *Manage your downloads*: a copy from the Chrome Web Store asks you to accept it once), a button inside an embedded frame of another site included. `{do:"download"}` clicks, waits until the file is whole, and answers its path, size and type; `dir` and `filename` put it where you want under the name you want, moved (across disks, copied then deleted: one file in the end), never over another file, and never into a hidden folder or `~/Library`. Before, in your browsers, the step waited 30 seconds for nothing while the browser saved the file on its own, so trying again made duplicates.

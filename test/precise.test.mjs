@@ -250,3 +250,15 @@ test('an element that cannot be used says why, and an action with an unknown key
   assert.match(await mcp.call('fl_act', { tab, actions: [{ do: 'eval', js: '1 + 1' }], snapshot: false }), /eval -> 2/);
   await mcp.call('fl_close', { tab });
 });
+
+test('after a click, the next step waits by itself for what the click loads, and settle false goes on at once', async () => {
+  const tab = tabOf(await mcp.call('fl_open', { url: site.url + '/slow-load', text: 0 }));
+  const started = Date.now();
+  await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'click', selector: '#load' }] });
+  assert.ok(Date.now() - started < 5000, 'no fixed pause');
+  assert.match(await text(tab), /Result ready/);
+  await mcp.call('fl_act', { tab, actions: [{ do: 'goto', url: site.url + '/slow-load' }], snapshot: false });
+  await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'click', selector: '#load', settle: false }] });
+  assert.match(await text(tab), /Loading/);
+  await mcp.call('fl_close', { tab });
+});

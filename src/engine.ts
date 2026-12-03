@@ -57,6 +57,8 @@ export interface Action {
   filename?: string;
   /** eval: the embedded frame to run in, "f1" (as refs name it) or part of its address. */
   frame?: string;
+  /** false: the next step goes on at once after this action, without waiting for what it loads. */
+  settle?: boolean;
   /** Element actions: the target closest to this text (a table row, a card), or "dialog" for the open dialog. */
   within?: string;
   /** drag: where to drop, by ref, selector or text. */
@@ -124,6 +126,10 @@ interface PageState {
   /** Requests of the page still waiting for an answer, and when the last one started or ended (wait network). */
   inflight?: number;
   netAt?: number;
+  /** Requests that tell when an action's result has come (documents, scripts, fetch and XHR), by start time. */
+  awaited?: Map<Request, number>;
+  /** When the last of those started or ended. */
+  awaitedAt?: number;
   /** The step only a person can take that this tab was last shown to the user for (its kind and address). */
   shownFor?: string;
 }
@@ -291,6 +297,12 @@ function register(page: Page, where: Driven, owner = currentConversation().id): 
   page.on('request', () => net(1));
   page.on('requestfinished', () => net(-1));
   page.on('requestfailed', () => net(-1));
+  // What the wait after an action looks at: not images, fonts, media or streams that never end.
+  const awaited = (r: Request) => AWAITED_TYPES.has(r.resourceType());
+  page.on('request', (r) => { if (!awaited(r)) return; const s = stateOf(page); (s.awaited ??= new Map()).set(r, Date.now()); s.awaitedAt = Date.now(); });
+  const over = (r: Request) => { const s = stateOf(page); if (s.awaited?.delete(r)) s.awaitedAt = Date.now(); };
+  page.on('requestfinished', over);
+  page.on('requestfailed', over);
   page.on('response', (r) => recorder.onResponse(r));
   page.on('console', (m) => {
     const t = m.type();
@@ -1077,6 +1089,39 @@ export async function gotoFast(page: Page, url: string) {
 }
 
 /** Lets a client-side app finish re-rendering before we read it. Never waits on the network. */
+const AWAITED_TYPES = new Set(['document', 'script', 'xhr', 'fetch', 'other']);
+/** At most this long after an action for its result to come: a page that never rests does not hold the answer back. */
+const SETTLE_MAX_MS = 10_000;
+/** A request waiting longer than this is taken for a stream or a long poll, not for the result. */
+const SETTLE_STREAM_MS = 5_000;
+
+/** Actions after which the page may load something: the next step waits for it (settle). */
+function changesPage(a: Action): boolean {
+  return a.settle !== false && ['click', 'dblclick', 'press', 'select', 'check', 'uncheck', 'mouse', 'drag', 'upload', 'goto', 'back'].includes(a.do);
+}
+
+/**
+ * Waits until what an action started has come: the requests it made are answered since 150 ms, then the page stops
+ * changing for 150 ms. An action that started nothing costs about a tenth of a second. Returns a note when the page
+ * was still busy after SETTLE_MAX_MS (the next step goes on anyway).
+ */
+async function settle(page: Page, since: number): Promise<string> {
+  const end = since + SETTLE_MAX_MS;
+  await sleep(60);
+  for (;;) {
+    const s = stateOf(page);
+    const now = Date.now();
+    const waiting = [...(s.awaited ?? new Map<Request, number>()).values()].filter((t) => t >= since - 20 && now - t < SETTLE_STREAM_MS).length;
+    const started = (s.awaitedAt ?? 0) >= since - 20;
+    if (now > end) return `the page was still loading ${SETTLE_MAX_MS / 1000} s after the action; the next step went on (wait for a text or an element if it needs the result)`;
+    if (waiting || (started && now - (s.awaitedAt ?? 0) < 150)) { await sleep(30); continue; }
+    await domQuiet(page, 60, 150, Math.max(100, Math.min(1500, end - Date.now())));
+    // The page may have asked for more while it changed (a result that loads its details): wait for that too.
+    const after = stateOf(page);
+    if (!after.awaited || ![...after.awaited.values()].some((t) => t >= since - 20 && Date.now() - t < SETTLE_STREAM_MS)) return '';
+  }
+}
+
 export async function domQuiet(page: Page, idle = 25, quiet = 80, max = 1200) {
   await withDeadline(page.mainFrame().evaluate(domQuietScript, { idle, quiet, max }), max + 3000).catch(() => {});
 }
@@ -1757,8 +1802,12 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
       assertAllowed(page.url());
       if (a.frame && a.do !== 'eval') throw new Error('frame goes with eval only (an element in a frame is targeted by its ref, f1:e3).');
       if ((a.dir || a.filename) && a.do !== 'download') throw new Error('dir and filename go with download only.');
+      const since = Date.now();
+      // An explicit wait right after does the waiting itself.
+      const settleAfter = changesPage(a) && actions[i + 1]?.do !== 'wait';
       if (!needsElement(a)) {
         const v = await performPage(page, a);
+        if (settleAfter) { const busy = await settle(page, since); if (busy) notes.push(`#${i} note: ${busy}`); }
         recorder.addStep(page, { ...a, ref: undefined } as Step);
         if (recorder.active && a.do === 'wait' && a.ref) notes.push(`#${i} note: a wait on a ref is replayed as a plain pause; wait on a selector, role or text to keep it in the flow.`);
         if (v !== undefined) notes.push(`#${i} ${a.do} -> ${JSON.stringify(v).slice(0, 4000)}`);
@@ -1804,6 +1853,7 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
       const r = await performOn(page, loc, a, undefined, dest);
       const opened = popup ? await popup : null;
       if (opened) await opened.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+      if (settleAfter) { const busy = await settle(page, since); if (busy) notes.push(`#${i} note: ${busy}`); }
       if (recorder.active && target) {
         const warn = recorder.addElementStep(page, a, target, destTarget);
         if (warn) notes.push(`#${i} ${warn}`);
