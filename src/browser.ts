@@ -14,6 +14,7 @@ import { homedir, platform } from 'node:os';
 import { join } from 'node:path';
 import { config } from './config.js';
 import { loadToken } from './auth.js';
+import { macosAppsSync } from './macos-apps.js';
 import { dataDirInUse, EXTENSION_STORE_URL, extensionDir, extensionInstall, matchProfiles, openProfile, profileOpen, type LocalProfile } from './profiles.js';
 import { getRelayClient, relayClient, type RelayClient } from './relay-client.js';
 import { VERSION } from './version.js';
@@ -84,7 +85,7 @@ async function startChromeForTesting() {
   if (platform() === 'darwin' && cftRunning()) {
     // Already open without a debugging port: restart it gracefully, tabs are restored.
     try {
-      execFileSync('osascript', ['-e', 'quit app id "com.google.chrome.for.testing"'], { timeout: 15000 });
+      macosAppsSync('quit', 'com.google.chrome.for.testing');
     } catch { /* ignore */ }
     for (let i = 0; i < 50 && cftRunning(); i++) await sleep(200);
   }

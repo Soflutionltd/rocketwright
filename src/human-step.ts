@@ -1,7 +1,7 @@
 // Steps only a person can take on a page (a CAPTCHA, a bank's 3-D Secure check, a code sent to them), and how to
 // put the page in front of them: the app of the browser profile, the window (out of the Dock) and the tab.
-import { execFile } from 'node:child_process';
 import { platform } from 'node:os';
+import { macosApps } from './macos-apps.js';
 import { localProfiles, type LocalProfile } from './profiles.js';
 import { slug } from './relay-protocol.js';
 
@@ -64,19 +64,8 @@ export function profileOf(key: string, profileName: string, profiles = localProf
 export function activateProcess(pid: number): Promise<string> {
   if (platform() !== 'darwin') return Promise.resolve('bringing the app to the front is done on macOS only');
   if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve('no process to bring to the front');
-  const script = `ObjC.import('AppKit');
-const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid});
-app.isNil() ? 'gone' : (app.activateWithOptions($.NSApplicationActivateAllWindows) ? 'ok' : 'refused');`;
-  return new Promise((resolve) => {
-    execFile('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 5000 }, (err, out) => {
-      if (err) {
-        const first = err.message.split('\n')[0] ?? '';
-        // A sandbox around Rocketwright (McpHub "shield") forbids starting programs it does not list.
-        if (/EPERM|EACCES/.test(first)) return resolve(`Rocketwright runs in a sandbox that forbids osascript, which brings the browser to the front (${first}). In McpHub, add "allowExec": ["osascript"] to the sandbox of the rocketwright server, then restart it; meanwhile tell the user which browser, window and tab to look at`);
-        return resolve(`macOS refused to run osascript (${first})`);
-      }
-      const said = String(out).trim();
-      resolve(said === 'ok' ? '' : said === 'gone' ? `process ${pid} is gone` : `macOS did not bring process ${pid} to the front`);
-    });
-  });
+  return macosApps('activate', String(pid)).then(
+    (said) => (said === 'ok' ? '' : said === 'gone' ? `process ${pid} is gone` : `macOS did not bring process ${pid} to the front`),
+    (err: Error) => `bringing the app to the front failed (${err.message}); tell the user which browser, window and tab to look at`,
+  );
 }

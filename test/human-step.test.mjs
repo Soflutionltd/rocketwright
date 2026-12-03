@@ -47,3 +47,16 @@ test('the browser profile of a connected browser is found by its profile name wi
 test('no process, no activation', async () => {
   assert.match(await activateProcess(0), /no process|macOS only/);
 });
+
+const onMac = process.platform === 'darwin' ? {} : { skip: 'macOS only' };
+
+test('the macOS helper does its two commands and nothing else', onMac, async () => {
+  const { macosApps } = await import('../dist/macos-apps.js');
+  // A process that cannot exist: answered, nothing brought forward.
+  assert.equal(await macosApps('activate', '2147483646'), 'gone');
+  assert.match(await activateProcess(2147483646), /process 2147483646 is gone/);
+  await assert.rejects(macosApps('activate', 'abc'), /process id/);
+  // Only Chrome for Testing may be quit.
+  await assert.rejects(macosApps('quit', 'com.apple.finder'), /limited to: com\.google\.chrome\.for\.testing/);
+  await assert.rejects(macosApps(/** @type {any} */ ('osascript'), 'x'), /unknown command/);
+});
