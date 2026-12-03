@@ -280,7 +280,7 @@ Launched by your agent app (one Rocketwright per conversation) or over HTTP (one
 
 #### Behind a hub
 
-A hub that runs one Rocketwright for every agent can do three more things for it, each offered in the `experimental` capabilities of its `initialize` (McpHub's keys; any hub may speak them, and without them Rocketwright works as described above):
+A hub that runs one Rocketwright for every agent can do four more things for it, each offered in the `experimental` capabilities of its `initialize` (McpHub's keys; any hub may speak them, and without them Rocketwright works as described above):
 
 - **It keeps Rocketwright alive while tabs are driven** (`com.soflution.mcphub/state`). Rocketwright sends `notifications/com.soflution.mcphub/state` with `holdsState: true` at its first driven tab and `false` when the last one is gone, so a hub that stops idle servers does not stop it, and lose every conversation's tabs, in between.
 - **It says when a conversation has ended** (`com.soflution.mcphub/session`, which Rocketwright asks for in its own capabilities). On `notifications/com.soflution.mcphub/session/closed`, that conversation's tabs are let go at once: those Rocketwright opened are closed, those of yours are given back, instead of staying held for 5 minutes.
@@ -300,6 +300,8 @@ A hub that runs one Rocketwright for every agent can do three more things for it
 ```
 
 A browser instance of its own (a separate data folder) also needs `"--user-data-dir=~/Library/Application Support/Rocketwright/Browsers/*"`. With no entry for a browser, Rocketwright runs `open` itself as before.
+
+- **It stores a captured secret** (`com.soflution.mcphub/vault`), when a sandbox keeps Rocketwright from the hub's vault. `fl_capture_secret` with `to: "mcphub:NAME"` (or `mcphub:tenant/NAME`) hands the value to the hub, which stores it if the name is in the list its user wrote, and never replaces a name already there: choose a new name, or replace it yourself with `McpHub vault set`. In McpHub, that is a `vaultWrite` list on the rocketwright server, e.g. `"vaultWrite": ["CLOUDFLARE_*", "GITHUB_TOKEN_*"]`. Without it, Rocketwright runs `McpHub vault set` itself, which the McpHub sandbox refuses.
 
 #### Opening a browser or a profile
 

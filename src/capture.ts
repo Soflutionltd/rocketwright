@@ -11,6 +11,7 @@ import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { config } from './config.js';
 import { domainProblem } from './domains.js';
+import { hubStoresSecrets, storeViaHub } from './hub.js';
 import { sealSite } from './engine.js';
 import { getRelayClient } from './relay-client.js';
 import { remember } from './secrets.js';
@@ -114,12 +115,20 @@ function mcphubLists(d: Extract<Destination, { kind: 'mcphub' }>): Promise<boole
 /** Stores the captured value where the agent asked: exported for tests. */
 export async function store(value: string, d: Destination) {
   if (d.kind === 'mcphub') {
+    // Behind McpHub, McpHub stores it: its sandbox keeps Rocketwright from the vault, and the hub never replaces a name.
+    let viaHub: boolean;
+    try {
+      viaHub = await storeViaHub(d.name, d.tenant, value);
+    } catch (e) {
+      throw new Error(`Nothing was stored: ${(e as Error).message}`);
+    }
+    if (viaHub) return;
     await feed(mcphub(), ['vault', 'set', ...(d.tenant ? ['--tenant', d.tenant] : []), d.name], value);
     // McpHub may answer success while the write never reached its vault (a sandbox forbidding its folder): checked.
     const listed = await mcphubLists(d);
     if (listed !== true) {
       throw new Error(`McpHub answered that it saved ${d.name}, but ${listed === null ? 'its vault could not be read back' : 'its vault does not list it'}: nothing was stored. `
-        + 'If Rocketwright runs inside McpHub, its sandbox likely forbids writing McpHub\'s own folder: store the secret in 1Password instead (to: "1password:Vault/Item title"), or run fl_capture_secret from a Rocketwright started outside McpHub.');
+        + 'If Rocketwright runs inside McpHub, its sandbox forbids McpHub\'s own folder: the user adds a "vaultWrite" list of allowed names to the rocketwright server in the McpHub config (McpHub then stores the secret itself), or store it in 1Password instead (to: "1password:Vault/Item title").');
     }
   } else {
     const item = { title: d.title, category: 'API_CREDENTIAL', fields: [{ id: 'credential', label: 'credential', type: 'CONCEALED', value }] };
@@ -149,7 +158,8 @@ export async function captureSecret(o: { browser: string; match: string; kind: S
   if (recent.length >= RATE.max) throw new Error('Too many captures in the last minute: wait a moment.');
   recent.push(now);
   // The user clicks for an unknown kind, a 1Password vault, or a name the McpHub vault already holds.
-  const replaces = destination.kind === 'mcphub' && await mcphubHas(destination);
+  // Through the hub, a name already there is refused rather than replaced: nothing for the user to confirm.
+  const replaces = destination.kind === 'mcphub' && !hubStoresSecrets() && await mcphubHas(destination);
   const confirm = o.kind === 'prefix' || destination.kind === '1password' || replaces;
   const found = await relay.request('captureSecret', {
     key: o.browser, match, source: whole(form), sites, confirm,

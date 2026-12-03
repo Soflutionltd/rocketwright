@@ -10,12 +10,15 @@ import { z } from 'zod';
  * - launch: the hub opens a browser for Rocketwright, from the list its user wrote, when a sandbox forbids
  *   Rocketwright from running `open` itself.
  * - session: the hub tells Rocketwright when a conversation has ended, so its tabs are let go at once.
+ * - vault: the hub stores a secret Rocketwright captured, under a name its user allowed, when a sandbox keeps
+ *   Rocketwright from the hub's own vault.
  *
  * The keys are McpHub's; any hub may speak them.
  */
 export const HUB_STATE = 'com.soflution.mcphub/state';
 export const HUB_LAUNCH = 'com.soflution.mcphub/launch';
 export const HUB_SESSION = 'com.soflution.mcphub/session';
+export const HUB_VAULT = 'com.soflution.mcphub/vault';
 const STATE_NOTIFICATION = `notifications/${HUB_STATE}`;
 const SESSION_CLOSED_NOTIFICATION = `notifications/${HUB_SESSION}/closed`;
 
@@ -91,4 +94,35 @@ export async function launchViaHub(app: string, args: string[]): Promise<boolean
     throw new Error(`the hub was asked to open ${app} (its "launch" entry "${entry.id}") and refused: ${(e as Error).message}`);
   }
   return true;
+}
+
+/** The connected hub that offers its vault, with the names its user allows (e.g. "CLOUDFLARE_*", "acme/STRIPE_*"). */
+function vaultHub(): { server: McpServer; names: string[] } | null {
+  for (const server of servers) {
+    const names = (offered(server, HUB_VAULT) as { names?: unknown } | undefined)?.names;
+    if (Array.isArray(names)) return { server, names: names.filter((n): n is string => typeof n === 'string') };
+  }
+  return null;
+}
+
+/**
+ * Asks the hub to store a secret in its vault. false when no connected hub offers its vault: the caller stores it
+ * another way. A hub that offers it and refuses (a name outside its user's list, a name already there) throws, with
+ * the hub's own words. The value goes to the hub only, never into a message to the agent.
+ */
+export async function storeViaHub(name: string, tenant: string | undefined, value: string): Promise<boolean> {
+  const hub = vaultHub();
+  if (!hub) return false;
+  try {
+    await hub.server.server.request({ method: HUB_VAULT, params: { name, value, ...(tenant ? { tenant } : {}) } }, z.looseObject({}), { timeout: 30000 });
+  } catch (e) {
+    const allowed = hub.names.length ? hub.names.join(', ') : 'none';
+    throw new Error(`the hub refused to store ${tenant ? `${tenant}/` : ''}${name} (names it allows for Rocketwright: ${allowed}): ${(e as Error).message}`);
+  }
+  return true;
+}
+
+/** Whether a connected hub stores secrets for Rocketwright (its vault, under the names its user allows). */
+export function hubStoresSecrets(): boolean {
+  return vaultHub() !== null;
 }

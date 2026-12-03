@@ -9,11 +9,13 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { startFixture } from './fixture.mjs';
 import { cli, testEnv } from './helpers.mjs';
-import { attachHub, launchViaHub } from '../dist/hub.js';
+import { attachHub, launchViaHub, storeViaHub } from '../dist/hub.js';
+import { parseDestination, store } from '../dist/capture.js';
 
 const SESSION = 'com.soflution.mcphub/session';
 const STATE = 'com.soflution.mcphub/state';
 const LAUNCH = 'com.soflution.mcphub/launch';
+const VAULT = 'com.soflution.mcphub/vault';
 const stateSchema = z.object({ method: z.literal(`notifications/${STATE}`), params: z.object({ holdsState: z.boolean() }) });
 const tabOf = (snap) => /Tab (t\d+)/.exec(snap)[1];
 const until = async (ok, what) => {
@@ -108,4 +110,39 @@ test('a browser is opened by the hub when it offers that application, and by Roc
   // Once the hub is gone, it is asked nothing.
   await hub.client.close();
   await until(async () => (await launchViaHub('Brave Browser', [])) === false, 'a closed hub is forgotten');
+});
+
+test('a captured secret is stored by the hub when it offers its vault (a sandbox keeps Rocketwright from it)', async () => {
+  const kept = new Map();
+  const pair = async (experimental) => {
+    const server = new McpServer({ name: 'rocketwright', version: 'test' });
+    attachHub(server, () => {});
+    const client = new Client({ name: 'SomeHub', version: '1' }, { capabilities: { experimental } });
+    client.setRequestHandler(z.object({ method: z.literal(VAULT), params: z.object({ name: z.string(), value: z.string(), tenant: z.string().optional() }) }), async (request) => {
+      const { name, value, tenant } = request.params;
+      const key = tenant ? `${tenant}/${name}` : name;
+      if (!key.startsWith('CLOUDFLARE_') && !key.startsWith('acme/')) throw new Error(`${key} is not in this server's "vaultWrite" list`);
+      if (kept.has(key)) throw new Error(`${key} already exists in the McpHub vault and is never replaced by a server`);
+      kept.set(key, value);
+      return { stored: true };
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    return { server, client };
+  };
+
+  const none = await pair({});
+  assert.equal(await storeViaHub('CLOUDFLARE_X', undefined, 'v'), false, 'no hub offers its vault');
+  await none.client.close();
+
+  const hub = await pair({ [VAULT]: { names: ['CLOUDFLARE_*', 'acme/STRIPE_*'] } });
+  await store('cfut_abcdefghijklmnopqrstuvwxyz0123', parseDestination('mcphub:CLOUDFLARE_BRANDCHECK'));
+  await store('sk_test_abcdefghijklmnopqrstuvwxyz', parseDestination('mcphub:acme/STRIPE_KEY'));
+  assert.deepEqual([...kept], [['CLOUDFLARE_BRANDCHECK', 'cfut_abcdefghijklmnopqrstuvwxyz0123'], ['acme/STRIPE_KEY', 'sk_test_abcdefghijklmnopqrstuvwxyz']]);
+  // Refused by the hub (outside its list, or already there): said in the hub's words, without the value.
+  const refusal = (e) => /^Nothing was stored: the hub refused to store GITHUB_TOKEN \(names it allows for Rocketwright: CLOUDFLARE_\*, acme\/STRIPE_\*\): .*vaultWrite/.test(e.message) && !e.message.includes('ghp_');
+  await assert.rejects(store('ghp_abcdefghijklmnopqrstuvwxyz0123456789', parseDestination('mcphub:GITHUB_TOKEN')), refusal);
+  await assert.rejects(store('cfut_other_value_000000000000', parseDestination('mcphub:CLOUDFLARE_BRANDCHECK')), /never replaced/);
+  assert.equal(kept.get('CLOUDFLARE_BRANDCHECK'), 'cfut_abcdefghijklmnopqrstuvwxyz0123');
+  await hub.client.close();
 });
