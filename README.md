@@ -21,6 +21,7 @@
   <a href="https://chromewebstore.google.com/detail/rocketwright/amgonogobcfmneginonbkfjlbbnecchp"><img src="https://img.shields.io/chrome-web-store/v/amgonogobcfmneginonbkfjlbbnecchp?label=Chrome%20Web%20Store&color=4285F4" alt="Chrome Web Store"></a>
   <img src="https://img.shields.io/badge/node-%E2%89%A520-3FB950" alt="Node 20+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8B95A7" alt="MIT"></a>
+  <a href="https://glama.ai/mcp/servers/Soflutionltd/rocketwright"><img src="https://glama.ai/mcp/servers/Soflutionltd/rocketwright/badges/score.svg" alt="Soflutionltd/rocketwright MCP server on Glama"/></a>
 </p>
 
 <p align="center">
