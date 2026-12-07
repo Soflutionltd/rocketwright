@@ -329,7 +329,10 @@ export function profileOpen(p: LocalProfile): boolean {
     const active = JSON.parse(readFileSync(join(p.dataDir, 'Local State'), 'utf8'))?.profile?.last_active_profiles;
     return Array.isArray(active) && active.includes(p.dir);
   } catch {
-    return false;
+    // The browser runs (its data folder is in use) but its "Local State" cannot be read (macOS privacy or a sandbox):
+    // the profile may well be open. Saying no here would make fl_open launch it again, which opens a SECOND window
+    // of a browser the user already has open. Unknown counts as open.
+    return true;
   }
 }
 
