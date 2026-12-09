@@ -11,7 +11,7 @@ import { config } from './config.js';
 import { assertAllowed, domainProblem } from './domains.js';
 import { maskUrl, redact, rememberUrlTokens } from './secrets.js';
 import { urlMatches, type MatchMode } from './relay-protocol.js';
-import { describeScript, dialogOverrideScript, domQuietScript, fetchScript, snapshotScript, type TargetDescriptor } from './page-scripts.js';
+import { describeScript, dialogOverrideScript, domAgeScript, domWatchScript, fetchScript, snapshotScript, type TargetDescriptor } from './page-scripts.js';
 import { recorder } from './recorder.js';
 import { conversationById, conversationLine, currentConversation, LOCAL, runAs, type Conversation } from './conversation.js';
 import type { DesktopStep } from './desktop.js';
@@ -1298,12 +1298,13 @@ function changesPage(a: Action): boolean {
 
 /**
  * Waits until what an action started has come: the requests it made are answered since 150 ms, then the page stops
- * changing for 150 ms. An action that started nothing costs about a tenth of a second. Returns a note when the page
+ * changing for 150 ms. An action that started nothing costs well under a tenth of a second. Returns a note when the page
  * was still busy after SETTLE_MAX_MS (the next step goes on anyway).
  */
 async function settle(page: Page, since: number): Promise<string> {
   const end = since + SETTLE_MAX_MS;
-  await sleep(60);
+  // A request the action starts is under way within a frame or two.
+  await sleep(30);
   for (;;) {
     const s = stateOf(page);
     const now = Date.now();
@@ -1311,15 +1312,39 @@ async function settle(page: Page, since: number): Promise<string> {
     const started = (s.awaitedAt ?? 0) >= since - 20;
     if (now > end) return `the page was still loading ${SETTLE_MAX_MS / 1000} s after the action; the next step went on (wait for a text or an element if it needs the result)`;
     if (waiting || (started && now - (s.awaitedAt ?? 0) < 150)) { await sleep(30); continue; }
-    await domQuiet(page, 60, 150, Math.max(100, Math.min(1500, end - Date.now())));
+    await domQuiet(page, 40, 150, Math.max(100, Math.min(1500, end - Date.now())));
     // The page may have asked for more while it changed (a result that loads its details): wait for that too.
     const after = stateOf(page);
     if (!after.awaited || ![...after.awaited.values()].some((t) => t >= since - 20 && Date.now() - t < SETTLE_STREAM_MS)) return '';
   }
 }
 
+/** Between two looks at the page while waiting for it to rest. */
+const QUIET_EVERY_MS = 15;
+
+/**
+ * Resolves as soon as the page is visually settled: when nothing changed within `idle` ms, otherwise once the DOM has
+ * been quiet for `quiet` ms, and never later than `max` ms. Timed from here, with the page's own clock for its
+ * changes: a timer inside a driven page can fire 100 ms late or more (Chrome throttles it), which slowed every action.
+ */
 export async function domQuiet(page: Page, idle = 25, quiet = 80, max = 1200) {
-  await withDeadline(page.mainFrame().evaluate(domQuietScript, { idle, quiet, max }), max + 3000).catch(() => {});
+  const frame = page.mainFrame();
+  const start = Date.now();
+  try {
+    await withDeadline(frame.evaluate(domWatchScript), 2000);
+    for (;;) {
+      await sleep(QUIET_EVERY_MS);
+      const elapsed = Date.now() - start;
+      const last = elapsed >= max;
+      const s = await withDeadline(frame.evaluate(domAgeScript, last), 2000);
+      if (last || (!s.changed && elapsed >= idle) || (s.changed && s.age >= quiet)) {
+        if (!last) frame.evaluate(domAgeScript, true).catch(() => {});
+        return;
+      }
+    }
+  } catch {
+    // The page went to another document or does not answer: nothing left to wait for here.
+  }
 }
 
 /** Runs an interaction and waits for a navigation only if that interaction actually started one. */
@@ -2052,8 +2077,8 @@ export async function performPage(page: Page, a: Step, vars?: Record<string, str
       // An element (ref, selector, role, label, placeholder) or a text, until it shows up or goes away.
       const ref = (a as Action).ref;
       const live = ref || a.selector || a.role || a.label || a.placeholder ? liveLocator(page, { ...a, ref, text: undefined } as Action) : null;
-      if (live) await live.loc.first().waitFor({ state, timeout });
-      else if (a.text) await page.getByText(fillVars(a.text, vars)!).first().waitFor({ state, timeout });
+      if (live) await waitForState(page, live.loc.first(), state, timeout);
+      else if (a.text) await waitForState(page, page.getByText(fillVars(a.text, vars)!).first(), state, timeout);
       else if (a.url) await page.waitForURL(new RegExp(fillVars(a.url, vars)!), { timeout });
       else if (a.network) {
         // Half a second with no request waiting, counted from now: a click just before has had time to start its own.
@@ -2103,6 +2128,29 @@ export async function performPage(page: Page, a: Step, vars?: Record<string, str
       return r.contentType.includes('json') ? safeJson(r.body) : r.body;
     }
     default: throw new Error(`Unknown page action: ${a.do}`);
+  }
+}
+
+/**
+ * Waits until an element is visible, hidden, attached or detached, looked at every 20 ms from here: Playwright's own
+ * waitFor takes about 300 ms to notice an element in a tab driven through the extension. Fails with Playwright's words
+ * ("Timeout N ms exceeded"), which fl_act explains.
+ */
+async function waitForState(page: Page, loc: Locator, state: 'visible' | 'hidden' | 'attached' | 'detached', timeout: number): Promise<void> {
+  const end = Date.now() + timeout;
+  for (;;) {
+    try {
+      const ok = state === 'visible' ? await loc.isVisible()
+        : state === 'hidden' ? !(await loc.isVisible())
+        : state === 'attached' ? (await loc.count()) > 0
+        : (await loc.count()) === 0;
+      if (ok) return;
+    } catch (e) {
+      if (page.isClosed()) throw e;
+      // Between two documents: look again.
+    }
+    if (Date.now() >= end) throw new Error(`Timeout ${timeout}ms exceeded while waiting for the element to be ${state}.`);
+    await sleep(WAIT_JS_EVERY_MS);
   }
 }
 

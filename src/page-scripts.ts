@@ -243,6 +243,26 @@ export function domQuietScript(args: { idle: number; quiet: number; max: number 
   });
 }
 
+/** Starts counting the page's changes (domAgeScript reads them). A new call starts a new count. */
+export function domWatchScript(): void {
+  const w = window as unknown as { __rwDom?: { obs: MutationObserver; n: number; last: number } };
+  w.__rwDom?.obs.disconnect();
+  const state = { obs: null as unknown as MutationObserver, n: 0, last: performance.now() };
+  state.obs = new MutationObserver(() => { state.n++; state.last = performance.now(); });
+  state.obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+  w.__rwDom = state;
+}
+
+/** Since domWatchScript: whether the page changed, and for how long it has not (ms). Stops counting with stop. */
+export function domAgeScript(stop: boolean): { changed: boolean; age: number } {
+  const w = window as unknown as { __rwDom?: { obs: MutationObserver; n: number; last: number } };
+  const s = w.__rwDom;
+  if (!s) return { changed: true, age: Infinity };
+  const out = { changed: s.n > 0, age: performance.now() - s.last };
+  if (stop) { s.obs.disconnect(); delete w.__rwDom; }
+  return out;
+}
+
 /** Runs a request from inside the page: same origin, same cookies, same session as the site itself. */
 export async function fetchScript(args: {
   method: string;
