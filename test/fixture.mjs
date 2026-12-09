@@ -149,16 +149,20 @@ export function startFixture(port = 0) {
         + (url.searchParams.getAll('h')).map((h) => `<input type="hidden" value="${h}"><input type="password" value="${h}"><span hidden title="${h}">x</span>`).join('');
       return html('Token created', `<h1>Token created</h1>${shown}`);
     }
-    if (url.pathname === '/login') return html('Sign in', `<h1>Sign in</h1>
-      <form id="f"${url.searchParams.get('get') === '1' ? ' method="get"' : ''}>
+    if (url.pathname === '/login') {
+      const form = `<form id="f"${url.searchParams.get('get') === '1' ? ' method="get"' : ''}>
         <label>Email <input name="email" type="email" autocomplete="username"></label>
         <label>Password <input name="password" type="password" autocomplete="current-password"></label>
         ${url.searchParams.get('otp') === '0' ? '' : '<label>Code <input name="otp" autocomplete="one-time-code" inputmode="numeric"></label>'}
         <button>Sign in</button>
-      </form>
+      </form>`;
+      // late=1: the form shows up a moment after the page, as on a page drawn by its scripts (dash.cloudflare.com).
+      const late = url.searchParams.get('late') === '1';
+      return html('Sign in', `<h1>Sign in</h1>
+      ${late ? `<template id="later">${form}</template><div id="slot"></div>` : form}
       <p id="out"></p>
       <script>
-        f.onsubmit = async (e) => {
+        const bind = () => f.onsubmit = async (e) => {
           e.preventDefault();
           // A careless site logs what was typed: the console Rocketwright returns must still mask it.
           console.log('signing in with', f.password.value, f.otp ? f.otp.value : '');
@@ -167,7 +171,9 @@ export function startFixture(port = 0) {
           const j = await r.json();
           out.textContent = j.ok ? 'Welcome ' + j.email : 'Wrong credentials';
         };
+        ${late ? 'setTimeout(() => { slot.append(later.content.cloneNode(true)); bind(); }, 1200);' : 'bind();'}
       </script>`);
+    }
     // Second step of a sign-in in two pages: the account is already chosen and shown, only the password is asked.
     if (url.pathname === '/login-step') return html('Password', `<h1>Welcome</h1>
       ${url.searchParams.get('pad') ? Array.from({ length: Number(url.searchParams.get('pad')) }, () => '<i>.</i>').join('') : ''}

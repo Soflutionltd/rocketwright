@@ -520,8 +520,28 @@ function vaultNote(all: SourceSpec[], searched: Searched, rules: VaultRules): st
   return `; ${parts.join('; ')}`;
 }
 
+/** How long fl_login waits for a sign-in field a page draws after it loads. */
+const FORM_WAIT = 3000;
+
+/**
+ * Waits, up to FORM_WAIT, for a username, password or code field to show: a page drawn by its scripts
+ * (dash.cloudflare.com) shows its form a moment after the load, and fl_login called at once found none.
+ * Marks with a throwaway token, never the one the secret is filled through. Returns quietly either way:
+ * without a field, the usual errors say what is missing.
+ */
+async function untilSignInFieldShows(page: Page): Promise<void> {
+  const probe = randomBytes(8).toString('hex');
+  const end = Date.now() + FORM_WAIT;
+  for (;;) {
+    const marks = await markAll(liveFrames(page), probe);
+    if (marks.some((m) => m && (m.user || m.pass || m.otp)) || Date.now() >= end) return;
+    await page.waitForTimeout(250);
+  }
+}
+
 async function fillAndSubmit(page: Page, opts: { item?: string; submit?: boolean; field?: string; username?: string }, all: SourceSpec[], expected?: string): Promise<{ text: string; source: string; item?: string }> {
   const others: string[] = [];
+  if (!opts.field) await untilSignInFieldShows(page);
   // A fresh token for this call's field tags: a page cannot prepare an input to receive the secret.
   const token = randomBytes(8).toString('hex');
   let done: { text: string; last: Locator; codeWanted: boolean } | null = null;

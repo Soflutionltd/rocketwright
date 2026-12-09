@@ -57,6 +57,16 @@ describe('1Password CLI source', () => {
     await mcp.call('fl_close', { tab });
   });
 
+  test('waits for a sign-in form the page draws a moment after it loads', async () => {
+    const tab = tabOf(await mcp.call('fl_open', { url: `${site.url}/login?late=1` }));
+    const out = await mcp.call('fl_login', { tab });
+    assert.match(out, /1password login "Fixture shop".*filled username, password, one-time code, submitted/);
+    const done = await mcp.call('fl_act', { tab, diff: false, actions: [{ do: 'wait', text: 'Welcome' }] });
+    assert.match(done, /Welcome ann@example.com/);
+    assert.ok(!leaks(out + done));
+    await mcp.call('fl_close', { tab });
+  });
+
   test('a trace is refused while another tab of the browser holds a filled password', async () => {
     const filled = tabOf(await mcp.call('fl_open', { url: `${site.url}/login` }));
     await mcp.call('fl_login', { tab: filled, submit: false });
