@@ -45,7 +45,7 @@ const guard = <A>(fn: (a: A) => Promise<string>) => async (a: A): Promise<ToolRe
     const lost = /^Tab (t\d+) (?:not found|is no longer driven)/.exec((e as Error).message)?.[1];
     if (lost && await recoverTab(lost).catch(() => false)) {
       try {
-        return text(redact(`Tab ${lost} had been released by the browser after 15 minutes without use: taken back on the same page.\n${await fn(a)}`));
+        return text(redact(`Tab ${lost} had been let go (15 minutes without use, or a password manager's frame that Rocketwright took out): taken back on the same page.\n${await fn(a)}`));
       } catch (again) {
         return { ...text(redact(`Error: ${(again as Error).message.split('\n')[0]}`)), isError: true };
       }

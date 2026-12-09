@@ -329,7 +329,9 @@ class ExtensionBridge {
           // left idle, or whose debugging the user cancelled stays the user's, and is not for the agent to close.
           const cutByBrowser = typeof m.url === 'string' && reason !== 'tab closed' && !reason.startsWith('debugging cancelled');
           if (tab.owner && cutByBrowser) this.rememberLost(tab, tab.owner.client, url);
-          if (tab.owner && reason === 'idle') {
+          // Let go for being idle, or cut off by another extension's frame that the extension then took out: the
+          // conversation takes it back by itself at its next call on it (reclaim).
+          if (tab.owner && (reason === 'idle' || m.retake === true)) {
             this.idle.set(tab.targetInfo.targetId, { tabId: tab.tabId, client: tab.owner.client });
             while (this.idle.size > 100) this.idle.delete(this.idle.keys().next().value as string);
           }

@@ -510,7 +510,7 @@ test('a tab the extension let go after 15 minutes without use is taken back unde
   await idle(await browserId(site.url + '/search'));
   await lost(tab);
   const back = await mcp.call('fl_snapshot', { tab });
-  assert.match(back, new RegExp(`^Tab ${tab} had been released by the browser after 15 minutes without use: taken back on the same page\\.`));
+  assert.match(back, new RegExp(`^Tab ${tab} had been let go \\(15 minutes without use, or a password manager's frame that Rocketwright took out\\): taken back on the same page\\.`));
   assert.match(back, /URL: .*\/search/);
   assert.match(await mcp.call('fl_tabs'), new RegExp(`${tab} `));
 

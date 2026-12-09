@@ -32,12 +32,62 @@
     pending = setTimeout(look, 1000);
   }
 
+  // While an agent drives this tab, another extension's frame (a password manager's menu or button) is taken out of
+  // the page the moment it is put in: the browser stops any extension from driving a tab that holds one, and the
+  // agent lost the tab on every sign-in page. Only in a driven tab, never in the user's other tabs; the user's
+  // password manager comes back on the next page once the agent lets the tab go.
+  const own = chrome.runtime.id;
+  const FOREIGN = 'iframe[src^="chrome-extension://"], embed[src^="chrome-extension://"], object[data^="chrome-extension://"]';
+  const isForeign = (el) => {
+    if (!(el instanceof Element)) return false;
+    if (/^com-1password-/i.test(el.tagName)) return true;
+    const src = el.getAttribute('src') || el.getAttribute('data') || '';
+    const m = /^chrome-extension:\/\/([a-p]{32})\//.exec(src);
+    return !!m && m[1] !== own && /^(IFRAME|EMBED|OBJECT)$/.test(el.tagName);
+  };
+  const purge = () => {
+    let n = 0;
+    for (const el of document.querySelectorAll(FOREIGN)) if (isForeign(el)) { el.remove(); n++; }
+    for (const el of [...(document.body?.children || []), ...(document.documentElement?.children || [])]) if (isForeign(el)) { el.remove(); n++; }
+    return n;
+  };
+  let purger = null;
+  // Taken out by the observer since the background last asked: the frame it removed may be what cut the tab off.
+  let removed = 0;
+  const take = (el) => { el.remove(); removed++; };
+  const setDriven = (on) => {
+    if (!on) { purger?.disconnect(); purger = null; return; }
+    if (purger) return;
+    purge();
+    // Removed in the observer's own turn, before the browser has loaded the frame: that is what keeps the tab driven.
+    purger = new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.type === 'attributes') { if (isForeign(r.target)) take(r.target); continue; }
+        for (const node of r.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          if (isForeign(node)) { take(node); continue; }
+          if (node.firstElementChild) for (const el of node.querySelectorAll(FOREIGN)) if (isForeign(el)) take(el);
+        }
+      }
+    });
+    purger.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data'] });
+  };
+  chrome.runtime.sendMessage({ type: 'isDriven' }).then((r) => setDriven(!!r?.driven)).catch(() => {});
+
   const refresh = () => chrome.runtime.sendMessage({ type: 'isRecording' })
     .then((r) => { recording = !!r?.recording; }).catch(() => { recording = false; });
   refresh();
   chrome.runtime.onMessage.addListener((m, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return false;
     if (m?.type === 'recordingChanged') refresh();
+    if (m?.type === 'drivenChanged') setDriven(!!m.driven);
+    if (m?.type === 'purgeForeign') {
+      setDriven(true);
+      const n = purge() + removed;
+      removed = 0;
+      if (n) reply({ purged: n });
+      return false;
+    }
     // fl_capture_secret: the values of the asked form shown in this frame (text, fields, button labels).
     // Only a frame that has some answers, so the frame that shows the secret is the one heard.
     if (m?.type === 'findSecret' && m.source) {

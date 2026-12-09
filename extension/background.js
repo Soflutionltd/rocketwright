@@ -322,11 +322,26 @@ async function assertWebTab(tabId) {
 // Tabs whose page holds another extension's frame (a password manager), as the page's own script reported.
 const foreignTabs = new Map();
 
+/** Asks every frame of the tab to take out the frames other extensions put in it, and waits for the page to drop them. */
+async function purgeForeign(tabId) {
+  const r = await chrome.tabs.sendMessage(tabId, { type: 'purgeForeign' }).catch(() => null);
+  await new Promise((done) => setTimeout(done, 150));
+  return Number(r?.purged) || 0;
+}
+
 async function attach(tabId) {
   await assertWebTab(tabId);
   if (!attached.has(tabId)) {
-    await chrome.debugger.attach({ tabId }, '1.3');
+    try {
+      await chrome.debugger.attach({ tabId }, '1.3');
+    } catch (e) {
+      // Another extension's frame (a password manager's menu) is in the page: taken out, then attached again.
+      if (!/different extension/i.test(String(e?.message || e))) throw e;
+      await purgeForeign(tabId);
+      await chrome.debugger.attach({ tabId }, '1.3');
+    }
     attached.add(tabId);
+    chrome.tabs.sendMessage(tabId, { type: 'drivenChanged', driven: true }).catch(() => {});
     await saveAttached();
     await takeFiles(tabId);
     refreshBadge();
@@ -340,6 +355,7 @@ async function detach(tabId, reason = 'released') {
   lastUsed.delete(tabId);
   if (!attached.delete(tabId)) return;
   await saveAttached();
+  chrome.tabs.sendMessage(tabId, { type: 'drivenChanged', driven: false }).catch(() => {});
   try { await chrome.debugger.detach({ tabId }); } catch { /* already gone */ }
   send({ type: 'detached', tabId, reason });
   refreshBadge();
@@ -868,23 +884,31 @@ async function detachReason(tabId, reason) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab && replacedTabs.has(tabId)) return 'the browser swapped this tab for another one showing the page (a page it had loaded in advance, or a tab woken from memory saving): it is open under a new tab number, fl_tabs all:true lists it';
   if (!tab) return 'tab closed';
-  // The other extension's frame may still be loading when the browser cuts in: try again a moment later.
+  // The other extension's frame may still be loading when the browser cuts in: taken out, then tried again.
   let last = '';
-  for (const wait of [300, 1000, 2000]) {
+  let foreign = foreignTabs.has(tabId);
+  for (const wait of [100, 500, 1500]) {
     await new Promise((r) => setTimeout(r, wait));
+    if (await purgeForeign(tabId)) foreign = true;
     try {
       await chrome.debugger.attach({ tabId }, '1.3');
       await chrome.debugger.detach({ tabId }).catch(() => {});
+      if (foreign) return FOREIGN_TAKEN_OUT;
+      return `the browser stopped debugging this tab (it is still open)${last ? `: ${last}` : ''}`;
     } catch (e) {
       last = String(e?.message || e);
-      if (/different extension/i.test(last)) {
-        return 'another extension (a password manager?) put its own frame in this page, and the browser then stops any extension from driving it. In that extension\'s details (brave://extensions or chrome://extensions), set "Site access" to "On click", then open the page again';
-      }
+      if (/different extension/i.test(last)) foreign = true;
       if (!(await chrome.tabs.get(tabId).catch(() => null))) return 'tab closed';
     }
   }
+  if (foreign) {
+    return 'another extension (a password manager?) keeps putting its own frame in this page, and the browser then stops any extension from driving it. In that extension\'s details (brave://extensions or chrome://extensions), set "Site access" to "On click", then open the page again';
+  }
   return `the browser stopped debugging this tab (it is still open)${last ? `: ${last}` : ''}`;
 }
+
+/** The reason given when the frame that cut the tab off was taken out: the server takes the tab back by itself. */
+const FOREIGN_TAKEN_OUT = 'another extension (a password manager?) put its own frame in this page; Rocketwright took it out, and the tab can be driven again';
 
 chrome.debugger.onDetach.addListener(async (source, reason) => {
   await restored;
@@ -894,7 +918,7 @@ chrome.debugger.onDetach.addListener(async (source, reason) => {
   const why = await detachReason(source.tabId, reason);
   // Its address now, so the conversation that drove it can tell which of its tabs this was.
   const url = (await chrome.tabs.get(source.tabId).catch(() => null))?.url || '';
-  send({ type: 'detached', tabId: source.tabId, reason: why, url });
+  send({ type: 'detached', tabId: source.tabId, reason: why, url, ...(why === FOREIGN_TAKEN_OUT ? { retake: true } : {}) });
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, change) => {
@@ -1190,8 +1214,11 @@ function recordStep(step) {
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     // Scripts in web pages may only report recorded steps; everything else comes from the extension's own pages.
-    if (sender.id !== chrome.runtime.id || (sender.tab && !fromConfirmWindow(sender) && !['step', 'isRecording', 'foreignExtension'].includes(msg.type))) return reply({});
+    if (sender.id !== chrome.runtime.id || (sender.tab && !fromConfirmWindow(sender) && !['step', 'isRecording', 'foreignExtension', 'isDriven'].includes(msg.type))) return reply({});
     switch (msg.type) {
+      case 'isDriven':
+        await restored;
+        return reply({ driven: !!sender.tab && attached.has(sender.tab.id) });
       case 'foreignExtension': {
         // Kept for the page's lifetime: an agent taking the tab later is told at once, before the browser cuts in.
         if (!sender.tab) return reply({});

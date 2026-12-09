@@ -924,6 +924,10 @@ export async function explainCutOff(id: string | undefined, message: string): Pr
     if (!why) await new Promise((r) => setTimeout(r, 100));
   }
   const tab = id ? `Tab ${id}` : 'The tab';
+  // Cut off by a password manager's frame that the extension then took out: the tab is taken back at once.
+  if (id && why && /Rocketwright took it out/.test(why) && await recoverTab(id).catch(() => false)) {
+    return `${tab} was cut off while the action ran (${why}): it is driven again, on the same page. The action may or may not have taken effect: read the page (fl_snapshot) before doing it again.`;
+  }
   try {
     appendFileSync(join(config.home, 'relay.log'), `${new Date().toISOString()} ${tab.toLowerCase()} lost during an action of ${conversationLine(currentConversation())} (${why ?? 'no reason from the browser'}): ${message.split('\n')[0]}\n`);
   } catch { /* the note is a help, the answer still says it */ }
