@@ -82,6 +82,10 @@ function stepCode(s: Step, i: number): string[] {
     case 'wait': {
       const target = pageTarget(s);
       const timeout = s.ms ? `, timeout: ${n(s.ms, 15000)}` : '';
+      if (s.js) {
+        const code = val(`(async () => { ${s.js.includes('return') ? s.js : `return (${s.js})`} })()`);
+        return [at, `for (const end = Date.now() + ${n(s.ms, 15000) || 15000}; !(await page.evaluate(${code}).catch(() => false));) { if (Date.now() > end) throw new Error('condition still false'); await page.waitForTimeout(20); }`];
+      }
       if (target) return [at, `await ${target}.waitFor({ state: ${q(s.state || 'visible')}${timeout} });`];
       if (s.url) return [at, `await page.waitForURL(new RegExp(${val(s.url)})${s.ms ? `, { timeout: ${n(s.ms, 15000)} }` : ''});`];
       if (s.network) return [at, `await page.waitForLoadState('networkidle'${s.ms ? `, { timeout: ${n(s.ms, 15000)} }` : ''});`];

@@ -83,7 +83,7 @@ const actionSchema = z.strictObject({
   width: z.number().int().optional(), height: z.number().int().optional(),
   accept: z.boolean().optional().describe('dialog: true to accept (OK), false to dismiss. value is the prompt answer.'),
   files: z.array(z.string()).optional().describe('upload: absolute file paths. With var, a single file becomes {{var}}.'),
-  js: z.string().optional().describe('Function body for eval: end it with return <value> (an expression alone also answers).'),
+  js: z.string().optional().describe('eval: function body, end it with return <value> (an expression alone also answers). wait: a condition, e.g. "document.querySelectorAll(\'input[type=radio]\').length > 0"; checked every 20 ms, the next step starts the moment it is true (an error while checking counts as not yet), and the answer gives its value.'),
   method: z.string().optional(), body: z.string().optional(), headers: z.record(z.string(), z.string()).optional(),
   toRef: z.string().optional().describe('drag: the element to drop on, by ref (or toSelector / toText).'),
   toSelector: z.string().optional(), toText: z.string().optional(),
@@ -96,7 +96,7 @@ const actionSchema = z.strictObject({
   max: z.number().int().optional().describe('downloadAll: at most this many files (default 100, up to 500).'),
   filename: z.string().optional().describe('download: the name to give the file (a name only, no folder; default the name the site gave). An existing file is never replaced: "name (2).ext".'),
   settle: z.boolean().optional().describe('After click, press, select, check, drag, upload, goto or back, the next step waits by itself until the page has loaded what the action asked for (at most 10 s): no pause to add. false: go on at once.'),
-  frame: z.string().optional().describe('eval: run in this embedded frame, "f1" as refs name it or part of its address, e.g. an image shown in a frame of another site.'),
+  frame: z.string().optional().describe('eval and wait js: run in this embedded frame, "f1" as refs name it or part of its address, e.g. an image shown in a frame of another site.'),
 }, onlyKnownKeys('an action', 'eval takes its code in "js"; a target is ref, selector, role and name, text, label or placeholder.'));
 
 const desktopActionSchema = z.strictObject({
@@ -135,7 +135,7 @@ export const EXTENSION_URL = EXTENSION_STORE_URL;
 
 export const SERVER_INSTRUCTIONS = [
   'Rocketwright drives a dedicated browser ("agent") or the user\'s own browsers through the Rocketwright extension.',
-  'Never add a fixed pause after a click (wait ms): after click, press, select, check, drag, upload, goto and back, fl_act waits by itself until the page has loaded what the action asked for (at most 10 s). To wait for something slower, wait for its text or element.',
+  'Never add a fixed pause after a click (wait ms): after click, press, select, check, drag, upload, goto and back, fl_act waits by itself until the page has loaded what the action asked for (at most 10 s). To wait for something slower, wait for its text, its element or a condition ({do:"wait", js:"..."}): the wait ends the moment it is there, so a slow page costs only its own time. Never use wait ms to let a page load, and never chain several fixed pauses in one fl_act.',
   'Before the first browser task of a conversation, call fl_extension to see which user browsers are connected and which profiles are installed but not open.',
   '- Several user browsers connected: ask the user which one to work in (each is named after its profile or the name set in the extension, e.g. "brave-soflution"), unless they already named it. Remember the answer for the rest of the conversation.',
   '- Exactly one connected: use it, and say which one in one line.',

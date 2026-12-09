@@ -2043,6 +2043,12 @@ export async function performPage(page: Page, a: Step, vars?: Record<string, str
     case 'wait': {
       const timeout = a.ms || 15000;
       const state = a.state || 'visible';
+      // A condition in JavaScript (an element drawn, a total shown): goes on the moment it holds, and answers its value.
+      if (a.js) {
+        assertNoSecret(page, 'Running JavaScript');
+        stateOf(page).agentJs = true;
+        return waitForJs(page, fillVars(a.js, vars)!, timeout, a.frame);
+      }
       // An element (ref, selector, role, label, placeholder) or a text, until it shows up or goes away.
       const ref = (a as Action).ref;
       const live = ref || a.selector || a.role || a.label || a.placeholder ? liveLocator(page, { ...a, ref, text: undefined } as Action) : null;
@@ -2071,8 +2077,7 @@ export async function performPage(page: Page, a: Step, vars?: Record<string, str
       const frame = a.frame ? frameOf(page, a.frame) : page.mainFrame();
       // Code that reads as one expression ("document.title", with or without its ";") answers its value; any other
       // code runs as a function body. Decided by compiling here, never by running it twice.
-      const expression = body.trim().replace(/;+\s*$/, '');
-      return frame.evaluate(compiles(`(async () => (${expression}\n))`) ? `(async () => (${expression}\n))()` : `(async () => { ${body}\n})()`);
+      return frame.evaluate(asCall(body));
     }
     case 'request': {
       assertNoSecret(page, 'A request from the page');
@@ -2098,6 +2103,40 @@ export async function performPage(page: Page, a: Step, vars?: Record<string, str
       return r.contentType.includes('json') ? safeJson(r.body) : r.body;
     }
     default: throw new Error(`Unknown page action: ${a.do}`);
+  }
+}
+
+/** The code of an eval or a wait js as one call: an expression answers its value, any other code runs as a function body. */
+function asCall(body: string): string {
+  const expression = body.trim().replace(/;+\s*$/, '');
+  return compiles(`(async () => (${expression}\n))`) ? `(async () => (${expression}\n))()` : `(async () => { ${body}\n})()`;
+}
+
+/** Between two checks of a wait js. Checked from here and not by a timer in the page: Chrome slows the timers and
+ * the animation frames of a tab the user is not looking at down to one per second, which would delay the next step. */
+const WAIT_JS_EVERY_MS = 20;
+
+/**
+ * Waits until a JavaScript condition holds in the page (or a frame), checked about every 20 ms: the next step starts
+ * within a few milliseconds of the moment it holds. An error while checking (the element read is not drawn yet, the
+ * page is between two documents) counts as not yet. Answers the condition's value (true for an element).
+ */
+async function waitForJs(page: Page, body: string, timeout: number, frameName?: string): Promise<unknown> {
+  const code = `(async () => { const v = await ${asCall(body)}; return v && typeof v === 'object' && 'nodeType' in v ? true : v; })()`;
+  const end = Date.now() + timeout;
+  let last = '';
+  for (;;) {
+    try {
+      const frame = frameName ? frameOf(page, frameName) : page.mainFrame();
+      const v = await frame.evaluate(code);
+      if (v) return v;
+      last = '';
+    } catch (e) {
+      if (page.isClosed()) throw e;
+      last = (e as Error).message.split('\n')[0]!;
+    }
+    if (Date.now() >= end) throw new Error(`the condition was still false after ${timeout} ms${last ? ` (last error: ${last})` : ''}`);
+    await sleep(WAIT_JS_EVERY_MS);
   }
 }
 
@@ -2150,6 +2189,9 @@ async function closestTo(matches: Locator, within: string): Promise<Locator> {
   return all.nth(ties[0]!);
 }
 
+/** A wait for nothing but time. */
+const isFixedPause = (a: Action) => !a.js && !a.ref && !a.selector && !a.role && !a.label && !a.placeholder && !a.text && !a.url && !a.network;
+
 const needsElement = (a: Action) =>
   !PAGE_ACTIONS.has(a.do) && !(a.do === 'press' && !a.ref && !a.selector && !a.role && !a.text && !a.label && !a.placeholder);
 
@@ -2172,7 +2214,7 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
     try {
       // A click may have led to a site outside the user's list: stop there, read nothing.
       assertAllowed(page.url());
-      if (a.frame && a.do !== 'eval') throw new Error('frame goes with eval only (an element in a frame is targeted by its ref, f1:e3).');
+      if (a.frame && a.do !== 'eval' && !(a.do === 'wait' && a.js)) throw new Error('frame goes with eval and wait js only (an element in a frame is targeted by its ref, f1:e3).');
       if (a.filename && a.do !== 'download') throw new Error('filename goes with download only.');
       if (a.dir && a.do !== 'download' && a.do !== 'downloadAll') throw new Error('dir goes with download and downloadAll only.');
       if ((a.rows || a.match || a.max !== undefined) && a.do !== 'downloadAll') throw new Error('rows, match and max go with downloadAll only.');
@@ -2187,6 +2229,7 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
         const v = await performPage(page, a);
         if (settleAfter) { const busy = await settle(page, since); if (busy) notes.push(`#${i} note: ${busy}`); }
         recorder.addStep(page, { ...a, ref: undefined } as Step);
+        if (a.do === 'wait' && isFixedPause(a)) notes.push(`#${i} note: fixed pause of ${a.ms || 1000} ms. Next time wait for what is needed ({do:"wait", text | selector | js}): it goes on the moment it is there.`);
         if (recorder.active && a.do === 'wait' && a.ref) notes.push(`#${i} note: a wait on a ref is replayed as a plain pause; wait on a selector, role or text to keep it in the flow.`);
         if (v !== undefined) notes.push(`#${i} ${a.do} -> ${JSON.stringify(v).slice(0, 4000)}`);
         else if (a.do === 'eval') notes.push(`#${i} eval -> undefined (the code returned nothing: end it with return <value>)`);
@@ -2242,6 +2285,10 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
       const first = (e as Error).message.split('\n')[0]!;
       // Playwright only says it waited: say what kept the element from being used, as a person would see it.
       const why = acted && /Timeout \d+ms exceeded/.test(first) ? await whyNotUsable(acted) : '';
+      if (a.do === 'eval' && /Cannot read properties of (undefined|null)|is not an object|is null|is undefined/.test(first)) {
+        notes.push(`#${i} FAILED eval: ${first}. What it reads may not be drawn yet: put {do:"wait", js:"<the condition>"} before it, which goes on the moment it holds.`);
+        break;
+      }
       const cut = await explainCutOff(tabId, first);
       if (cut) { notes.push(`#${i} FAILED ${a.do}: ${cut}`); break; }
       notes.push(`#${i} FAILED ${a.do}: ${why ? `the element cannot be used: ${why}. Nothing was done to it; wait for the page to finish, or take a new snapshot. (${first})` : first}`);
