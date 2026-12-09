@@ -194,7 +194,7 @@ class ExtensionBridge {
    */
   private lost = new Map<string, { tabId: number; client: ClientConn; origin: string }>();
   /**
-   * Tabs a client drove that the extension released after 5 minutes without use, by target id: the same client may take
+   * Tabs a client drove that the extension released after 15 minutes without use, by target id: the same client may take
    * one back (see reclaim) while it is still on the same site.
    */
   private idle = new Map<string, { tabId: number; client: ClientConn }>();

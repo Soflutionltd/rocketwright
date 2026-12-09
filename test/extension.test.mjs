@@ -502,7 +502,7 @@ test('a tab no conversation drives is closed by its id, by the rules the user se
   await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(await mcp.call('fl_adopt', { id: sharedId, browser: 'chromium', text: 0 }))[1] });
 });
 
-test('a tab the extension let go after 5 minutes without use is taken back under its id, unless it went to another site', async () => {
+test('a tab the extension let go after 15 minutes without use is taken back under its id, unless it went to another site', async () => {
   const browserId = (url) => sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
   const idle = (id) => sw.evaluate((tabId) => detach(tabId, 'idle'), id);
   const lost = (tab) => waitFor(async () => !new RegExp(`${tab} `).test(await mcp.call('fl_tabs')));
@@ -510,7 +510,7 @@ test('a tab the extension let go after 5 minutes without use is taken back under
   await idle(await browserId(site.url + '/search'));
   await lost(tab);
   const back = await mcp.call('fl_snapshot', { tab });
-  assert.match(back, new RegExp(`^Tab ${tab} had been released by the browser after 5 minutes without use: taken back on the same page\\.`));
+  assert.match(back, new RegExp(`^Tab ${tab} had been released by the browser after 15 minutes without use: taken back on the same page\\.`));
   assert.match(back, /URL: .*\/search/);
   assert.match(await mcp.call('fl_tabs'), new RegExp(`${tab} `));
 

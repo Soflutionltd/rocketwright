@@ -686,7 +686,7 @@ async function placeTab(p) {
 }
 
 // The debugging bar shows in every window while any tab is driven: release tabs left idle.
-const IDLE_RELEASE_MS = 5 * 60 * 1000;
+const IDLE_RELEASE_MS = 15 * 60 * 1000;
 const lastUsed = new Map();
 async function releaseIdleTabs() {
   const now = Date.now();

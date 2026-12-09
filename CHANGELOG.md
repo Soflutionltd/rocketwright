@@ -4,6 +4,11 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.12.6 (2026-12-09)
+
+- **`fl_show` in the dedicated browser tells the truth.** It only made the tab active in its window and answered "the tab is in front", while the window stayed behind other apps, or did not exist at all when the browser runs headless: the user was sent to a window they could not find. It now takes the window out of the Dock, brings the browser's app to the front by the process that owns the debugging port, reads the result back, and says what was not done (or that a headless browser cannot be shown, and to open the page in one of the user's browsers).
+- **Tabs are released after 15 minutes without use instead of 5** (extension 2.12.6: reload it). An agent waiting for the user (a code, a CAPTCHA, a reply) lost its tab every 5 minutes and had to take it back.
+
 ## 2.12.5 (2026-12-03)
 
 - **`fl_open` asks McpHub to open a profile of `profiles.json` on every system.** Rocketwright asked the hub only once it had a command of its own to open the browser, so on Linux it refused before asking.

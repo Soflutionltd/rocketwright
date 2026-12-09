@@ -1,6 +1,8 @@
 // Live driving: tabs, compact snapshots, batched actions, smart waits, network capture.
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, realpathSync } from 'node:fs';
 import { stat, unlink } from 'node:fs/promises';
+import { platform } from 'node:os';
 import { join, sep } from 'node:path';
 import type { BrowserContext, Dialog, Frame, Locator, Page, Request } from 'playwright-core';
 import { AGENT, getDriven, type Driven } from './browser.js';
@@ -539,10 +541,7 @@ export async function tabWhere(id: string): Promise<string> {
  */
 export async function showPage(page: Page): Promise<string> {
   const s = stateOf(page);
-  if (!s.viaExtension) {
-    await page.bringToFront();
-    return 'Shown to the user: the tab is in front in the dedicated browser.';
-  }
+  if (!s.viaExtension) return showDedicated(page);
   const relay = getRelayClient();
   if (!relay || !s.targetId) throw new Error('This tab cannot be shown: Rocketwright does not know it in the extension (take it again with fl_adopt).');
   const done = await relay.request('show', { key: s.browser, targetId: s.targetId }, 8000) as
@@ -562,6 +561,58 @@ export async function showPage(page: Page): Promise<string> {
   return problems.length
     ? `Shown to the user, in part: ${where}. Not done: ${problems.join('; ')}. Tell the user where the tab is.`
     : `Shown to the user: ${where} is in front of them.`;
+}
+
+/**
+ * The process that owns the dedicated browser's debugging port (macOS, local port only), and whether it runs without
+ * a window. null when it cannot be told.
+ */
+function dedicatedProcess(): { pid: number; headless: boolean } | null {
+  if (platform() !== 'darwin' || !config.cdpUrl.includes('127.0.0.1')) return null;
+  try {
+    const pid = Number(execFileSync('/usr/sbin/lsof', ['-nP', `-iTCP:${config.port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8', timeout: 3000 }).trim().split('\n')[0]);
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    const cmd = execFileSync('/bin/ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 3000 });
+    return { pid, headless: /--headless\b/.test(cmd) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * fl_show in the dedicated browser: the tab active, its window out of the Dock (read back through CDP), then the
+ * browser's app in front by its process. Until 2.12.6 it only made the tab active in its window and answered "in
+ * front" while the window stayed behind other apps, or did not exist at all (headless): the user saw nothing. Says
+ * what is true afterwards, and what was not done.
+ */
+async function showDedicated(page: Page): Promise<string> {
+  const problems: string[] = [];
+  await page.bringToFront().catch((e: Error) => problems.push(`the tab could not be made active (${e.message.split('\n')[0]})`));
+  const proc = dedicatedProcess();
+  if (proc?.headless) {
+    return 'Not shown: the dedicated browser runs without a window (headless), so the user cannot see this tab. Open the page in one of their browsers instead (fl_open with browser, show:true).';
+  }
+  try {
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const { windowId, bounds } = await cdp.send('Browser.getWindowForTarget') as { windowId: number; bounds: { windowState?: string } };
+      if (bounds.windowState === 'minimized') await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+      const after = await cdp.send('Browser.getWindowBounds', { windowId }) as { bounds: { windowState?: string } };
+      if (after.bounds.windowState === 'minimized') problems.push('its window is still in the Dock');
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
+  } catch (e) {
+    problems.push(`its window could not be read (${(e as Error).message.split('\n')[0]})`);
+  }
+  if (!proc) problems.push('the dedicated browser\'s process was not found, so its app was not brought to the front');
+  else {
+    const app = await activateProcess(proc.pid);
+    if (app) problems.push(`the app was not brought to the front: ${app}`);
+  }
+  return problems.length
+    ? `Shown to the user, in part: the tab is the active one of the dedicated browser. Not done: ${problems.join('; ')}. Tell the user which app to look at (the dedicated browser, Chrome for Testing), or open the page in one of their browsers with fl_open {browser, show:true}.`
+    : 'Shown to the user: the dedicated browser (Chrome for Testing) is in front of them, on this tab.';
 }
 
 /** The step only a person can take that this page shows right now, or null: a CAPTCHA or bank check really on screen. */
@@ -825,7 +876,7 @@ async function takeFromQuiet(where: Driven, tabId: number): Promise<string | nul
 }
 
 /**
- * A tab of this conversation the extension released after 5 minutes without use, taken back under its own id while it
+ * A tab of this conversation the extension released after 15 minutes without use, taken back under its own id while it
  * stays on the same site, so the agent goes on where it was. false when it cannot be: closed, gone to another site,
  * taken by someone else, or lost for another reason.
  */
@@ -1162,7 +1213,7 @@ export function getTab(id: string): Page {
     const url = p ? p.url() : gone && gone.owner === currentConversation().id ? gone.url : undefined;
     const why = url ? getRelayClient()?.lostReason(url) : undefined;
     if (why) throw new Error(`Tab ${id} is no longer driven: ${why}. fl_reopen {tab:"${id}"} opens its page again in a fresh tab.`);
-    throw new Error(`Tab ${id} not found: closed, released by the extension after 5 minutes without use, or debugging cancelled from the browser's bar (the reason is in ~/.rocketwright/relay.log). Use fl_reopen to open its page again in a fresh tab, fl_open, or fl_adopt to take an open tab back.`);
+    throw new Error(`Tab ${id} not found: closed, released by the extension after 15 minutes without use, or debugging cancelled from the browser's bar (the reason is in ~/.rocketwright/relay.log). Use fl_reopen to open its page again in a fresh tab, fl_open, or fl_adopt to take an open tab back.`);
   }
   assertMine(id, p);
   const why = domainProblem(p.url());

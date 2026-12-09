@@ -41,11 +41,11 @@ const guard = <A>(fn: (a: A) => Promise<string>) => async (a: A): Promise<ToolRe
   try {
     return text(redact(told + await fn(a)));
   } catch (e) {
-    // A tab the browser let go after 5 minutes without use is taken back by itself, once, and the call runs again.
+    // A tab the browser let go after 15 minutes without use is taken back by itself, once, and the call runs again.
     const lost = /^Tab (t\d+) (?:not found|is no longer driven)/.exec((e as Error).message)?.[1];
     if (lost && await recoverTab(lost).catch(() => false)) {
       try {
-        return text(redact(`Tab ${lost} had been released by the browser after 5 minutes without use: taken back on the same page.\n${await fn(a)}`));
+        return text(redact(`Tab ${lost} had been released by the browser after 15 minutes without use: taken back on the same page.\n${await fn(a)}`));
       } catch (again) {
         return { ...text(redact(`Error: ${(again as Error).message.split('\n')[0]}`)), isError: true };
       }
