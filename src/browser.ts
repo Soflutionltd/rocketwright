@@ -216,7 +216,8 @@ async function findOrOpen(relay: RelayClient, name: string | undefined, launch: 
     ? ` Browsers connected right now: ${others.join(', ')}. Use one of them only if the user agrees.`
     : ' No user browser is connected right now; the dedicated "agent" browser is available.';
   // A separate instance that runs is open whatever is asked: launching it again would only reach the same process.
-  if ((open && !launch) || (profile.separate && dataDirInUse(profile.dataDir))) {
+  // An open profile is never launched again, whatever launch says: that would open a second window next to the user's.
+  if (open || (profile.separate && dataDirInUse(profile.dataDir))) {
     throw new Error(`${profile.brand} profile "${profile.name}"${where} is open, but its Rocketwright extension is not connected. Nothing was opened or restarted: ${whyNotConnected(profile)}${alternatives}`);
   }
   if (!launch) {

@@ -329,8 +329,13 @@ async function findAccount(page: Page, source: CliSource, wanted?: string, expec
     for (const a of hits) if (!vaultAllowed(a.vault, rules)) searched?.excluded.add(`${a.source}:${a.ref}`);
     return hits.filter((a) => vaultAllowed(a.vault, rules));
   };
+  // The list is cached for minutes: a login the user has just saved or moved to a vault is not in it yet. When the
+  // cached list holds nothing usable for this call (the account asked for, on this page's site), list again before
+  // refusing, even if it holds other logins for the site: those used to hide the new one.
+  const usable = (all: Account[]) => all.filter((a) =>
+    (!expected || a.username.trim().toLowerCase() === expected) && (!w || sitesOf(a).some((s) => pageSites.has(s))));
   let found = matchOf(await source.accounts(page.url(), false));
-  if (!found.length) found = matchOf(await source.accounts(page.url(), true));
+  if (!usable(found).length) found = matchOf(await source.accounts(page.url(), true));
   if (!found.length) return null;
   if (expected) {
     // The user said whose account this is: a saved login for anyone else is never used, even if it is the only one.
