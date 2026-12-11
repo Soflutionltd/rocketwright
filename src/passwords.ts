@@ -1,7 +1,7 @@
 // Password sources fl_login can read from, besides the browser's own password manager: the command-line tools of
-// 1Password, Bitwarden, Dashlane, LastPass, Proton Pass and KeePassXC, or any command that prints the matching logins
-// as JSON.
-import { execFile } from 'node:child_process';
+// 1Password, Bitwarden, Dashlane, LastPass, Proton Pass and KeePassXC, the MCP server of LocalVault, or any command
+// that prints the matching logins as JSON.
+import { execFile, spawn } from 'node:child_process';
 import { getDomain } from 'tldts';
 
 export interface Credentials { username: string; password: string; totp: string }
@@ -27,7 +27,7 @@ export interface Account {
 }
 
 export interface CliSource {
-  kind: '1password' | 'bitwarden' | 'dashlane' | 'lastpass' | 'protonpass' | 'keepassxc' | 'command';
+  kind: '1password' | 'bitwarden' | 'dashlane' | 'lastpass' | 'protonpass' | 'keepassxc' | 'localvault' | 'command';
   /** Accounts that may match pageUrl. fresh skips the list cache. */
   accounts(pageUrl: string, fresh: boolean): Promise<Account[]>;
 }
@@ -316,6 +316,83 @@ function keepassxc(bin: string, db: string): CliSource {
   };
 }
 
+/**
+ * Calls one tool of a stdio MCP server (LocalVault's vault-mcp) and returns the JSON its text content holds. The
+ * server is started for the call and stopped after: LocalVault itself checks that this client was approved.
+ */
+function mcpTool<T>(bin: string, tool: string, args: Record<string, unknown>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, [], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`${bin}: no answer within 60 s (is LocalVault open and unlocked?).`)); }, 60_000);
+    let buffer = '';
+    const finish = (err: Error | null, value?: T) => {
+      clearTimeout(timer);
+      child.stdin.end();
+      child.kill();
+      if (err) reject(err);
+      else resolve(value as T);
+    };
+    child.on('error', (err) => finish(new Error(`${bin}: ${err.message}`)));
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      buffer += chunk;
+      let end: number;
+      while ((end = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, end).trim();
+        buffer = buffer.slice(end + 1);
+        if (!line) continue;
+        let message: { id?: number; result?: { isError?: boolean; content?: { text?: string }[] }; error?: { message?: string } };
+        try {
+          message = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (message.id !== 2) continue;
+        if (message.error) return finish(new Error(`LocalVault: ${message.error.message || 'error'}`));
+        const text = message.result?.content?.[0]?.text || '';
+        if (message.result?.isError) return finish(new Error(`LocalVault: ${text.split('\n')[0] || 'error'}`));
+        try {
+          return finish(null, parseJson<T>(text, 'LocalVault'));
+        } catch (err) {
+          return finish(err as Error);
+        }
+      }
+    });
+    const send = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
+    send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'rocketwright', version: '1' } } });
+    send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args } });
+  });
+}
+
+/** LocalVault, through its MCP server (vault-mcp): logins of the page's site, revealed only at fill time. */
+function localVault(bin: string): CliSource {
+  interface LvItem { id: string; kind?: string; title?: string; username?: string; urls?: string[]; account_name?: string; has_totp?: boolean; autofill_only?: boolean; deleted?: boolean; archived?: boolean }
+  return {
+    kind: 'localvault',
+    async accounts(pageUrl) {
+      const host = hostOf(pageUrl);
+      if (!host) return [];
+      const { items = [] } = await mcpTool<{ items?: LvItem[] }>(bin, 'search_items', { query: host });
+      return items.filter((i) => (!i.kind || i.kind === 'login') && !i.deleted && !i.archived).map((i) => ({
+        source: 'localvault',
+        ref: i.id,
+        title: i.title || i.username || i.id,
+        username: i.username || '',
+        where: `LocalVault${i.account_name ? ` (${i.account_name})` : ''}`,
+        hosts: (i.urls || []).map(savedHostOf).filter(Boolean),
+        async reveal() {
+          const item = await mcpTool<{ kind?: string; username?: string; password?: string }>(bin, 'get_item', { item_id: i.id });
+          assertLoginItem('LocalVault', i.title || i.id, item.kind);
+          if (!item.password) throw new Error(`LocalVault item "${i.title || i.id}" has no password Rocketwright may read${i.autofill_only ? ' (its vault is set to autofill only)' : ''}.`);
+          const totp = i.has_totp ? await mcpTool<{ code?: string }>(bin, 'get_totp', { item_id: i.id }).then((t) => t.code || '', () => '') : '';
+          return { username: item.username || i.username || '', password: item.password, totp };
+        },
+      }));
+    },
+  };
+}
+
 /** Any program: called with the page URL, prints [{ url, username, password, totp?, title? }] (or one object). */
 function command(bin: string): CliSource {
   interface Out { url?: string; username?: string; password?: string; totp?: string; title?: string }
@@ -339,7 +416,7 @@ function command(bin: string): CliSource {
   };
 }
 
-/** Parses ROCKETWRIGHT_PASSWORDS entries: browser, 1password[:bin], bitwarden[:bin], dashlane[:bin], lastpass[:bin], protonpass[:bin], keepassxc:database, command:bin. */
+/** Parses ROCKETWRIGHT_PASSWORDS entries: browser, 1password[:bin], bitwarden[:bin], dashlane[:bin], lastpass[:bin], protonpass[:bin], keepassxc:database, localvault[:vault-mcp path], command:bin. */
 export function parseSources(entries: string[]): SourceSpec[] {
   return entries.map((entry) => {
     const i = entry.indexOf(':');
@@ -352,7 +429,8 @@ export function parseSources(entries: string[]): SourceSpec[] {
     if (kind === 'lastpass') return lastpass(bin || 'lpass');
     if (kind === 'protonpass') return protonPass(bin || 'pass-cli');
     if (kind === 'keepassxc') return keepassxc(process.env.ROCKETWRIGHT_KEEPASSXC_CLI || 'keepassxc-cli', bin);
+    if (kind === 'localvault') return localVault(bin || '/Applications/LocalVault.app/Contents/MacOS/vault-mcp');
     if (kind === 'command' && bin) return command(bin);
-    throw new Error(`ROCKETWRIGHT_PASSWORDS: unknown source "${entry}" (use browser, 1password[:path], bitwarden[:path], dashlane[:path], lastpass[:path], protonpass[:path], keepassxc:database or command:path).`);
+    throw new Error(`ROCKETWRIGHT_PASSWORDS: unknown source "${entry}" (use browser, 1password[:path], bitwarden[:path], dashlane[:path], lastpass[:path], protonpass[:path], keepassxc:database, localvault[:path] or command:path).`);
   });
 }

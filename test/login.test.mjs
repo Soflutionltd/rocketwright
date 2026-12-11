@@ -197,7 +197,7 @@ describe('1Password CLI source', () => {
   });
 });
 
-for (const [kind, file] of [['bitwarden', 'fake-bw.mjs'], ['command', 'fake-command.mjs'], ['dashlane', 'fake-dcli.mjs'], ['protonpass', 'fake-pass-cli.mjs']]) {
+for (const [kind, file] of [['bitwarden', 'fake-bw.mjs'], ['command', 'fake-command.mjs'], ['dashlane', 'fake-dcli.mjs'], ['protonpass', 'fake-pass-cli.mjs'], ['localvault', 'fake-vault-mcp.mjs']]) {
   test(`${kind} source signs in with username, password and one-time code`, async () => {
     const mcp = await connect(testEnv({ ROCKETWRIGHT_PASSWORDS: `${kind}:${bin(file)}` }));
     try {
