@@ -96,6 +96,7 @@ async function startChromeForTesting() {
     '--restore-last-session',
     '--no-first-run',
     '--no-default-browser-check',
+    '--disable-features=OmniboxEverywhere',
   ], { detached: true, stdio: 'ignore' });
   child.unref();
   for (let i = 0; i < 75; i++) {
