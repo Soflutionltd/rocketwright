@@ -59,12 +59,15 @@ test('payment cards and bank accounts are refused', () => {
   assert.throws(() => assertLoginItem('1Password', 'Bank', 'BANK_ACCOUNT'), /bank account/);
 });
 
-test('the desktop tools never drive browsers, password managers, terminals or system settings', async () => {
+test('the desktop tools can drive browsers, and still refuse password managers, terminals and system settings', async () => {
   const { assertDesktopAllowed } = await import('../dist/desktop.js');
   assert.doesNotThrow(() => assertDesktopAllowed('Calculator', 'com.apple.calculator'));
-  for (const [name, bundle] of [['Brave Browser', 'com.brave.Browser'], ['Google Chrome', 'com.google.Chrome'], ['1Password', 'com.1password.1password'],
+  for (const [name, bundle] of [['Brave Browser', 'com.brave.Browser'], ['Google Chrome', 'com.google.Chrome'], ['Safari', 'com.apple.Safari'], ['Firefox', 'org.mozilla.firefox']]) {
+    assert.doesNotThrow(() => assertDesktopAllowed(name, bundle), name);
+  }
+  for (const [name, bundle] of [['1Password', 'com.1password.1password'],
     ['Terminal', 'com.apple.Terminal'], ['Réglages Système', 'com.apple.systempreferences'], ['Trousseau d’accès', 'com.apple.keychainaccess'], ['Cursor', undefined]]) {
-    assert.throws(() => assertDesktopAllowed(name, bundle), /never drives browsers/, name);
+    assert.throws(() => assertDesktopAllowed(name, bundle), /never drives password managers/, name);
   }
 });
 

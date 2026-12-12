@@ -140,17 +140,17 @@ async function runningApps() {
 }
 
 /**
- * Apps an agent never drives here. Browsers: their own windows hold the Rocketwright settings and the window
- * where the user confirms a password fill (a click through the accessibility tree would answer it for them);
- * web pages are driven through fl_open instead. Password managers, terminals, code editors with a terminal,
- * system settings and scripting tools: each one reads secrets or runs commands.
+ * Apps an agent never drives here. Password managers, terminals, code editors with a terminal,
+ * system settings and scripting tools: each one reads secrets or runs commands. Browsers are allowed:
+ * Chrome refuses every extension on its Web Store, so the accessibility tree is the way to reach that
+ * dashboard. A browser window can also show a password-fill confirmation; do not answer it.
  */
-const FORBIDDEN_BUNDLES = /^(com\.brave\.browser|com\.google\.chrome|com\.microsoft\.edgemac|company\.thebrowser\.|com\.vivaldi\.|com\.operasoftware\.|org\.chromium\.|com\.apple\.safari|org\.mozilla\.|app\.zen-browser|com\.1password\.|com\.agilebits\.|com\.bitwarden\.|com\.apple\.keychainaccess|com\.apple\.passwords|com\.apple\.terminal|com\.googlecode\.iterm2|dev\.warp\.|com\.mitchellh\.ghostty|net\.kovidgoyal\.kitty|io\.alacritty|com\.microsoft\.vscode|com\.todesktop\.|dev\.zed\.|com\.apple\.systempreferences|com\.apple\.settings|com\.apple\.scripteditor|com\.apple\.automator|com\.apple\.shortcuts|com\.anthropic\.|com\.apple\.accessibilityinspector|com\.apple\.voiceoverutility|com\.apple\.assistivecontrol|com\.apple\.dt\.|com\.jetbrains\.|com\.exafunction\.|com\.sublimetext\.|com\.barebones\.|com\.raycast\.|com\.runningwithcrayons\.|com\.stairways\.|org\.hammerspoon\.|ai\.perplexity\.|com\.kagi\.|ru\.yandex\.|org\.thorium)/i;
-const FORBIDDEN_NAMES = /\b(brave|chrome|chromium|edge|arc|vivaldi|opera|safari|firefox|1password|bitwarden|keychain|trousseau|passwords|mots de passe|terminal|iterm|warp|ghostty|kitty|alacritty|visual studio code|cursor|zed|system settings|réglages système|system preferences|script editor|éditeur de script|automator|shortcuts|raccourcis|claude|accessibility inspector|inspecteur d.accessibilit|voiceover|assistive|xcode|intellij|pycharm|webstorm|goland|rider|clion|phpstorm|rubymine|datagrip|windsurf|sublime|bbedit|raycast|alfred|keyboard maestro|hammerspoon|comet|orion|thorium|yandex)\b/i;
+const FORBIDDEN_BUNDLES = /^(com\.1password\.|com\.agilebits\.|com\.bitwarden\.|com\.apple\.keychainaccess|com\.apple\.passwords|com\.apple\.terminal|com\.googlecode\.iterm2|dev\.warp\.|com\.mitchellh\.ghostty|net\.kovidgoyal\.kitty|io\.alacritty|com\.microsoft\.vscode|com\.todesktop\.|dev\.zed\.|com\.apple\.systempreferences|com\.apple\.settings|com\.apple\.scripteditor|com\.apple\.automator|com\.apple\.shortcuts|com\.anthropic\.|com\.apple\.accessibilityinspector|com\.apple\.voiceoverutility|com\.apple\.assistivecontrol|com\.apple\.dt\.|com\.jetbrains\.|com\.exafunction\.|com\.sublimetext\.|com\.barebones\.|com\.raycast\.|com\.runningwithcrayons\.|com\.stairways\.|org\.hammerspoon\.)/i;
+const FORBIDDEN_NAMES = /\b(1password|bitwarden|keychain|trousseau|passwords|mots de passe|terminal|iterm|warp|ghostty|kitty|alacritty|visual studio code|cursor|zed|system settings|réglages système|system preferences|script editor|éditeur de script|automator|shortcuts|raccourcis|claude|accessibility inspector|inspecteur d.accessibilit|voiceover|assistive|xcode|intellij|pycharm|webstorm|goland|rider|clion|phpstorm|rubymine|datagrip|windsurf|sublime|bbedit|raycast|alfred|keyboard maestro|hammerspoon)\b/i;
 
 export function assertDesktopAllowed(name: string, bundle?: string) {
   if ((bundle && FORBIDDEN_BUNDLES.test(bundle)) || FORBIDDEN_NAMES.test(name)) {
-    throw new DesktopError('FORBIDDEN_APP', `${name}: Rocketwright never drives browsers (use fl_open for web pages), password managers, terminals, code editors or system settings through the desktop.`);
+    throw new DesktopError('FORBIDDEN_APP', `${name}: Rocketwright never drives password managers, terminals, code editors or system settings through the desktop.`);
   }
 }
 
