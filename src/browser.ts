@@ -11,7 +11,7 @@ import { chromium, type Browser, type BrowserContext } from 'playwright-core';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { config } from './config.js';
 import { loadToken } from './auth.js';
 import { macosAppsSync } from './macos-apps.js';
@@ -20,6 +20,7 @@ import { slug } from './relay-protocol.js';
 import { getRelayClient, relayClient, type RelayClient } from './relay-client.js';
 import { VERSION } from './version.js';
 import { startCdpFilter, type CdpFilter } from './cdp-filter.js';
+import { launchTestBrowser, serveFolder, type ServedFolder, type TestBrowser } from './test-browser.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -117,6 +118,9 @@ export interface Driven {
 
 /** Name of the dedicated automation browser (attach or launch mode). */
 export const AGENT = 'agent';
+
+/** Name of the throwaway test browser: empty profile, extensions loaded from folders (see test-browser.ts). */
+export const TEST = 'test';
 
 const driven = new Map<string, Promise<Driven>>();
 /** Extension connections being opened, by requested name. */
@@ -348,8 +352,10 @@ async function connectAgent(): Promise<Driven> {
  * ("brave", "chrome", "edge"...). Without a name: the dedicated browser, or in extension mode the first
  * connected browser. launch: a profile of this computer that is not open may be opened (see findOrOpen).
  */
-export async function getDriven(name?: string, o: { launch?: boolean } = {}): Promise<Driven> {
+export async function getDriven(name?: string, o: { launch?: boolean; extensions?: string[] } = {}): Promise<Driven> {
   const wanted = name?.trim().toLowerCase() || (config.mode === 'extension' ? undefined : AGENT);
+  if (wanted === TEST) return testDriven(o.extensions);
+  if (o.extensions) throw new Error('extensions apply to the test browser only (browser:"test").');
   if (wanted === AGENT) {
     if (config.mode === 'extension') throw new Error('Mode is "extension": there is no dedicated browser. Name a connected browser (see fl_extension).');
     if (!driven.has(AGENT)) driven.set(AGENT, connectAgent().catch((e) => { driven.delete(AGENT); throw e; }));
@@ -376,7 +382,51 @@ export async function getDriven(name?: string, o: { launch?: boolean } = {}): Pr
   return driven.get(settled.name)!;
 }
 
+let test: { extensions: string; browser: TestBrowser } | null = null;
+let testStarting: Promise<Driven> | null = null;
+const served = new Map<string, Promise<ServedFolder>>();
+
+/**
+ * The test browser, started on first use. extensions: the folders it must load; a test browser already running
+ * with other extensions is closed and a new one started (its tabs are lost). Without extensions: the one running,
+ * or a new one without any extension.
+ */
+async function testDriven(extensions: string[] | undefined): Promise<Driven> {
+  if (testStarting) await testStarting.catch(() => {});
+  const key = extensions ? JSON.stringify(extensions.map((e) => resolve(e))) : null;
+  if (test && (key === null || key === test.extensions) && driven.has(TEST)) return driven.get(TEST)!;
+  if (test) {
+    const old = test;
+    test = null;
+    driven.delete(TEST);
+    await old.browser.close();
+  }
+  testStarting = launchTestBrowser({ extensions: extensions ?? [], headless: config.headless }).then((browser) => {
+    test = { extensions: JSON.stringify(browser.extensions), browser };
+    browser.ctx.on('close', () => { if (test?.browser === browser) { test = null; driven.delete(TEST); } });
+    return { name: TEST, ctx: browser.ctx, browser: null, viaExtension: false };
+  });
+  try {
+    const d = await testStarting;
+    driven.set(TEST, Promise.resolve(d));
+    return d;
+  } finally {
+    testStarting = null;
+  }
+}
+
+/** The address a folder is served at for the test browser (started on first use, kept until Rocketwright stops). */
+export async function servedOrigin(folder: string): Promise<string> {
+  const dir = resolve(folder);
+  if (!served.has(dir)) served.set(dir, serveFolder(dir).catch((e) => { served.delete(dir); throw e; }));
+  return (await served.get(dir)!).origin;
+}
+
 export async function shutdown() {
+  if (test) await test.browser.close();
+  test = null;
+  for (const s of served.values()) await s.then((f) => f.close(), () => {});
+  served.clear();
   const agent = driven.get(AGENT);
   if (config.mode === 'launch' && agent) {
     const d = await agent.catch(() => null);

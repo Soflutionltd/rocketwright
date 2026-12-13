@@ -5,7 +5,8 @@ import { stat, unlink } from 'node:fs/promises';
 import { platform } from 'node:os';
 import { join, sep } from 'node:path';
 import type { BrowserContext, CDPSession, Dialog, Frame, Locator, Page, Request } from 'playwright-core';
-import { AGENT, getDriven, type Driven } from './browser.js';
+import { AGENT, getDriven, servedOrigin, TEST, type Driven } from './browser.js';
+import { asCall } from './as-call.js';
 import { getRelayClient, type TakenFile } from './relay-client.js';
 import { config } from './config.js';
 import { assertAllowed, domainProblem } from './domains.js';
@@ -299,7 +300,7 @@ function register(page: Page, where: Driven, owner = currentConversation().id, w
   // A new document: the secrets filled in the previous one are gone (the agent's scripts may not be, see agentJs),
   // unless a secret was just captured from or pasted into this site: the next page may show it again.
   page.on('domcontentloaded', () => { stateOf(page).secretFilled = false; sealIfCaptured(page); });
-  // Dedicated browser: a file a click downloads without a download step is saved too (Playwright would delete it
+  // Dedicated browser: a file a click downloads without a download step is saved too (the engine would delete it
   // with the browser), and fl_act says where. A user browser saves its downloads itself (see unaskedDownloads).
   if (!where.viaExtension) page.on('download', (dl) => {
     const s = stateOf(page);
@@ -392,6 +393,10 @@ export interface Placement {
   evenIfSiteOpen?: boolean;
   /** The address about to be opened: the new tab goes next to the user's tabs of that site. */
   near?: string;
+  /** Test browser only: the extension folders it loads (see getDriven). */
+  extensions?: string[];
+  /** Test browser only: a folder served on 127.0.0.1, the url then read against its address. */
+  serve?: string;
   /** A browser profile of this computer that is not open is opened for this tab, in the background (default true; false: never). */
   launch?: boolean;
 }
@@ -761,7 +766,10 @@ async function siteOpenIn(where: Driven, site: string): Promise<boolean> {
 
 /** Opens a tab in the named browser (see getDriven), optionally on a URL. */
 export async function openTab(url?: string, browserName?: string, placement: Placement = {}, reuse = true): Promise<string> {
-  const where = await getDriven(browserName, { launch: placement.launch !== false });
+  const isTest = browserName?.trim().toLowerCase() === TEST;
+  if ((placement.extensions || placement.serve) && !isTest) throw new Error('extensions and serve apply to the test browser only (browser:"test").');
+  if (placement.serve) url = new URL(url || '/', `${await servedOrigin(placement.serve)}/`).href;
+  const where = await getDriven(browserName, { launch: placement.launch !== false, ...(isTest ? { extensions: placement.extensions } : {}) });
   if ((placement.window !== undefined || placement.newWindow) && !where.viaExtension) {
     throw new Error('window and newWindow apply to the user\'s browsers only (set browser, see fl_extension).');
   }
@@ -918,7 +926,7 @@ async function takeFromQuiet(where: Driven, tabId: number): Promise<string | nul
   return id;
 }
 
-/** The relay acknowledgement and Playwright's page event can arrive in either order. */
+/** The relay acknowledgement and the engine's page event can arrive in either order. */
 async function handedOver(ctx: BrowserContext, owned: Set<Page>, url?: string, matches?: (page: Page) => boolean) {
   const find = () => {
     const fresh = ctx.pages().filter((p) => !owned.has(p) && !p.isClosed() && !idOf(p));
@@ -967,11 +975,11 @@ export async function recoverTab(id: string): Promise<boolean> {
   return true;
 }
 
-/** Playwright's words when the page it acted on went away under it. */
+/** The engine's words when the page it acted on went away under it. */
 const CUT_OFF = /Target page, context or browser has been closed|Target closed|Browser has been (?:closed|disconnected)/i;
 
 /**
- * An action cut off because its tab stopped being driven while it ran: why, in place of Playwright's words ("Target
+ * An action cut off because its tab stopped being driven while it ran: why, in place of the engine's words ("Target
  * page closed"), noted in relay.log so that a loss nobody saw is still told afterwards. null for any other error.
  */
 export async function explainCutOff(id: string | undefined, message: string): Promise<string | null> {
@@ -1398,7 +1406,7 @@ async function settle(page: Page, since: number, next?: Locator, form = false): 
     const before = s.activity;
     if (next) {
       // A new control may be drawn a few frames after the response. Probe on the server rather
-      // than letting Playwright back off for hundreds of milliseconds inside a background tab.
+      // than letting the engine back off for hundreds of milliseconds inside a background tab.
       const until = Math.min(end, now + 500);
       do {
         if (page.isClosed() || domainProblem(page.url())) return '';
@@ -1963,7 +1971,7 @@ async function unaskedInBrowser(page: Page, known: Set<number> | null, since: nu
 
 /** Whether code parses (never runs it): new Function only compiles its body. */
 /**
- * Why an element Playwright waited on in vain cannot be clicked or typed into: hidden, cut off by a container
+ * Why an element the engine waited on in vain cannot be clicked or typed into: hidden, cut off by a container
  * (a result area still 2 px high), covered by another element, or disabled. Empty when nothing is found.
  */
 /** How long a click, check or uncheck waits for its element to be usable before a fallback is tried or it fails. */
@@ -2050,15 +2058,6 @@ async function whyNotUsable(loc: Locator): Promise<string> {
     }
     return '';
   }, undefined, { timeout: 2000 }).catch(() => '');
-}
-
-function compiles(code: string): boolean {
-  try {
-    new Function(`return ${code}`);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /** An embedded frame of a tab, by "f1" (as refs name it) or by part of its address: exactly one. */
@@ -2252,8 +2251,8 @@ export async function performPage(page: Page, a: Step, vars?: Record<string, str
 }
 
 /**
- * Waits until an element is visible, hidden, attached or detached, looked at every 10 ms from here: Playwright's own
- * waitFor takes about 300 ms to notice an element in a tab driven through the extension. Fails with Playwright's words
+ * Waits until an element is visible, hidden, attached or detached, looked at every 10 ms from here: the engine's own
+ * waitFor takes about 300 ms to notice an element in a tab driven through the extension. Fails with the engine's words
  * ("Timeout N ms exceeded"), which fl_act explains.
  */
 async function waitForState(page: Page, loc: Locator, state: 'visible' | 'hidden' | 'attached' | 'detached', timeout: number): Promise<void> {
@@ -2273,11 +2272,6 @@ async function waitForState(page: Page, loc: Locator, state: 'visible' | 'hidden
   }
 }
 
-/** The code of an eval or a wait js as one call: an expression answers its value, any other code runs as a function body. */
-function asCall(body: string): string {
-  const expression = body.trim().replace(/;+\s*$/, '');
-  return compiles(`(async () => (${expression}\n))`) ? `(async () => (${expression}\n))()` : `(async () => { ${body}\n})()`;
-}
 
 /** Between two checks of a wait. Checked from here and not by a timer in the page: Chrome slows the timers and
  * the animation frames of a tab the user is not looking at down to one per second, which would delay the next step. */
@@ -2366,7 +2360,7 @@ const needsElement = (a: Action) =>
   !PAGE_ACTIONS.has(a.do) && !(a.do === 'press' && !a.ref && !a.selector && !a.role && !a.text && !a.label && !a.placeholder);
 
 /** Plan a run of ordinary fields with one read, without sending values or caching element handles.
- * Only adjacent fields of the same live form qualify for a shorter idle window. Playwright still
+ * Only adjacent fields of the same live form qualify for a shorter idle window. the engine still
  * resolves each target and dispatches real events, including when a framework replaces the input. */
 async function formRun(page: Page, actions: Action[], start: number): Promise<number> {
   const selectors: string[] = [];
@@ -2504,7 +2498,7 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
       if (r.download) notes.push(`#${i} downloaded -> ${savedWords(r.download)}`);
     } catch (e) {
       const first = (e as Error).message.split('\n')[0]!;
-      // Playwright only says it waited: say what kept the element from being used, as a person would see it.
+      // The engine only says it waited: say what kept the element from being used, as a person would see it.
       const why = acted && /Timeout \d+ms exceeded/.test(first) ? await whyNotUsable(acted) : '';
       if (a.do === 'eval' && /Cannot read properties of (undefined|null)|is not an object|is null|is undefined/.test(first)) {
         notes.push(`#${i} FAILED eval: ${first}. What it reads may not be drawn yet: put {do:"wait", js:"<the condition>"} before it, which goes on the moment it holds.`);

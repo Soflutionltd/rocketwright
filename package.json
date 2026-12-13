@@ -8,6 +8,12 @@
     "flintrail": "bin/supervise.cjs"
   },
   "main": "dist/server.js",
+  "exports": {
+    ".": "./dist/server.js",
+    "./testing": "./dist/testing.js",
+    "./package.json": "./package.json",
+    "./dist/*": "./dist/*"
+  },
   "files": [
     "dist",
     "extension",
@@ -34,7 +40,6 @@
     "model-context-protocol",
     "browser",
     "automation",
-    "playwright",
     "cdp",
     "chrome",
     "ai-agent",

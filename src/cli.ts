@@ -36,6 +36,9 @@ if (flag('help')) {
   rocketwright                 MCP over stdio
   rocketwright --http          MCP over HTTP (default 127.0.0.1:8931, path /mcp)
   rocketwright --relay         shared extension relay (started by Rocketwright itself when needed)
+  rocketwright test <files>    run a project's test files (they import rocketwright/testing), exit code 1 on a failure
+  rocketwright install-browser download the Chromium of the test browser (once, e.g. in CI)
+  rocketwright show-trace <f>  open a trace saved by fl_trace
   rocketwright --separate-profile <brand> "<profile>"   move a copy of a browser profile into an instance of its own
                             (macOS): the "is debugging this browser" bar then stays in its windows
     --host <h> --port <p>   listen address
@@ -46,6 +49,48 @@ Environment: ROCKETWRIGHT_MODE=attach|launch|extension, ROCKETWRIGHT_RELAY_PORT,
   ROCKETWRIGHT_PASSWORDS=browser,1password[:path],bitwarden[:path],command:path   sources for fl_login, in order (default browser, "off" to disable)
   ROCKETWRIGHT_MASK_SECRETS=off   show values that look like credentials in tool results (masked by default)`);
   process.exit(0);
+}
+
+// The test browser's Chromium, downloaded once (CI, or a computer without Chrome for Testing).
+if (args[0] === 'install-browser') {
+  try {
+    const { installBrowser } = await import('./test-browser.js');
+    await installBrowser();
+    process.exit(0);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
+}
+
+// A trace saved by fl_trace, in its viewer.
+if (args[0] === 'show-trace') {
+  if (!args[1]) {
+    console.error('Usage: rocketwright show-trace <trace.zip>');
+    process.exit(2);
+  }
+  try {
+    const { showTrace } = await import('./test-browser.js');
+    await showTrace(args[1]);
+    process.exit(0);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
+}
+
+// A project's test files (they import rocketwright/testing), run by Node's own test runner: exit code 1 on a failure.
+if (args[0] === 'test') {
+  const files = args.slice(1);
+  if (!files.length) {
+    console.error('Usage: rocketwright test <test files...>   e.g. rocketwright test corpus/*.test.mjs');
+    process.exit(2);
+  }
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, ['--test', '--test-concurrency=1', ...files], { stdio: 'inherit' });
+  child.once('error', (e) => { console.error(e.message); process.exit(1); });
+  child.once('exit', (code) => process.exit(code ?? 1));
+  await new Promise(() => {});
 }
 
 // A browser profile moved into an instance of its own (see src/separate.ts).

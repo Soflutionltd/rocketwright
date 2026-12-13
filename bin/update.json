@@ -4,6 +4,9 @@
   "passthrough": [
     "--http",
     "--version",
-    "--help"
+    "--help",
+    "test",
+    "install-browser",
+    "show-trace"
   ]
 }

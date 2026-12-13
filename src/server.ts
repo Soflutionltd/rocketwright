@@ -4,7 +4,8 @@ import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
 import { act, bookTabs, explainCutOff, recoverTab, resumeMine, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
-import { AGENT, getDriven } from './browser.js';
+import { AGENT, getDriven, TEST } from './browser.js';
+import { evaluateInExtension } from './test-browser.js';
 import { parallelSchema, readParallel } from './batch-navigation.js';
 import { actDesktop, listApps, snapshotApp, type DesktopAction } from './desktop.js';
 import { captureSecret } from './capture.js';
@@ -70,7 +71,7 @@ const actionSchema = z.strictObject({
   do: z.enum(['click', 'dblclick', 'hover', 'drag', 'fill', 'type', 'select', 'check', 'uncheck', 'press', 'download', 'downloadAll', 'upload', 'goto', 'back', 'wait', 'scroll', 'eval', 'request', 'mouse', 'dialog', 'resize'])
     .describe('downloadAll: every row of a list (rows) whose text matches (match) downloaded, one after another, into dir; the answer lists each file. upload: files into a file input, or a button / drop zone that opens the file chooser. mouse: click at x,y (escape hatch for canvas, shadow DOM, extension overlays). dialog: how to answer the NEXT alert/confirm/prompt (default dismiss). resize: viewport width x height.'),
   ref: z.string().optional().describe('Element ref from the latest snapshot, e.g. e12 or f1:e3. Fastest way to target.'),
-  selector: z.string().optional().describe('CSS or Playwright selector.'),
+  selector: z.string().optional().describe('CSS selector; text=..., :has-text(...) and >> chains also work.'),
   role: z.string().optional(), name: z.string().optional(),
   text: z.string().optional(), label: z.string().optional(), placeholder: z.string().optional(), exact: z.boolean().optional(),
   value: z.string().optional().describe('Value for fill / type / select.'),
@@ -117,7 +118,7 @@ const desktopActionSchema = z.strictObject({
   amount: z.number().int().optional().describe('scroll: units (default 3).'),
 }, onlyKnownKeys('a desktop action', 'a target is ref, role and name, or nativeId.'));
 
-const browserOpt = z.string().optional().describe('Which browser: "agent" (dedicated browser, default) or one of the user\'s browsers through the Rocketwright extension: a name from fl_extension ("brave-soflution"), a browser profile name ("Soflution") or a brand ("brave", "chrome", "edge").');
+const browserOpt = z.string().optional().describe('Which browser: "agent" (dedicated browser, default), "test" (a throwaway browser with an empty profile, for checking an extension under development: see extensions and serve on fl_open) or one of the user\'s browsers through the Rocketwright extension: a name from fl_extension ("brave-soflution"), a browser profile name ("Soflution") or a brand ("brave", "chrome", "edge").');
 
 const extractOpts = {
   js: z.string().min(1).describe('Function body with return, e.g. return [...document.querySelectorAll("tr")].map(r => r.innerText)'),
@@ -206,14 +207,16 @@ export function buildServer(): McpServer {
       extract: z.union([extractOpts.js, z.strictObject(extractOpts)]).optional().describe('Final fl_extract after all actions succeed: JavaScript or {js, frame}.'),
       snapshot: z.boolean().optional().describe('false: omit the snapshot, keeping the final URL and action results.'),
       close: z.boolean().optional().describe('Close only this new dedicated tab after the call, even on error. Never a user browser. Incompatible with show.'),
+      extensions: z.array(z.string().min(1)).optional().describe('Test browser only (browser:"test"): absolute paths of unpacked extension folders (each with its manifest.json) to load. A test browser already running with other extensions is closed and started again with these. Then fl_extract with world runs code where these extensions\' content scripts run.'),
+      serve: z.string().min(1).optional().describe('Test browser only: absolute path of a folder of local pages, served on 127.0.0.1 while Rocketwright runs. url is then read against it ("forms/login.html").'),
       ...snapOpts,
     },
-  }, guard(async ({ url, browser, window, newWindow, newTab, evenIfSiteOpen, launch, task, show, actions, extract, snapshot: snap, close, text: t, max, within }) => {
+  }, guard(async ({ url, browser, window, newWindow, newTab, evenIfSiteOpen, launch, task, show, actions, extract, snapshot: snap, close, extensions, serve, text: t, max, within }) => {
     if (close && (config.mode === 'extension' || (browser?.trim().toLowerCase() || AGENT) !== AGENT || window !== undefined || newWindow || show)) {
       throw new Error('close:true requires a new dedicated browser tab (browser:"agent"), without window, newWindow or show.');
     }
     if (task && nameTask(task)) announceMine();
-    const id = await openTab(url, close ? AGENT : browser, { window, newWindow, evenIfSiteOpen, launch }, !newTab && !close);
+    const id = await openTab(url, close ? AGENT : browser, { window, newWindow, evenIfSiteOpen, launch, extensions, serve }, !newTab && !close);
     try {
       const from = takeReusedFrom(id);
       const reused = from ? `Tab ${id} was already yours, on ${from}: it went to this address, so that page and its refs are gone. For a second tab of the site, pass evenIfSiteOpen:true.\n` : '';
@@ -371,8 +374,17 @@ export function buildServer(): McpServer {
 
   s.registerTool('fl_extract', {
     description: 'Run JavaScript in the page and return the result. Fastest way to pull tables, lists or links.',
-    inputSchema: { tab: z.string(), ...extractOpts },
-  }, guard(async ({ tab, js, frame }) => act(getTab(tab), [{ do: 'eval', js, ...(frame ? { frame } : {}) }], { snapshot: false })));
+    inputSchema: {
+      tab: z.string(), ...extractOpts,
+      world: z.string().min(1).optional().describe('Test browser only: run in the space of this extension\'s content scripts (its name as its manifest gives it, or its id) instead of the page, to read what the extension keeps there. Answers JSON.'),
+    },
+  }, guard(async ({ tab, js, frame, world }) => {
+    if (world === undefined) return act(getTab(tab), [{ do: 'eval', js, ...(frame ? { frame } : {}) }], { snapshot: false });
+    // Another extension's space in a user browser could be a password manager's: only ever in the test browser.
+    if (tabBrowser(tab) !== TEST) throw new Error('world runs in an extension\'s space, which only the test browser allows (open the tab with browser:"test").');
+    if (frame) throw new Error('world runs in the page itself, not in a frame.');
+    return JSON.stringify(await evaluateInExtension(getTab(tab), world, js)) ?? 'undefined';
+  }));
 
   s.registerTool('fl_downloads', {
     description: 'The latest downloads of the user\'s browsers (or of one, with browser): where each file is on this computer, size, type, date, the address it came from and whether it finished, plus each browser profile\'s default download folder, and the files Rocketwright saved itself. fl_act with {do:"download"} already waits for its file and says where it is: use this for a download a page started by itself, or to find a file again.',
@@ -489,7 +501,7 @@ export function buildServer(): McpServer {
     description: 'Make a tab look to the site like a phone or tablet (device, e.g. "iPhone 15", or width/height/mobile), with another user agent, position, language, time zone, color scheme, or offline. Per tab; reset:true, fl_release or fl_close puts it back. Reload the page (goto) for sites that read these only at load.',
     inputSchema: {
       tab: z.string(),
-      device: z.string().optional().describe('A Playwright device name: "iPhone 15", "Pixel 7", "iPad Pro 11"...'),
+      device: z.string().optional().describe('A device name: "iPhone 15", "Pixel 7", "iPad Pro 11"...'),
       width: z.number().int().min(200).max(4000).optional(), height: z.number().int().min(200).max(4000).optional(),
       mobile: z.boolean().optional().describe('Mobile viewport and touch events.'),
       userAgent: z.string().max(500).optional(),
@@ -530,7 +542,7 @@ export function buildServer(): McpServer {
   }, guard(async ({ tab, ...o }) => mock(getTab(tab), o)));
 
   s.registerTool('fl_trace', {
-    description: 'Record a Playwright trace of what you do in a browser (every tab Rocketwright drives there): each action with a picture before and after (no page copy or network log, they would hold cookies). stop, or releasing or closing the last tab, saves a .zip the user opens with `npx playwright show-trace`. Stops by itself after 30 minutes. Deleted, not saved, if Rocketwright fills a password or secret meanwhile. Refused while ROCKETWRIGHT_ALLOWED_DOMAINS is set.',
+    description: 'Record a trace of what you do in a browser (every tab Rocketwright drives there): each action with a picture before and after (no page copy or network log, they would hold cookies). stop, or releasing or closing the last tab, saves a .zip the user opens with `rocketwright show-trace <file>`. Stops by itself after 30 minutes. Deleted, not saved, if Rocketwright fills a password or secret meanwhile. Refused while ROCKETWRIGHT_ALLOWED_DOMAINS is set.',
     inputSchema: {
       tab: z.string().describe('A tab of the browser to trace.'),
       action: z.enum(['start', 'stop']),
@@ -689,7 +701,7 @@ export function buildServer(): McpServer {
     guard(async ({ name }) => JSON.stringify(loadFlow(name), null, 1)));
 
   s.registerTool('fl_flow_export', {
-    description: 'A recorded flow as a Playwright Test file (.spec.ts text) for the project\'s own test suite: runs with `npx playwright test` in Chromium, Firefox or WebKit. Variables come from environment variables FLOW_<NAME>, a sign-in step from LOGIN_USERNAME and LOGIN_PASSWORD. Write the text to a file in the project yourself.',
+    description: 'A recorded flow as a standard end-to-end test file (.spec.ts text) for the project\'s own test suite, runnable in Chromium, Firefox or WebKit. Variables come from environment variables FLOW_<NAME>, a sign-in step from LOGIN_USERNAME and LOGIN_PASSWORD. Write the text to a file in the project yourself.',
     inputSchema: { name: z.string() },
   }, guard(async ({ name }) => exportFlow(name)));
 
