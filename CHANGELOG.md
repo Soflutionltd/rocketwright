@@ -4,6 +4,15 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.14.0 (unreleased)
+
+- **Browsers can be driven through the desktop.** Chrome refuses every extension on its Web Store, including the developer dashboard. `fl_desktop` can now reach a browser window through the accessibility tree. Password managers, terminals, code editors and system settings stay refused.
+- **Open, act and read in one call.** `fl_open` takes `actions`, an optional final `extract`, and `snapshot: false` for a compact result. `close: true` is for a new dedicated tab only.
+- **Read public pages in parallel.** `fl_parallel` takes up to 20 URLs, reads up to four at once in separate temporary contexts without sign-ins, and returns results or errors in input order. CSS and text waits are optional.
+- **Fewer waits on the way through a form.** No fixed delay after each input. The engine checks for newly visible targets, follows network events and avoids a second settling pass before a snapshot. A known result is still best expressed as a `wait` immediately after the action. A JavaScript condition that never resolves now times out too.
+- **Less work on repeated reads.** Large pages reuse an index of interactive elements until a structural change, while visibility and field state stay live. `text: 0` skips the body text read. `within` compares rows in one browser call, including matches past the first 60.
+- **Local performance checks.** `npm run bench:perf` reports median, p95, successes and failures on five checked tasks. It does not need a signed-in browser.
+
 ## 2.13.0 (2026-12-09)
 
 - **Waits end the moment the page is ready.** In a tab driven through the extension, the browser slows down timers inside the page: a 60 ms timer fired after about 160 ms, and Playwright's own `waitFor` noticed an element about 280 ms after it appeared. Element, text and role waits and the settling after each action are now timed from the server, looking at the page every 15 to 20 ms. Measured in Chrome: waiting for an element 280 ms to 30 ms after it shows; a click that loads nothing 386 ms to 145-215 ms; a key press 217 ms to 112 ms. A click whose result comes from a request is still waited for.

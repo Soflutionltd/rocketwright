@@ -224,6 +224,20 @@ Every tool succeeded 5 times out of 5 on every task. Each call is one more model
 
 Reproduce it: `npm run bench:tasks` (the pages are in `bench/task-site.mjs`, the script in `bench/tasks.mjs`).
 
+### 2.13.0 vs 2.14.0 development build
+
+Local comparison on 12 December 2026, macOS, Node 25, headless Chromium, Playwright Core 1.65.2. Each cell is **median / p95** in milliseconds after one warm-up. All 20 runs of each task passed on each build. These are two runs of the same harness on a development machine, not a controlled comparison with other tools. Machine load can affect the numbers.
+
+| Task | 2.13.0 | 2.14.0 |
+|---|---:|---:|
+| 30-field form, open to close | 2,273 / 2,683 | 868 / 937 |
+| Click and read a result from a 600 ms API | 935 / 1,000 | 759 / 798 |
+| Same, with an explicit wait for the result | 746 / 1,068 | 694 / 766 |
+| Click by CSS and read the change | 251 / 312 | 164 / 189 |
+| Click by row text (`within`) and read the change | 257 / 311 | 173 / 220 |
+
+`npm run bench:perf` checks the server's acceptance of all 30 fields and the final text after each click. Click timings include the snapshot. No extension, Internet latency or model time is included.
+
 ## Architecture
 
 <p align="center"><img src="docs/architecture.svg" alt="Architecture" width="900"></p>
@@ -355,10 +369,45 @@ Limits in extension mode: browser-level CDP (download folder, permissions, windo
 
 ## Tools
 
+### Fewer round trips
+
+When you already know the page, pass `actions` to `fl_open`. They run in order before the first snapshot. An optional `extract` runs last, only if the actions succeeded. For example, on a search page:
+
+```json
+{
+  "url": "https://example.org/search",
+  "actions": [
+    { "do": "fill", "selector": "input[name=q]", "value": "Paris" },
+    { "do": "click", "role": "button", "name": "Search" },
+    { "do": "wait", "selector": ".result" }
+  ],
+  "extract": "Array.from(document.querySelectorAll('.result'), e => e.innerText)",
+  "snapshot": false,
+  "close": true
+}
+```
+
+`extract` accepts an expression or `{ "js": "...", "frame": "f1" }` and has the same restrictions as `fl_extract`, including the restrictions on JavaScript around passwords. `close: true` is only for a new dedicated tab, never a user browser or `show: true`. It closes that tab even on failure, not other tabs opened by the site. Omit it to keep working in the tab. If you need refs first, open normally, then use `fl_act`.
+
+For independent public pages, `fl_parallel` reads up to 20 HTTP(S) URLs in input order, at most four at a time. It uses a fresh isolated browser context per URL, without your cookies, sign-ins or other tabs. It needs the dedicated browser. No agent actions or injected JavaScript, no recording. Pages that need a sign-in or POST requests for content should use `fl_open` instead.
+
+```json
+{
+  "urls": ["https://example.org/", { "url": "https://example.com/", "wait": { "selector": "h1", "ms": 3000 } }],
+  "concurrency": 2,
+  "extract": { "selector": "h1, h2", "max": 8, "text": 800 }
+}
+```
+
+Each entry returns `{url, title, text}` or `{url, error}`. Set `wait` (CSS selector or text, optional `state` and timeout `ms`) or `extract` on the batch or override it per URL. By default the reader takes up to 2,000 characters from the visible body. Use `text: 0` for titles only.
+
+### Reference
+
 | Tool | What it does |
 |---|---|
-| `fl_open` | Open a URL in a background tab, return a compact snapshot with `[eN]` refs. |
-| `fl_act` | Run many actions in one call: `click`, `dblclick`, `hover`, `drag` (to `toRef`, `toSelector` or `toText`), `fill`, `type`, `select`, `check`, `press`, `upload`, `download`, `goto`, `back`, `wait`, `scroll`, `mouse`, `dialog`, `resize`, `eval`, `request`. `within: "my-token"` picks the match closest to a text (the Delete button of that row), `within: "dialog"` the one in the open dialog. `wait` follows the page: an element or text that shows up or goes away (`state: "hidden"` for a spinner), a condition in JavaScript (`js: "document.querySelectorAll('input[type=radio]').length > 0"`), a URL, or `network: true` until no request for half a second. Element, text and condition waits are checked every 20 ms from the server and end the moment they hold. `download` clicks, waits until the file is whole (from any frame, one of another site included: in your browsers the extension sees every download) and answers its path on your computer, size and type; `dir` picks the folder (default `~/Downloads/Rocketwright`) and `filename` the name, never over another file. A click that downloads without a `download` step is told too, with where the file is. |
+| `fl_open` | Open a URL in a background tab, optionally run `actions` and `extract`, return a compact snapshot with `[eN]` refs unless `snapshot: false`. |
+| `fl_parallel` | Read multiple public pages with optional waits and text extraction, in separate temporary contexts. |
+| `fl_act` | Run many actions in one call: `click`, `dblclick`, `hover`, `drag` (to `toRef`, `toSelector` or `toText`), `fill`, `type`, `select`, `check`, `press`, `upload`, `download`, `goto`, `back`, `wait`, `scroll`, `mouse`, `dialog`, `resize`, `eval`, `request`. `within: "my-token"` picks the match closest to a text (the Delete button of that row), `within: "dialog"` the one in the open dialog. `wait` follows the page: an element or text that shows up or goes away (`state: "hidden"` for a spinner), a condition in JavaScript (`js: "document.querySelectorAll('input[type=radio]').length > 0"`), a URL, or `network: true` until no request for half a second. Element, text and condition waits are checked from the server with 10 ms between probes. `download` clicks, waits until the file is whole (from any frame, one of another site included: in your browsers the extension sees every download) and answers its path on your computer, size and type; `dir` picks the folder (default `~/Downloads/Rocketwright`) and `filename` the name, never over another file. A click that downloads without a `download` step is told too, with where the file is. |
 | `fl_snapshot` | Re-read a page: interactive elements, headings, text excerpt, same-origin frames. 100 elements and 400 characters of text by default; `within` lists only the part around a text. An open modal dialog is listed by itself (`within: "page"` for the whole page). |
 | `fl_extract` | Run JavaScript in the page and return the result. `frame` (`f1`, or part of its address) runs it in an embedded frame instead, even one of another site the page cannot read. Code without `return` is read as an expression, and a result of nothing is said as such. |
 | `fl_downloads` | The latest downloads of your browsers: where each file is on your computer, size, type, date, the address it came from and whether it finished, with each profile's download folder (and where its latest file really went), plus the files Rocketwright saved itself. |
@@ -487,7 +536,7 @@ Safeguards: `from` is an address or a domain, never a display name; the sender's
 
 ## Desktop apps
 
-Rocketwright also drives native apps, through the operating system's accessibility tree rather than screenshots, using [agent-desktop](https://github.com/vercel-labs/agent-desktop) (Apache-2.0, installed as an optional dependency, which lists macOS, Windows and Linux; Rocketwright's own tests run against a stand-in for it, not against real apps). It never drives browsers, password managers, terminals, code editors or system settings this way. It is headless: actions go through the accessibility API, the pointer does not move and no window comes to the front, so you keep working while the agent does.
+Rocketwright also drives native apps, through the operating system's accessibility tree rather than screenshots, using [agent-desktop](https://github.com/vercel-labs/agent-desktop) (Apache-2.0, installed as an optional dependency, which lists macOS, Windows and Linux; Rocketwright's own tests run against a stand-in for it, not against real apps). It can drive a browser this way, which is what reaches a page the browser forbids extensions to script, such as the Chrome Web Store dashboard. It never drives password managers, terminals, code editors or system settings this way. It is headless: actions go through the accessibility API, the pointer does not move and no window comes to the front, so you keep working while the agent does.
 
 The same record and replay engine applies, so **one flow can mix web and desktop steps**: download an invoice on a supplier's site, then file it in a desktop app, replayed with no model in the loop.
 
@@ -591,7 +640,10 @@ npm test                               # build + end-to-end tests over real MCP,
 npm run pack:extension                 # rocketwright-extension-<version>.zip
 npm run bench                          # benchmark vs Playwright MCP
 npm run bench:tasks                    # four tasks vs Playwright MCP and Chrome DevTools MCP
+npm run bench:perf                     # local median, p95 and failures, 20 runs per task
 ```
+
+To compare builds with the same fixtures, run `ROCKETWRIGHT_CLI=/path/to/previous/dist/cli.js node bench/perf.mjs` and `node bench/perf.mjs` in turn. Set `RUNS` to change the sample count. The form includes open, actions and close; click timings include the final snapshot but not opening or closing the tab. Results exclude the warm-up, model time, public Internet and the browser extension.
 
 For maintainers: publishing the extension to the Chrome Web Store goes through its API with a Google Cloud service account added in the Developer Dashboard (Settings, Service account): `CWS_SERVICE_ACCOUNT_KEY='<key JSON>' npm run publish:extension` packs the store zip, uploads it and submits it for review (`node scripts/publish-extension.mjs status` shows where the item stands). When the store takes the package but refuses to send it to review because of the item itself (its listing or its privacy answers), the command says so, leaves the upload as a draft and gives the Developer Dashboard page to fix: the API does not say which field. The key can also come on standard input with `--key -`; it is never written to disk.
 

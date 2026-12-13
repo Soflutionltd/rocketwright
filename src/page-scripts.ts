@@ -9,6 +9,11 @@ export interface SnapshotOptions {
   within?: string;
   /** No field value at all: a secret was filled in this page. */
   hideValues?: boolean;
+  /** Optional document-local membership index. Never used for shadow trees. */
+  index?: {
+    read(selector: string): { candidates: NodeListOf<HTMLElement>; hosts: NodeListOf<Element> };
+    recipes?: string;
+  };
 }
 
 export interface SnapshotResult {
@@ -34,16 +39,32 @@ export function snapshotScript(opts: SnapshotOptions): SnapshotResult {
     const s = getComputedStyle(el);
     return s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0';
   };
+  // Only remember the recipe for an ordinary link/button, never its text, ref or field state.
+  // The private handle holds a bounded string indexed by output position. It retains no extra
+  // nodes and is only a hint: even a forged hit must pass the same DOM checks as a cold read.
+  const index = !opts.hideValues && Object.hasOwn(opts, 'index') ? opts.index : undefined;
+  const recipeLimit = 512;
+  const previous = index && Object.hasOwn(index, 'recipes') ? index.recipes ?? '' : '';
+  let recipes = '';
+  let nextRecipe = '-';
   const nameOf = (el: HTMLElement) => {
+    nextRecipe = '-';
     const input = el as HTMLInputElement;
-    return clean(
+    const primary =
       el.getAttribute('aria-label') ||
-        (input.labels && input.labels[0] && input.labels[0].innerText) ||
-        el.getAttribute('placeholder') ||
-        el.getAttribute('title') ||
-        el.getAttribute('alt') ||
-        (el.tagName === 'INPUT' || el.tagName === 'SELECT' ? '' : el.innerText) ||
-        el.getAttribute('name') ||
+      input.labels?.[0]?.innerText ||
+      el.getAttribute('placeholder') ||
+      el.getAttribute('title') ||
+      el.getAttribute('alt');
+    if (primary) return clean(primary).slice(0, 70);
+    const text = el.tagName === 'INPUT' || el.tagName === 'SELECT' ? '' : el.innerText;
+    if (text) {
+      if (el.tagName === 'BUTTON') nextRecipe = 'b';
+      if (el.tagName === 'A') nextRecipe = 'a';
+      return clean(text).slice(0, 70);
+    }
+    return clean(
+      el.getAttribute('name') ||
         // What the accessible name also counts: the elements it points to, a picture's alt, an icon's title.
         [...(el.getAttribute('aria-labelledby') || '').split(/\s+/)].map((id) => (id && document.getElementById(id)?.textContent) || '').join(' ') ||
         el.querySelector('img[alt]')?.getAttribute('alt') ||
@@ -72,8 +93,9 @@ export function snapshotScript(opts: SnapshotOptions): SnapshotResult {
   };
   const all: HTMLElement[] = [];
   const walk = (root: Document | ShadowRoot) => {
-    root.querySelectorAll<HTMLElement>(sel).forEach((e) => all.push(e));
-    root.querySelectorAll('*').forEach((e) => {
+    const indexed = root === document ? index?.read(sel) : undefined;
+    (indexed?.candidates ?? root.querySelectorAll<HTMLElement>(sel)).forEach((e) => all.push(e));
+    (indexed?.hosts ?? root.querySelectorAll('*')).forEach((e) => {
       if (e.shadowRoot) walk(e.shadowRoot);
     });
   };
@@ -115,30 +137,49 @@ export function snapshotScript(opts: SnapshotOptions): SnapshotResult {
   for (const el of all) {
     if (lines.length >= opts.max) break;
     if (!inScope(el) || !visible(el)) continue;
-    if (!el.dataset.fl) el.dataset.fl = 'e' + ++n;
-    const tag = el.tagName.toLowerCase();
+    const knownRef = el.dataset.fl;
+    if (!knownRef) el.dataset.fl = 'e' + ++n;
     const input = el as HTMLInputElement;
-    const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' ? input.type || 'text' : tag);
+    if (knownRef && lines.length < previous.length) {
+      const recipe = previous[lines.length];
+      // Check all namespaces: getAttribute also sees namespaced attributes without a prefix.
+      // Labels and rendered text can change outside the subtree or without any mutations.
+      if (((recipe === 'b' && el.tagName === 'BUTTON') || (recipe === 'a' && el.tagName === 'A')) &&
+          !Element.prototype.matches.call(el, '[*|role],[*|aria-label],[*|placeholder],[*|title],[*|alt]') && !input.labels?.[0]) {
+        const text = clean(el.innerText).slice(0, 70);
+        if (text) {
+          lines.push(`[${opts.prefix}${knownRef}] ${recipe === 'b' ? 'button' : 'link'} "${text}"${input.disabled ? ' (disabled)' : ''}`);
+          recipes += recipe;
+          continue;
+        }
+      }
+    }
+    const tag = el.tagName.toLowerCase();
+    const explicitRole = el.getAttribute('role');
+    const role = explicitRole || (tag === 'a' ? 'link' : tag === 'input' ? input.type || 'text' : tag);
     const name = nameOf(el);
+    if (index && lines.length < recipeLimit) recipes += explicitRole === null ? nextRecipe : '-';
     const guessed = name ? '' : guessName(el);
     let line = `[${opts.prefix}${el.dataset.fl}] ${role} "${name || guessed}"${guessed ? ' (name guessed from nearby text: use its ref)' : ''}`;
     if (tag === 'input' || tag === 'textarea') {
       if (input.type === 'checkbox' || input.type === 'radio') line += input.checked ? ' (checked)' : ' (unchecked)';
       // A field Rocketwright filled with a password or code never shows its value, even turned into plain text.
-      else if (!opts.hideValues && input.type !== 'password' && input.value && !el.hasAttribute('data-fl-secret')) line += ` = "${clean(input.value).slice(0, 40)}"`;
+      else if (!opts.hideValues && input.type !== 'password' && !el.hasAttribute('data-fl-secret') && input.value) line += ` = "${clean(input.value).slice(0, 40)}"`;
     }
     const select = el as HTMLSelectElement;
-    if (tag === 'select' && select.selectedOptions[0]) line += ` = "${clean(select.selectedOptions[0].text).slice(0, 40)}"`;
+    if (tag === 'select' && !opts.hideValues && !el.hasAttribute('data-fl-secret') && select.selectedOptions[0]) line += ` = "${clean(select.selectedOptions[0].text).slice(0, 40)}"`;
     if (input.disabled) line += ' (disabled)';
     lines.push(line);
   }
   w.__flN = n;
+  if (index && recipes !== previous) Object.defineProperty(index, 'recipes', { value: recipes, configurable: true });
   const heads = [...document.querySelectorAll<HTMLElement>('h1,h2,h3')]
     .filter(visible)
     .slice(0, 8)
     .map((h) => '# ' + clean(h.innerText).slice(0, 80));
-  const shownText = roots ? roots.map((r) => (r as HTMLElement).innerText || '').join(' / ') : document.body ? document.body.innerText : '';
-  const body = opts.text > 0 ? clean(shownText).slice(0, opts.text) : '';
+  const body = opts.text > 0
+    ? clean(roots ? roots.map((r) => (r as HTMLElement).innerText || '').join(' / ') : document.body?.innerText).slice(0, opts.text)
+    : '';
   return { title: document.title, url: location.href, heads, lines, body, more: lines.length >= opts.max && all.length > opts.max, ...(scope ? { scope } : {}) };
 }
 

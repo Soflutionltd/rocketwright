@@ -4,7 +4,8 @@ import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
 import { act, bookTabs, explainCutOff, recoverTab, resumeMine, closeOpenTabById, endConversation, adoptTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
-import { getDriven } from './browser.js';
+import { AGENT, getDriven } from './browser.js';
+import { parallelSchema, readParallel } from './batch-navigation.js';
 import { actDesktop, listApps, snapshotApp, type DesktopAction } from './desktop.js';
 import { captureSecret } from './capture.js';
 import { pasteSecret } from './paste.js';
@@ -83,7 +84,7 @@ const actionSchema = z.strictObject({
   width: z.number().int().optional(), height: z.number().int().optional(),
   accept: z.boolean().optional().describe('dialog: true to accept (OK), false to dismiss. value is the prompt answer.'),
   files: z.array(z.string()).optional().describe('upload: absolute file paths. With var, a single file becomes {{var}}.'),
-  js: z.string().optional().describe('eval: function body, end it with return <value> (an expression alone also answers). wait: a condition, e.g. "document.querySelectorAll(\'input[type=radio]\').length > 0"; checked every 20 ms, the next step starts the moment it is true (an error while checking counts as not yet), and the answer gives its value.'),
+  js: z.string().optional().describe('eval: function body, end it with return <value> (an expression alone also answers). wait: a condition, e.g. "document.querySelectorAll(\'input[type=radio]\').length > 0"; 10 ms between checks (errors count as not yet), and the answer gives its value.'),
   method: z.string().optional(), body: z.string().optional(), headers: z.record(z.string(), z.string()).optional(),
   toRef: z.string().optional().describe('drag: the element to drop on, by ref (or toSelector / toText).'),
   toSelector: z.string().optional(), toText: z.string().optional(),
@@ -118,6 +119,11 @@ const desktopActionSchema = z.strictObject({
 
 const browserOpt = z.string().optional().describe('Which browser: "agent" (dedicated browser, default) or one of the user\'s browsers through the Rocketwright extension: a name from fl_extension ("brave-soflution"), a browser profile name ("Soflution") or a brand ("brave", "chrome", "edge").');
 
+const extractOpts = {
+  js: z.string().min(1).describe('Function body with return, e.g. return [...document.querySelectorAll("tr")].map(r => r.innerText)'),
+  frame: z.string().optional().describe('Run in this embedded frame instead of the page: "f1" as refs name it, or part of its address. Reads a frame of another site the page itself cannot.'),
+};
+
 const snapOpts = {
   text: z.number().optional().describe('Characters of page text to include (default 400, 0 for none).'),
   max: z.number().optional().describe('Max interactive elements listed (default 100; 40 when fl_act ends on another page).'),
@@ -135,6 +141,7 @@ export const EXTENSION_URL = EXTENSION_STORE_URL;
 
 export const SERVER_INSTRUCTIONS = [
   'Rocketwright drives a dedicated browser ("agent") or the user\'s own browsers through the Rocketwright extension.',
+  'For several independent public pages, fl_parallel reads up to 20 URLs without any signed-in session. When the first steps are known, include actions in fl_open and optionally extract the final result there. Use snapshot:false when you need only the action results, close:true only for a disposable dedicated tab.',
   'Never add a fixed pause after a click (wait ms): after click, press, select, check, drag, upload, goto and back, fl_act waits by itself until the page has loaded what the action asked for (at most 10 s). To wait for something slower, wait for its text, its element or a condition ({do:"wait", js:"..."}): the wait ends the moment it is there, so a slow page costs only its own time. Never use wait ms to let a page load, and never chain several fixed pauses in one fl_act.',
   'Before the first browser task of a conversation, call fl_extension to see which user browsers are connected and which profiles are installed but not open.',
   '- Several user browsers connected: ask the user which one to work in (each is named after its profile or the name set in the extension, e.g. "brave-soflution"), unless they already named it. Remember the answer for the rest of the conversation.',
@@ -195,17 +202,51 @@ export function buildServer(): McpServer {
       task: z.string().max(60).optional().describe('What this conversation is doing, in a few words of the user\'s language ("Connexion Entra", "Facture Cloudflare"). Give it with your first fl_open, and again when the task changes: the user sees it in the extension popup, next to the tabs you drive, and tells conversations apart by it.'),
       launch: z.boolean().optional().describe('User browser only. Default true: the browser profile named in browser is opened in the background when it is not open, with the Rocketwright extension of this installation loaded. false: never open it, fail instead.'),
       show: showOpt,
+      actions: z.array(actionSchema).min(1).optional().describe('Run these fl_act steps before the first snapshot. Target by selector, role or text.'),
+      extract: z.union([extractOpts.js, z.strictObject(extractOpts)]).optional().describe('Final fl_extract after all actions succeed: JavaScript or {js, frame}.'),
+      snapshot: z.boolean().optional().describe('false: omit the snapshot, keeping the final URL and action results.'),
+      close: z.boolean().optional().describe('Close only this new dedicated tab after the call, even on error. Never a user browser. Incompatible with show.'),
       ...snapOpts,
     },
-  }, guard(async ({ url, browser, window, newWindow, newTab, evenIfSiteOpen, launch, task, show, text: t, max, within }) => {
+  }, guard(async ({ url, browser, window, newWindow, newTab, evenIfSiteOpen, launch, task, show, actions, extract, snapshot: snap, close, text: t, max, within }) => {
+    if (close && (config.mode === 'extension' || (browser?.trim().toLowerCase() || AGENT) !== AGENT || window !== undefined || newWindow || show)) {
+      throw new Error('close:true requires a new dedicated browser tab (browser:"agent"), without window, newWindow or show.');
+    }
     if (task && nameTask(task)) announceMine();
-    const id = await openTab(url, browser, { window, newWindow, evenIfSiteOpen, launch }, !newTab);
-    const from = takeReusedFrom(id);
-    const reused = from ? `Tab ${id} was already yours, on ${from}: it went to this address, so that page and its refs are gone. For a second tab of the site, pass evenIfSiteOpen:true.\n` : '';
-    const note = takeOpenNote(id);
-    const shown = show ? `${await showPage(getTab(id))}\n` : '';
-    return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}${shown}${note ? `${note}\n` : ''}${reused}` + (await snapshot(getTab(id), { text: t, max, within }));
+    const id = await openTab(url, close ? AGENT : browser, { window, newWindow, evenIfSiteOpen, launch }, !newTab && !close);
+    try {
+      const from = takeReusedFrom(id);
+      const reused = from ? `Tab ${id} was already yours, on ${from}: it went to this address, so that page and its refs are gone. For a second tab of the site, pass evenIfSiteOpen:true.\n` : '';
+      const note = takeOpenNote(id);
+      const shown = show ? `${await showPage(getTab(id))}\n` : '';
+      const header = `Tab ${id} [${tabBrowser(id)}]${close ? ' (closed)' : ''}\n${await windowLine(id)}${shown}${note ? `${note}\n` : ''}${reused}`;
+      const steps: Action[] = [...(actions ?? [])];
+      if (extract !== undefined) steps.push({ do: 'eval', ...(typeof extract === 'string' ? { js: extract } : extract) });
+      const page = getTab(id);
+      const options = { text: t, max, within };
+      return header + (steps.length || snap === false
+        ? await act(page, steps, { ...options, snapshot: snap, diff: false })
+        : await snapshot(page, options));
+    } catch (error) {
+      // Never let recovery replay a sequence whose actions may have taken effect.
+      throw new Error(`fl_open failed in tab ${id}: ${(error as Error).message}`);
+    } finally {
+      // Unlike fl_close, retirement never recovers a lost tab or closes a tab owned by someone else.
+      if (close) await retireTab(id);
+    }
   }));
+
+  s.registerTool('fl_parallel', {
+    description: 'Read public HTTP(S) pages concurrently in the dedicated browser. Each URL gets a fresh isolated context without sign-ins, automatically closed including popups. Optional text or CSS waits and visible-text extraction only, no actions or custom JavaScript. Returns JSON in input order: {url,title,text} or {url,error} per address. Not recorded.',
+    inputSchema: parallelSchema,
+  }, async (args) => {
+    // No live tab operations here, including the usual guard's recovery of extension tabs.
+    try {
+      return text(await readParallel(args));
+    } catch (error) {
+      return { ...text(redact(`Error: ${(error as Error).message.split('\n')[0]}`)), isError: true };
+    }
+  });
 
   s.registerTool('fl_adopt', {
     description: 'Take control of a tab the user already has open in the browser (its number, first match on a URL substring, its id from fl_tabs all:true, or its name), e.g. a site they just signed in to by hand. Returns its snapshot.',
@@ -330,11 +371,7 @@ export function buildServer(): McpServer {
 
   s.registerTool('fl_extract', {
     description: 'Run JavaScript in the page and return the result. Fastest way to pull tables, lists or links.',
-    inputSchema: {
-      tab: z.string(),
-      js: z.string().describe('Function body with return, e.g. return [...document.querySelectorAll("tr")].map(r => r.innerText)'),
-      frame: z.string().optional().describe('Run in this embedded frame instead of the page: "f1" as refs name it, or part of its address. Reads a frame of another site the page itself cannot.'),
-    },
+    inputSchema: { tab: z.string(), ...extractOpts },
   }, guard(async ({ tab, js, frame }) => act(getTab(tab), [{ do: 'eval', js, ...(frame ? { frame } : {}) }], { snapshot: false })));
 
   s.registerTool('fl_downloads', {

@@ -4,14 +4,15 @@ import { appendFileSync, existsSync, realpathSync } from 'node:fs';
 import { stat, unlink } from 'node:fs/promises';
 import { platform } from 'node:os';
 import { join, sep } from 'node:path';
-import type { BrowserContext, Dialog, Frame, Locator, Page, Request } from 'playwright-core';
+import type { BrowserContext, CDPSession, Dialog, Frame, Locator, Page, Request } from 'playwright-core';
 import { AGENT, getDriven, type Driven } from './browser.js';
 import { getRelayClient, type TakenFile } from './relay-client.js';
 import { config } from './config.js';
 import { assertAllowed, domainProblem } from './domains.js';
 import { maskUrl, redact, rememberUrlTokens } from './secrets.js';
 import { urlMatches, type MatchMode } from './relay-protocol.js';
-import { describeScript, dialogOverrideScript, domAgeScript, domWatchScript, fetchScript, snapshotScript, type TargetDescriptor } from './page-scripts.js';
+import { describeScript, dialogOverrideScript, domAgeScript, domWatchScript, fetchScript, type TargetDescriptor } from './page-scripts.js';
+import { dropSnapshotIndex, readFrame } from './snapshot-index.js';
 import { recorder } from './recorder.js';
 import { conversationById, conversationLine, currentConversation, LOCAL, runAs, type Conversation } from './conversation.js';
 import type { DesktopStep } from './desktop.js';
@@ -148,6 +149,8 @@ interface PageState {
   awaited?: Map<Request, number>;
   /** When the last of those started or ended. */
   awaitedAt?: number;
+  /** Two requests may finish in the same millisecond. Never miss a new wave while checking the DOM. */
+  activity?: number;
   /** The step only a person can take that this tab was last shown to the user for (its kind and address). */
   shownFor?: string;
 }
@@ -286,6 +289,8 @@ function register(page: Page, where: Driven, owner = currentConversation().id, w
   Object.assign(stateOf(page), { browser: where.name, viaExtension: where.viaExtension, owner });
   announce(page);
   sealIfCaptured(page);
+  page.on('framenavigated', dropSnapshotIndex);
+  page.on('framedetached', dropSnapshotIndex);
   page.on('close', () => {
     // Its owner at that moment: a tab may have gone to another conversation since (see takeFromQuiet).
     goneTabs.set(id, { url: page.url(), browser: stateOf(page).browser, owner: stateOf(page).owner ?? owner, ...(stateOf(page).viaExtension && stateOf(page).targetId ? { targetId: stateOf(page).targetId } : {}) });
@@ -317,8 +322,9 @@ function register(page: Page, where: Driven, owner = currentConversation().id, w
   page.on('requestfailed', () => net(-1));
   // What the wait after an action looks at: not images, fonts, media or streams that never end.
   const awaited = (r: Request) => AWAITED_TYPES.has(r.resourceType());
-  page.on('request', (r) => { if (!awaited(r)) return; const s = stateOf(page); (s.awaited ??= new Map()).set(r, Date.now()); s.awaitedAt = Date.now(); });
-  const over = (r: Request) => { const s = stateOf(page); if (s.awaited?.delete(r)) s.awaitedAt = Date.now(); };
+  const changed = (s: PageState) => { s.awaitedAt = Date.now(); s.activity = (s.activity ?? 0) + 1; };
+  page.on('request', (r) => { if (!awaited(r)) return; const s = stateOf(page); (s.awaited ??= new Map()).set(r, Date.now()); changed(s); });
+  const over = (r: Request) => { const s = stateOf(page); if (s.awaited?.delete(r)) changed(s); };
   page.on('requestfinished', over);
   page.on('requestfailed', over);
   page.on('response', (r) => recorder.onResponse(r));
@@ -407,18 +413,24 @@ async function openPage(where: Driven, placement: Placement = {}): Promise<Page>
   const placed = placement.window !== undefined || !!placement.newWindow;
   const { ctx, browser } = where;
   if (browser) {
+    let cdp: CDPSession | undefined;
+    let created = false;
     // Open the tab in the background so the window never steals focus.
     try {
-      const cdp = await browser.newBrowserCDPSession();
-      const waitPage = ctx.waitForEvent('page', { timeout: 8000 });
-      // If a CDP call below throws first, this wait would time out later with nobody awaiting it and
-      // crash the whole process: mark it handled, it is still awaited on the success path.
-      waitPage.catch(() => {});
+      cdp = await browser.newBrowserCDPSession();
       // Open it in the profile the user is actually using: with several Chrome profiles, the CDP default
       // context can be a profile that is signed out of everything.
-      const { targetInfos } = (await cdp.send('Target.getTargets')) as { targetInfos: { type: string; url: string; browserContextId?: string }[] };
+      // Never choose a temporary context opened by fl_parallel, even when it has all the
+      // browser's HTTP pages. Chrome lists these separately from the regular profiles.
+      const [targets, temporary] = await Promise.all([
+        cdp.send('Target.getTargets'),
+        !where.viaExtension && (ctx.browser()?.contexts().length ?? 0) > 1
+          ? cdp.send('Target.getBrowserContexts').then((r) => new Set(r.browserContextIds))
+          : undefined,
+      ]);
       const count = new Map<string, number>();
-      for (const t of targetInfos) {
+      for (const t of targets.targetInfos) {
+        if (t.browserContextId && temporary?.has(t.browserContextId)) continue;
         if (t.type === 'page' && /^https?:/.test(t.url) && t.browserContextId) count.set(t.browserContextId, (count.get(t.browserContextId) || 0) + 1);
       }
       const browserContextId = [...count].sort((a, b) => b[1] - a[1])[0]?.[0];
@@ -432,14 +444,39 @@ async function openPage(where: Driven, placement: Placement = {}): Promise<Page>
         ...(placement.newWindow ? { flintrailNewWindow: true } : {}),
         ...(placement.near ? { flintrailNear: placement.near } : {}),
       };
-      const made = (await cdp.send('Target.createTarget', params)) as WindowFields;
+      // A popup can win the race to the first page event. Verify the dedicated target before
+      // registering it, navigating it or granting permission to close it. The extension relay
+      // doesn't implement per-page Target.getTargetInfo.
+      let creation: Promise<WindowFields>;
+      const waitPage = ctx.waitForEvent('page', {
+        timeout: 8000,
+        predicate: async (page) => {
+          if (where.viaExtension) return true;
+          const { targetId } = await creation;
+          if (!targetId || page.isClosed()) return false;
+          const session = await ctx.newCDPSession(page).catch(() => null);
+          if (!session) return false;
+          try {
+            const info = await session.send('Target.getTargetInfo').catch(() => null);
+            return info?.targetInfo.targetId === targetId;
+          } finally {
+            await session.detach().catch(() => {});
+          }
+        },
+      });
+      waitPage.catch(() => {}); // The creation command can fail before this wait expires.
+      creation = cdp.send('Target.createTarget', params);
+      const made = await creation;
+      created = true;
       const page = await waitPage;
-      await cdp.detach().catch(() => {});
       setWindow(page, made);
       return page;
     } catch (e) {
+      if (created && !where.viaExtension) throw new Error(`Could not verify the new tab. No tab was closed. ${(e as Error).message}`);
       // A tab asked for a given window must not silently land elsewhere.
       if (placed) throw e;
+    } finally {
+      await cdp?.detach().catch(() => {});
     }
   }
   return ctx.newPage();
@@ -835,7 +872,13 @@ async function openIn(where: Driven, url: string | undefined, placement: Placeme
   const id = register(page, where);
   stateOf(page).openedByAgent = true;
   if (url) {
-    await gotoFast(page, url);
+    try {
+      await gotoFast(page, url);
+    } catch (e) {
+      // No tab id is returned on failure. Only a fresh dedicated tab is ours to discard.
+      if (!where.viaExtension) await page.close().catch(() => {});
+      throw e;
+    }
     recorder.onOpen(url);
   }
   return id;
@@ -875,6 +918,30 @@ async function takeFromQuiet(where: Driven, tabId: number): Promise<string | nul
   return id;
 }
 
+/** The relay acknowledgement and Playwright's page event can arrive in either order. */
+async function handedOver(ctx: BrowserContext, owned: Set<Page>, url?: string, matches?: (page: Page) => boolean) {
+  const find = () => {
+    const fresh = ctx.pages().filter((p) => !owned.has(p) && !p.isClosed() && !idOf(p));
+    if (matches) return fresh.filter(matches).at(-1);
+    return fresh.find((p) => p.url() === url) ?? (fresh.length === 1 ? fresh[0] : undefined);
+  };
+  const ready = find();
+  if (ready) return ready;
+  return new Promise<Page | undefined>((resolve) => {
+    const finish = (page?: Page) => {
+      clearTimeout(timer);
+      ctx.off('page', check);
+      ctx.off('close', stop);
+      resolve(page);
+    };
+    const stop = () => finish();
+    const check = () => { const p = find(); if (p) finish(p); };
+    const timer = setTimeout(() => finish(find()), 5000);
+    ctx.on('page', check);
+    ctx.on('close', stop);
+  });
+}
+
 /**
  * A tab of this conversation the extension released after 15 minutes without use, taken back under its own id while it
  * stays on the same site, so the agent goes on where it was. false when it cannot be: closed, gone to another site,
@@ -892,12 +959,7 @@ export async function recoverTab(id: string): Promise<boolean> {
   const owned = new Set(tabs.values());
   const claimed = await relay.request('reclaim', { key: where.name, targetId: gone.targetId, origin: siteOf(gone.url) }, 10000).catch(() => null) as ({ url?: string } & WindowFields) | null;
   if (!claimed) return false;
-  let page: Page | undefined;
-  for (let i = 0; !page && i < 50; i++) {
-    const fresh = where.ctx.pages().filter((p) => !owned.has(p) && !p.isClosed());
-    page = fresh.find((p) => p.url() === claimed.url) ?? (fresh.length === 1 ? fresh[0] : undefined);
-    if (!page) await new Promise((r) => setTimeout(r, 100));
-  }
+  const page = await handedOver(where.ctx, owned, claimed.url);
   if (!page) return false;
   setWindow(page, claimed);
   goneTabs.delete(id);
@@ -983,12 +1045,7 @@ async function resumeBooked(t: BookedTab): Promise<boolean> {
   const owned = new Set(tabs.values());
   const claimed = await relay.request('resume', { key: where.name, targetId: t.targetId, origin: siteOf(t.url) }, 10000).catch(() => null) as ({ url?: string } & WindowFields) | null;
   if (!claimed) return false;
-  let page: Page | undefined;
-  for (let i = 0; !page && i < 50; i++) {
-    const fresh = where.ctx.pages().filter((p) => !owned.has(p) && !p.isClosed());
-    page = fresh.find((p) => p.url() === claimed.url) ?? (fresh.length === 1 ? fresh[0] : undefined);
-    if (!page) await sleep(100);
-  }
+  const page = await handedOver(where.ctx, owned, claimed.url);
   if (!page) return false;
   setWindow(page, claimed);
   register(page, where, t.owner, t.id);
@@ -1005,12 +1062,7 @@ export async function adoptTabById(tabId: number, browserName?: string): Promise
   const owned = new Set(tabs.values());
   const claimed = await getRelayClient()?.request('claim', { key: where.name, tabId }) as ({ url?: string } & WindowFields) | null | undefined;
   if (!claimed) throw new Error(`No tab #${tabId} in ${where.name} that this conversation may take: closed, driven by another conversation, or a browser page. List them again with fl_tabs all:true.`);
-  let page: Page | undefined;
-  for (let i = 0; !page && i < 50; i++) {
-    const fresh = where.ctx.pages().filter((p) => !owned.has(p) && !p.isClosed());
-    page = fresh.find((p) => p.url() === claimed.url) ?? (fresh.length === 1 ? fresh[0] : undefined);
-    if (!page) await new Promise((r) => setTimeout(r, 100));
-  }
+  const page = await handedOver(where.ctx, owned, claimed.url);
   if (!page) throw new Error(`Tab #${tabId} of ${where.name} was handed over but did not show up: try fl_adopt again.`);
   assertAllowed(page.url());
   setWindow(page, claimed);
@@ -1091,10 +1143,7 @@ async function takeOver(where: Driven, match: string, mode: MatchMode = 'contain
   // claims it: the relay then hands it to this process only.
   if (!page && where.viaExtension) {
     const claimed = await getRelayClient()?.request('claim', { key: where.name, match, mode }) as WindowFields | null | undefined;
-    for (let i = 0; claimed && !page && i < 50; i++) {
-      await new Promise((r) => setTimeout(r, 100));
-      page = free();
-    }
+    if (claimed) page = await handedOver(where.ctx, owned, undefined, (p) => urlMatches(p.url(), match, mode));
     if (page) setWindow(page, claimed);
   }
   if (page) assertAllowed(page.url());
@@ -1117,7 +1166,7 @@ export async function releaseTab(id: string) {
   } finally {
     await cdp.detach().catch(() => {});
   }
-  for (let i = 0; i < 50 && !page.isClosed(); i++) await new Promise((r) => setTimeout(r, 100));
+  if (!page.isClosed()) await page.waitForEvent('close', { timeout: 5000 }).catch(() => {});
   forgetTab(id);
 }
 
@@ -1153,6 +1202,7 @@ export async function letGo(id: string) {
 
 /** A tab is no longer driven. With none left, Rocketwright holds nothing a hub should keep it alive for. */
 function forgetTab(id: string) {
+  for (const frame of tabs.get(id)?.frames() ?? []) dropSnapshotIndex(frame);
   tabs.delete(id);
   holdsState(tabs.size > 0);
   bookTabs();
@@ -1288,7 +1338,7 @@ export async function gotoFast(page: Page, url: string) {
   }
 }
 
-/** Lets a client-side app finish re-rendering before we read it. Never waits on the network. */
+/** Resources likely to change the result of an action. */
 const AWAITED_TYPES = new Set(['document', 'script', 'xhr', 'fetch', 'other']);
 /** At most this long after an action for its result to come: a page that never rests does not hold the answer back. */
 const SETTLE_MAX_MS = 10_000;
@@ -1300,31 +1350,72 @@ function changesPage(a: Action): boolean {
   return a.settle !== false && ['click', 'dblclick', 'press', 'select', 'check', 'uncheck', 'mouse', 'drag', 'upload', 'goto', 'back'].includes(a.do);
 }
 
-/**
- * Waits until what an action started has come: the requests it made are answered since 150 ms, then the page stops
- * changing for 150 ms. An action that started nothing costs well under a tenth of a second. Returns a note when the page
- * was still busy after SETTLE_MAX_MS (the next step goes on anyway).
- */
-async function settle(page: Page, since: number): Promise<string> {
-  const end = since + SETTLE_MAX_MS;
-  // A request the action starts is under way within a frame or two.
-  await sleep(30);
-  for (;;) {
-    const s = stateOf(page);
-    const now = Date.now();
-    const waiting = [...(s.awaited ?? new Map<Request, number>()).values()].filter((t) => t >= since - 20 && now - t < SETTLE_STREAM_MS).length;
-    const started = (s.awaitedAt ?? 0) >= since - 20;
-    if (now > end) return `the page was still loading ${SETTLE_MAX_MS / 1000} s after the action; the next step went on (wait for a text or an element if it needs the result)`;
-    if (waiting || (started && now - (s.awaitedAt ?? 0) < 150)) { await sleep(30); continue; }
-    await domQuiet(page, 40, 150, Math.max(100, Math.min(1500, end - Date.now())));
-    // The page may have asked for more while it changed (a result that loads its details): wait for that too.
-    const after = stateOf(page);
-    if (!after.awaited || ![...after.awaited.values()].some((t) => t >= since - 20 && Date.now() - t < SETTLE_STREAM_MS)) return '';
-  }
+/** Sleep only until the next browser signal or the deadline (also covers long polls). */
+function nextNetworkEvent(page: Page, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      page.off('request', done);
+      page.off('requestfinished', done);
+      page.off('requestfailed', done);
+      page.off('close', done);
+      resolve();
+    }
+    page.on('request', done);
+    page.on('requestfinished', done);
+    page.on('requestfailed', done);
+    page.on('close', done);
+  });
 }
 
-/** Between two looks at the page while waiting for it to rest. */
-const QUIET_EVERY_MS = 15;
+/** A target already on screen before a click is not evidence that the new screen is ready. */
+async function upcomingTarget(page: Page, next?: Action): Promise<Locator | undefined> {
+  if (!next || next.within || next.ref || !['click', 'fill', 'select', 'check', 'uncheck', 'type'].includes(next.do)) return;
+  try {
+    const loc = liveLocator(page, next)?.loc;
+    if (loc && !(await loc.filter({ visible: true }).count())) return loc.first();
+  } catch { /* Invalid or restricted targets are diagnosed at their own step. */ }
+}
+
+/** Wait for real requests first. Overlap the network and DOM quiet windows instead of stacking three
+ * pauses. A new request during the DOM read starts another round, even if it already finished. */
+async function settle(page: Page, since: number, next?: Locator, form = false): Promise<string> {
+  const end = since + SETTLE_MAX_MS;
+  const s = stateOf(page);
+  for (;;) {
+    const now = Date.now();
+    if (page.isClosed() || domainProblem(page.url())) return '';
+    if (now >= end) return `the page was still loading ${SETTLE_MAX_MS / 1000} s after the action; the next step went on (wait for a text or an element if it needs the result)`;
+    let pendingUntil = 0;
+    for (const started of s.awaited?.values() ?? []) {
+      if (started >= since - 20) pendingUntil = Math.max(pendingUntil, started + SETTLE_STREAM_MS);
+    }
+    if (pendingUntil > now) {
+      await nextNetworkEvent(page, Math.min(end, pendingUntil) - now);
+      continue;
+    }
+    const before = s.activity;
+    if (next) {
+      // A new control may be drawn a few frames after the response. Probe on the server rather
+      // than letting Playwright back off for hundreds of milliseconds inside a background tab.
+      const until = Math.min(end, now + 500);
+      do {
+        if (page.isClosed() || domainProblem(page.url())) return '';
+        if (await next.isVisible().catch(() => false) && before === s.activity) return '';
+        if (before !== s.activity) break;
+        await sleep(WAIT_EVERY_MS);
+      } while (Date.now() < until);
+      if (before !== s.activity) continue;
+      // The real step still owns its error and timeout, including a custom checkbox fallback.
+      next = undefined;
+    }
+    const network = (s.awaitedAt ?? 0) >= since - 20;
+    const idle = network ? 65 : form ? 18 : 38;
+    await domQuiet(page, idle, network ? 100 : 80, Math.min(1500, end - now));
+    if (before === s.activity) return '';
+  }
+}
 
 /**
  * Resolves as soon as the page is visually settled: when nothing changed within `idle` ms, otherwise once the DOM has
@@ -1336,8 +1427,11 @@ export async function domQuiet(page: Page, idle = 25, quiet = 80, max = 1200) {
   const start = Date.now();
   try {
     await withDeadline(frame.evaluate(domWatchScript), 2000);
+    let checkAt = idle;
     for (;;) {
-      await sleep(QUIET_EVERY_MS);
+      // No need to sample the observer before the earliest possible end of this window.
+      const remaining = Math.min(checkAt, max) - (Date.now() - start);
+      if (remaining > 0) await sleep(remaining);
       const elapsed = Date.now() - start;
       const last = elapsed >= max;
       const s = await withDeadline(frame.evaluate(domAgeScript, last), 2000);
@@ -1345,6 +1439,7 @@ export async function domQuiet(page: Page, idle = 25, quiet = 80, max = 1200) {
         if (!last) frame.evaluate(domAgeScript, true).catch(() => {});
         return;
       }
+      checkAt = s.changed ? elapsed + Math.max(1, Math.ceil(quiet - s.age)) : idle;
     }
   } catch {
     // The page went to another document or does not answer: nothing left to wait for here.
@@ -1360,7 +1455,6 @@ export async function withNavigation<T>(page: Page, fn: () => Promise<T>): Promi
   page.on('request', onReq);
   try {
     const out = await fn();
-    await sleep(25);
     if (navigated) await page.waitForLoadState('domcontentloaded', { timeout: 20000 }).catch(() => {});
     return out;
   } finally {
@@ -1425,14 +1519,17 @@ export async function snapshot(page: Page, opts: { max?: number; text?: number; 
     .filter(({ frame, index }) => !frame.isDetached() && (index === 0 || readableFrame(frame))).slice(0, 6);
   // Frames are read in parallel: one round trip instead of one per frame.
   const silent: string[] = [];
-  const reads = await Promise.all(frames.map(({ frame, index }) => withDeadline(frame.evaluate(snapshotScript, {
+  const last = lastSeen.get(page);
+  // The first snapshot and small pages don't pay for an extra handle.
+  const reuse = last?.url === page.url() && last.lines.length >= 40;
+  const reads = await Promise.all(frames.map(({ frame, index }) => withDeadline(readFrame(frame, {
     max: index === 0 ? opts.max ?? SNAP_MAX : 40,
     text: index === 0 ? opts.text ?? SNAP_TEXT : 0,
     prefix: index === 0 ? '' : `f${index}:`,
     within: opts.within,
     // A secret Rocketwright put in this page: no field shows its value, even one the site re-rendered.
     hideValues: !!stateOf(page).secretFilled,
-  }), index === 0 ? PAGE_READ_MS : FRAME_READ_MS).catch((e) => {
+  }, reuse && index === 0), index === 0 ? PAGE_READ_MS : FRAME_READ_MS).catch((e) => {
     if (e instanceof DeadlineError) silent.push(index === 0 ? 'page' : `frame ${index} (${maskUrl(frame.url()).slice(0, 80)})`);
     return null;
   })));
@@ -1742,16 +1839,13 @@ const DOWNLOAD_WORDS = /t[ée]l[ée]charg|download|pdf|facture|invoice|re[çc]u|
 /** The element of a row that downloads its file: the one named like a download, else the row's only link or button. */
 async function downloadButtonIn(row: Locator): Promise<Locator | string> {
   const all = row.locator('a[href], button, [role="button"]');
-  const count = await all.count();
-  if (!count) return 'no link or button in it';
-  const named: number[] = [];
-  for (let i = 0; i < count; i++) {
-    const words = await all.nth(i).evaluate((el) => [el.textContent, el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('href'), el.getAttribute('download')].join(' '), undefined, { timeout: 2000 }).catch(() => '');
-    if (DOWNLOAD_WORDS.test(words)) named.push(i);
-  }
-  if (named.length) return all.nth(named[0]!);
-  if (count === 1) return all.first();
-  return `${count} links or buttons and none named like a download: give selector, the one to click inside each row`;
+  const names = await all.evaluateAll((els) => els.map((el) =>
+    [el.textContent, el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('href'), el.getAttribute('download')].join(' ')));
+  if (!names.length) return 'no link or button in it';
+  const named = names.findIndex((words) => DOWNLOAD_WORDS.test(words));
+  if (named >= 0) return all.nth(named);
+  if (names.length === 1) return all.first();
+  return `${names.length} links or buttons and none named like a download: give selector, the one to click inside each row`;
 }
 
 /**
@@ -2040,13 +2134,33 @@ export async function performOn(page: Page, loc: Locator, a: Step, vars?: Record
 
 export const PAGE_ACTIONS = new Set<ActionKind>(['goto', 'back', 'wait', 'scroll', 'eval', 'request', 'mouse', 'dialog', 'resize']);
 
+/** Wheel input returns before the compositor scrolls. Listen before sending it, including for nested scrollers.
+ * At a scroll boundary there is no event: keep a bounded fallback, timed outside the background tab. */
+async function scrollBy(page: Page, y: number) {
+  const watch = await page.evaluateHandle(() => {
+    const controller = new AbortController();
+    const done = new Promise<void>((resolve) => {
+      document.addEventListener('scrollend', () => resolve(), { capture: true, once: true, signal: controller.signal });
+      controller.signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    return { controller, done };
+  });
+  try {
+    await page.mouse.wheel(0, y);
+    await withDeadline(watch.evaluate((w) => w.done), 120).catch(() => {});
+  } finally {
+    await watch.evaluate((w) => w.controller.abort()).catch(() => {});
+    await watch.dispose().catch(() => {});
+  }
+}
+
 /** Performs an action that needs no element. Returns a value for eval/request. */
 export async function performPage(page: Page, a: Step, vars?: Record<string, string>): Promise<unknown> {
   switch (a.do) {
     case 'goto': await gotoFast(page, fillVars(a.url, vars)!); return undefined;
     case 'back': await page.goBack({ waitUntil: 'domcontentloaded' }); return undefined;
     case 'press': await withNavigation(page, () => page.keyboard.press(a.key || 'Enter')); return undefined;
-    case 'scroll': await page.mouse.wheel(0, a.y ?? 800); await sleep(120); return undefined;
+    case 'scroll': await scrollBy(page, a.y ?? 800); return undefined;
     case 'mouse': {
       if (typeof a.x !== 'number' || typeof a.y !== 'number') throw new Error('mouse needs x and y (CSS pixels of the viewport, as in fl_screenshot).');
       await withNavigation(page, () => page.mouse.click(a.x!, a.y!, { clickCount: a.count ?? 1 }));
@@ -2087,12 +2201,14 @@ export async function performPage(page: Page, a: Step, vars?: Record<string, str
       else if (a.network) {
         // Half a second with no request waiting, counted from now: a click just before has had time to start its own.
         const end = Date.now() + timeout;
-        await sleep(100);
+        const start = Date.now();
         for (;;) {
           const s = stateOf(page);
-          if (!s.inflight && Date.now() - (s.netAt || 0) >= 500) break;
-          if (Date.now() > end) throw new Error(`the page still had ${s.inflight || 0} request(s) waiting after ${timeout} ms`);
-          await sleep(100);
+          const now = Date.now();
+          const quietAt = Math.max(start, s.netAt ?? 0) + 500;
+          if (!s.inflight && now >= quietAt) break;
+          if (page.isClosed() || now >= end) throw new Error(`the page still had ${s.inflight || 0} request(s) waiting after ${timeout} ms`);
+          await nextNetworkEvent(page, (s.inflight ? end : Math.min(end, quietAt)) - now);
         }
       }
       else await sleep(a.ms || 1000);
@@ -2136,25 +2252,24 @@ export async function performPage(page: Page, a: Step, vars?: Record<string, str
 }
 
 /**
- * Waits until an element is visible, hidden, attached or detached, looked at every 20 ms from here: Playwright's own
+ * Waits until an element is visible, hidden, attached or detached, looked at every 10 ms from here: Playwright's own
  * waitFor takes about 300 ms to notice an element in a tab driven through the extension. Fails with Playwright's words
  * ("Timeout N ms exceeded"), which fl_act explains.
  */
 async function waitForState(page: Page, loc: Locator, state: 'visible' | 'hidden' | 'attached' | 'detached', timeout: number): Promise<void> {
   const end = Date.now() + timeout;
   for (;;) {
+    assertAllowed(page.url());
     try {
-      const ok = state === 'visible' ? await loc.isVisible()
-        : state === 'hidden' ? !(await loc.isVisible())
-        : state === 'attached' ? (await loc.count()) > 0
-        : (await loc.count()) === 0;
-      if (ok) return;
+      const check = state === 'visible' || state === 'hidden' ? loc.isVisible() : loc.count().then((n) => n > 0);
+      const present = await withDeadline(check, Math.max(1, end - Date.now()));
+      if (present === (state === 'visible' || state === 'attached')) return;
     } catch (e) {
       if (page.isClosed()) throw e;
       // Between two documents: look again.
     }
     if (Date.now() >= end) throw new Error(`Timeout ${timeout}ms exceeded while waiting for the element to be ${state}.`);
-    await sleep(WAIT_JS_EVERY_MS);
+    await sleep(Math.min(WAIT_EVERY_MS, end - Date.now()));
   }
 }
 
@@ -2164,12 +2279,12 @@ function asCall(body: string): string {
   return compiles(`(async () => (${expression}\n))`) ? `(async () => (${expression}\n))()` : `(async () => { ${body}\n})()`;
 }
 
-/** Between two checks of a wait js. Checked from here and not by a timer in the page: Chrome slows the timers and
+/** Between two checks of a wait. Checked from here and not by a timer in the page: Chrome slows the timers and
  * the animation frames of a tab the user is not looking at down to one per second, which would delay the next step. */
-const WAIT_JS_EVERY_MS = 20;
+const WAIT_EVERY_MS = 10;
 
 /**
- * Waits until a JavaScript condition holds in the page (or a frame), checked about every 20 ms: the next step starts
+ * Waits until a JavaScript condition holds in the page (or a frame), checked about every 10 ms: the next step starts
  * within a few milliseconds of the moment it holds. An error while checking (the element read is not drawn yet, the
  * page is between two documents) counts as not yet. Answers the condition's value (true for an element).
  */
@@ -2178,9 +2293,11 @@ async function waitForJs(page: Page, body: string, timeout: number, frameName?: 
   const end = Date.now() + timeout;
   let last = '';
   for (;;) {
+    assertAllowed(page.url());
+    assertNoSecret(page, 'Running JavaScript');
     try {
       const frame = frameName ? frameOf(page, frameName) : page.mainFrame();
-      const v = await frame.evaluate(code);
+      const v = await withDeadline(frame.evaluate(code), Math.max(1, end - Date.now()));
       if (v) return v;
       last = '';
     } catch (e) {
@@ -2188,7 +2305,7 @@ async function waitForJs(page: Page, body: string, timeout: number, frameName?: 
       last = (e as Error).message.split('\n')[0]!;
     }
     if (Date.now() >= end) throw new Error(`the condition was still false after ${timeout} ms${last ? ` (last error: ${last})` : ''}`);
-    await sleep(WAIT_JS_EVERY_MS);
+    await sleep(Math.min(WAIT_EVERY_MS, end - Date.now()));
   }
 }
 
@@ -2214,28 +2331,29 @@ const DIALOGS = 'dialog[open], [role=dialog], [role=alertdialog], [aria-modal=tr
 async function closestTo(matches: Locator, within: string): Promise<Locator> {
   // Only what the user can see: a hidden dialog's button is never the closest one.
   const all = matches.filter({ visible: true });
-  const count = Math.min(await all.count(), 60);
-  if (!count) throw new Error('No element matches that target.');
   const wanted = within.trim().toLowerCase();
-  const distances: number[] = [];
-  for (let i = 0; i < count; i++) {
-    distances.push(await all.nth(i).evaluate((el, { wanted, dialogs }) => {
-      if (wanted === 'dialog') {
-        const open = [...document.querySelectorAll(dialogs)].filter((d) => (d as HTMLElement).offsetParent !== null || getComputedStyle(d).position === 'fixed');
-        const modal = (d: Element) => d.getAttribute('aria-modal') === 'true' || (() => { try { return d.matches(':modal'); } catch { return false; } })();
-        const top = open.filter(modal).at(-1) || open.at(-1);
-        return top && top.contains(el) ? 0 : -1;
-      }
+  // Read a single version of the list and only compute shared ancestors' text once.
+  const distances = await all.evaluateAll((elements, { wanted, dialogs }) => {
+    if (wanted === 'dialog') {
+      const open = [...document.querySelectorAll(dialogs)].filter((d) => (d as HTMLElement).offsetParent !== null || getComputedStyle(d).position === 'fixed');
+      const modal = (d: Element) => d.getAttribute('aria-modal') === 'true' || (() => { try { return d.matches(':modal'); } catch { return false; } })();
+      const top = open.filter(modal).at(-1) || open.at(-1);
+      return elements.map((el) => top && top.contains(el) ? 0 : -1);
+    }
+    const seen = new Map<Element, boolean>();
+    return elements.map((el) => {
       let steps = 0;
       for (let node: Element | null = el; node; node = node.parentElement, steps++) {
-        if (((node as HTMLElement).innerText || '').toLowerCase().includes(wanted)) return steps;
+        if (!seen.has(node)) seen.set(node, ((node as HTMLElement).innerText || '').toLowerCase().includes(wanted));
+        if (seen.get(node)) return steps;
       }
       return -1;
-    }, { wanted, dialogs: DIALOGS }, { timeout: 3000 }).catch(() => -1));
-  }
+    });
+  }, { wanted, dialogs: DIALOGS });
+  if (!distances.length) throw new Error('No element matches that target.');
   const found = distances.filter((d) => d >= 0);
   if (!found.length) throw new Error(wanted === 'dialog' ? 'No match inside an open dialog.' : `No match near the text "${within}".`);
-  const best = Math.min(...found);
+  const best = found.reduce((a, b) => Math.min(a, b));
   const ties = distances.flatMap((d, i) => (d === best ? [i] : []));
   if (ties.length > 1 && wanted !== 'dialog') throw new Error(`${ties.length} matches are as close to "${within}": give a longer text, or a ref from the snapshot.`);
   return all.nth(ties[0]!);
@@ -2246,6 +2364,33 @@ const isFixedPause = (a: Action) => !a.js && !a.ref && !a.selector && !a.role &&
 
 const needsElement = (a: Action) =>
   !PAGE_ACTIONS.has(a.do) && !(a.do === 'press' && !a.ref && !a.selector && !a.role && !a.text && !a.label && !a.placeholder);
+
+/** Plan a run of ordinary fields with one read, without sending values or caching element handles.
+ * Only adjacent fields of the same live form qualify for a shorter idle window. Playwright still
+ * resolves each target and dispatches real events, including when a framework replaces the input. */
+async function formRun(page: Page, actions: Action[], start: number): Promise<number> {
+  const selectors: string[] = [];
+  for (let i = start; i < actions.length && selectors.length < 100; i++) {
+    const a = actions[i]!;
+    if (!['fill', 'select', 'check', 'uncheck'].includes(a.do) || a.within || a.frame || a.ref || !a.selector ||
+        a.selector.includes('>>') || a.settle === true) break;
+    selectors.push(a.selector);
+  }
+  if (selectors.length < 2) return start;
+  const length = await page.evaluate((selectors) => {
+    let form: HTMLFormElement | null = null;
+    for (let i = 0; i < selectors.length; i++) {
+      const found = document.querySelectorAll(selectors[i]!);
+      const el = found[0];
+      if (found.length !== 1 || !(el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement)
+          || !el.form || (form && form !== el.form) || el.disabled || !el.getClientRects().length
+          || el.hasAttribute('onchange') || el.hasAttribute('oninput') || el.hasAttribute('onclick')) return i;
+      form = el.form;
+    }
+    return selectors.length;
+  }, selectors).catch(() => 0);
+  return start + length - 1;
+}
 
 /** Batched live actions: one round trip for a whole sequence, then one fresh snapshot. */
 export async function act(page: Page, actions: Action[], opts: { snapshot?: boolean; max?: number; text?: number; diff?: boolean; within?: string } = {}) {
@@ -2259,8 +2404,11 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
   const knownDownloads = touches && stateOf(page).viaExtension
     ? await browserDownloads(stateOf(page).browser, undefined, 50).then((l) => new Set(l.map((d) => d.id)), () => null)
     : null;
+  let formEnd = -1;
+  let settled = false;
   for (let i = 0; i < actions.length; i++) {
     const a = actions[i]!;
+    settled = false;
     recorder.beginAction(page);
     let acted: Locator | undefined;
     try {
@@ -2279,7 +2427,12 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
       const settleAfter = changesPage(a) && actions[i + 1]?.do !== 'wait';
       if (!needsElement(a)) {
         const v = await performPage(page, a);
-        if (settleAfter) { const busy = await settle(page, since); if (busy) notes.push(`#${i} note: ${busy}`); }
+        if (settleAfter) {
+          const busy = await settle(page, since);
+          if (busy) notes.push(`#${i} note: ${busy}`);
+          settled = !busy;
+        }
+        if (a.do === 'wait' && !isFixedPause(a)) settled = true;
         recorder.addStep(page, { ...a, ref: undefined } as Step);
         if (a.do === 'wait' && isFixedPause(a)) notes.push(`#${i} note: fixed pause of ${a.ms || 1000} ms. Next time wait for what is needed ({do:"wait", text | selector | js}): it goes on the moment it is there.`);
         if (recorder.active && a.do === 'wait' && a.ref) notes.push(`#${i} note: a wait on a ref is replayed as a plain pause; wait on a selector, role or text to keep it in the flow.`);
@@ -2301,7 +2454,9 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
         loc = again;
         acted = loc;
       }
-      const target = await loc.evaluate(describeScript, undefined, { timeout: 3000 }).catch(() => undefined);
+      const target = recorder.active || a.ref
+        ? await loc.evaluate(describeScript, undefined, { timeout: 3000 }).catch(() => undefined)
+        : undefined;
       if (target) {
         if (live.frame !== page.mainFrame()) target.frameUrl = live.frame.url().split('?')[0];
         if (a.ref) seen.set(a.ref, target);
@@ -2313,20 +2468,34 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
         const to = liveLocator(page, { do: 'click', ref: a.toRef, selector: a.toSelector, text: a.toText } as Action);
         if (!to) throw new Error('drag needs where to drop: toRef, toSelector or toText.');
         dest = to.loc.first();
-        destTarget = await dest.evaluate(describeScript, undefined, { timeout: 3000 }).catch(() => undefined);
+        if (recorder.active) destTarget = await dest.evaluate(describeScript, undefined, { timeout: 3000 }).catch(() => undefined);
         if (destTarget && to.frame !== page.mainFrame()) destTarget.frameUrl = to.frame.url().split('?')[0];
       }
+      if (settleAfter && i > formEnd && ['select', 'check', 'uncheck'].includes(a.do)) formEnd = await formRun(page, actions, i);
+      const inForm = i < formEnd;
+      const next = settleAfter && !inForm && a.settle !== true ? await upcomingTarget(page, actions[i + 1]) : undefined;
       // A link that opens another tab: the new tab is waited for, so this answer already names it.
       const opensTab = (a.do === 'click' || a.do === 'dblclick') && await loc.evaluate((el) => {
         const link = el.closest('a[href]');
         const target = (link?.getAttribute('target') || '').toLowerCase();
         return !!link && !!target && !['_self', '_parent', '_top'].includes(target);
       }, undefined, { timeout: 2000 }).catch(() => false);
+      assertAllowed(page.url());
       const popup = opensTab ? page.waitForEvent('popup', { timeout: 5000 }).catch(() => null) : null;
+      const activity = stateOf(page).activity;
       const r = await performOn(page, loc, a, undefined, dest);
       const opened = popup ? await popup : null;
       if (opened) await opened.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
-      if (settleAfter) { const busy = await settle(page, since); if (busy) notes.push(`#${i} note: ${busy}`); }
+      // Plain fills need no idle window. A field that actually starts loading data is different:
+      // its response may replace the next field, even when it is already visible.
+      const loadingField = (a.do === 'fill' || a.do === 'type') && a.settle !== false &&
+        actions[i + 1]?.do !== 'wait' && stateOf(page).activity !== activity;
+      if (settleAfter || loadingField) {
+        const busy = await settle(page, since, next, inForm);
+        if (busy) notes.push(`#${i} note: ${busy}`);
+        settled = !busy;
+        if ((stateOf(page).awaitedAt ?? 0) >= since) formEnd = -1;
+      }
       if (recorder.active && target) {
         const warn = recorder.addElementStep(page, a, target, destTarget);
         if (warn) notes.push(`#${i} ${warn}`);
@@ -2355,7 +2524,7 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
   const away = domainProblem(page.url());
   if (away) return [...notes, `Blocked: the tab went to another site, nothing was read from it. ${away} Close it with fl_close.`].join('\n');
   if (opts.snapshot === false) return [...notes, ...pageNotes(page), `URL: ${page.url()}`].join('\n');
-  await domQuiet(page);
+  if (!settled) await domQuiet(page);
   // Another page: a short list. The same page: the length it was last listed at, so that a difference can be told.
   const prev = lastSeen.get(page);
   const max = opts.max ?? (page.url() !== startUrl ? SNAP_AFTER_NAV : prev?.url === page.url() ? prev.max : undefined);
