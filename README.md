@@ -583,7 +583,7 @@ test('the login form is read as a login form', async (t) => {
 ```
 
 ```bash
-npx rocketwright install-browser   # once, downloads the Chromium of the test browser
+npx rocketwright install-browser   # once, downloads the Chromium of the test browser (add --with-deps on a Linux CI runner)
 npx rocketwright test tests/*.test.mjs
 ```
 

@@ -37,7 +37,7 @@ if (flag('help')) {
   rocketwright --http          MCP over HTTP (default 127.0.0.1:8931, path /mcp)
   rocketwright --relay         shared extension relay (started by Rocketwright itself when needed)
   rocketwright test <files>    run a project's test files (they import rocketwright/testing), exit code 1 on a failure
-  rocketwright install-browser download the Chromium of the test browser (once, e.g. in CI)
+  rocketwright install-browser download the Chromium of the test browser (once; --with-deps also installs its Linux libraries, for CI)
   rocketwright show-trace <f>  open a trace saved by fl_trace
   rocketwright --separate-profile <brand> "<profile>"   move a copy of a browser profile into an instance of its own
                             (macOS): the "is debugging this browser" bar then stays in its windows
@@ -55,7 +55,7 @@ Environment: ROCKETWRIGHT_MODE=attach|launch|extension, ROCKETWRIGHT_RELAY_PORT,
 if (args[0] === 'install-browser') {
   try {
     const { installBrowser } = await import('./test-browser.js');
-    await installBrowser();
+    await installBrowser({ withDeps: args.includes('--with-deps') });
     process.exit(0);
   } catch (e) {
     console.error((e as Error).message);

@@ -38,9 +38,12 @@ async function engineCommand(args: string[]): Promise<number | null> {
   return new Promise<number | null>((done, failed) => { child.once('exit', done); child.once('error', failed); });
 }
 
-/** Downloads the Chromium build this Rocketwright drives (about 150 MB, once per version), for the test browser and CI. */
-export async function installBrowser(): Promise<void> {
-  const code = await engineCommand(['install', 'chromium']);
+/**
+ * Downloads the Chromium build this Rocketwright drives (about 150 MB, once per version), for the test browser and CI.
+ * withDeps: also installs the system libraries it needs (Linux CI images, with sudo).
+ */
+export async function installBrowser(o: { withDeps?: boolean } = {}): Promise<void> {
+  const code = await engineCommand(['install', ...(o.withDeps ? ['--with-deps'] : []), 'chromium']);
   if (code !== 0) throw new Error(`The Chromium download failed (exit code ${code}).`);
 }
 
