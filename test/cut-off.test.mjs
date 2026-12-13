@@ -1,4 +1,4 @@
-// A tab closed in the browser while an action runs in it: the answer says so, in place of Playwright's "Target page,
+// A tab closed in the browser while an action runs in it: the answer says so, in place of the engine's "Target page,
 // context or browser has been closed", and relay.log keeps a line of it.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';

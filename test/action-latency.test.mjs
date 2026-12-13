@@ -62,7 +62,7 @@ test('a visible button on the old screen does not release the next click, includ
   assert.match(answer, /eval -> \["new"\]/);
 });
 
-test('a newly revealed target is still subject to Playwright actionability checks', async (t) => {
+test('a newly revealed target is still subject to the engine actionability checks', async (t) => {
   const answer = await run(t, `
     document.body.innerHTML = '<button id="start">Start</button><input hidden disabled>';
     document.querySelector('button').onclick = () => {

@@ -63,7 +63,7 @@ export async function resetEmulation(page: Page) {
     send('Emulation.setEmulatedMedia', { media: '', features: [] }),
     send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }),
   ]));
-  // Playwright keeps its own screen size on the dedicated browser's tabs: put it back after the device one.
+  // The engine keeps its own screen size on the dedicated browser's tabs: put it back after the device one.
   const size = page.viewportSize();
   if (size) await page.setViewportSize({ width: size.width + 1, height: size.height }).then(() => page.setViewportSize(size)).catch(() => {});
   emulated.delete(page);

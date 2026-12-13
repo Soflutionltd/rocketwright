@@ -14,7 +14,7 @@
   <text x="32" y="76" font-size="13.5" fill="#8B95A7">Fill a field, tick a box, change page, click a client-rendered button that calls an API, wait for the result.</text>
   <text x="32" y="95" font-size="13.5" fill="#8B95A7">Tool-side wall time. Every extra tool call also costs one LLM turn, which is not included here.</text>
   
-  <text x="284" y="134" text-anchor="end" class="lbl">Playwright MCP (1 action / call)</text>
+  <text x="284" y="134" text-anchor="end" class="lbl">Microsoft browser MCP (1 action / call)</text>
   <text x="284" y="152" text-anchor="end" class="sub">7 tool calls (model turns)</text>
   <rect x="300" y="120" width="470.0" height="30" rx="7" fill="#8B95A7" opacity="0.85"/>
   <text x="780" y="141" class="val">2,379 ms<tspan class="gain"></tspan></text>

@@ -193,7 +193,7 @@ test('a trace of the dedicated browser and a video of a tab are saved where the 
   await mcp.call('fl_act', { tab, actions: [{ do: 'click', role: 'button', name: 'Delete', within: 'beta-token' }, { do: 'wait', ms: 600 }], snapshot: false });
   const traced = await mcp.call('fl_trace', { tab, action: 'stop' });
   const zip = /Trace saved: (.*\.zip) \(/.exec(traced)[1];
-  assert.match(traced, /npx playwright show-trace/);
+  assert.match(traced, /rocketwright show-trace "/);
   // Actions and pictures, never a copy of the page or its network.
   const files = zipEntries(zip);
   assert.ok(files.get('trace.trace').includes('"type":"before"'));
@@ -216,7 +216,7 @@ test('a trace of the dedicated browser and a video of a tab are saved where the 
   assert.match(await mcp.call('fl_close', { tab }), /Tab t\d+ closed\. Video saved: .*\.webm.* Trace saved: .*until-close.*\.zip/);
 });
 
-test('a recorded flow exported as a Playwright Test file, variables from the environment', async () => {
+test('a recorded flow exported as an end-to-end test file, variables from the environment', async () => {
   await mcp.call('fl_record_start', { name: 'export-me', description: 'Delete a token' });
   const tab = tabOf(await mcp.call('fl_open', { url: site.url + '/rows' }));
   await mcp.call('fl_act', { tab, actions: [

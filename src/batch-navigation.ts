@@ -5,7 +5,7 @@ import { assertAllowed, domainProblem } from './domains.js';
 import { assertNoSecret, performPage, withDeadline } from './engine.js';
 import { maskUrl, redact } from './secrets.js';
 
-// A CSS selector, never a chain of Playwright engines or a step into another frame.
+// A CSS selector, never a chain of the engine engines or a step into another frame.
 const selector = z.string().trim().min(1).max(500).refine((css) => !css.includes('>>'), 'Give one CSS selector.');
 const waitOptions = {
   state: z.enum(['visible', 'hidden', 'attached', 'detached']).optional(),

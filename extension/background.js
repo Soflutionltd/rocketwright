@@ -941,7 +941,7 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(async (d) => {
   if (host && hostAllowed(host, (await adoptSettings()).neverAdopt)) return;
   try {
     const targetInfo = await attach(d.tabId);
-    // Playwright names the opener from this: the new tab is then reported as a popup of the page that opened it.
+    // The engine names the opener from this: the new tab is then reported as a popup of the page that opened it.
     if (!targetInfo.openerId) targetInfo.openerId = (await chrome.debugger.getTargets()).find((t) => t.tabId === d.sourceTabId)?.id;
     send({ type: 'opened', tabId: d.tabId, openerTabId: d.sourceTabId, targetInfo });
   } catch { /* closed at once, or a page that cannot be driven */ }

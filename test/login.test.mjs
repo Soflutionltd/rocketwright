@@ -23,7 +23,7 @@ after(() => site.server.close());
 
 describe('1Password CLI source', () => {
   let mcp, env;
-  // A temporary folder of its own: the test sees every working copy Playwright leaves there.
+  // A temporary folder of its own: the test sees every working copy the engine leaves there.
   const work = mkdtempSync(join(tmpdir(), 'rocketwright-work-'));
   before(async () => { env = testEnv({ ROCKETWRIGHT_PASSWORDS: `1password:${bin('fake-op.mjs')}`, TMPDIR: work }); mcp = await connect(env); });
   after(() => mcp.client.close());
@@ -96,7 +96,7 @@ describe('1Password CLI source', () => {
     await new Promise((r) => setTimeout(r, 500));
     const left = existsSync(env.ROCKETWRIGHT_DOWNLOADS) ? readdirSync(env.ROCKETWRIGHT_DOWNLOADS).filter((f) => /with-login/.test(f)) : [];
     assert.deepEqual(left, []);
-    // Nor in Playwright's own working folders, where it keeps a copy until the browser closes: no trace file, picture
+    // Nor in the engine's own working folders, where it keeps a copy until the browser closes: no trace file, picture
     // or video is left there.
     const copies = readdirSync(work).filter((d) => /^playwright-(artifacts|tracing)-/.test(d))
       .flatMap((d) => readdirSync(join(work, d), { recursive: true }).map((f) => join(work, d, String(f))))
@@ -302,7 +302,7 @@ test('ROCKETWRIGHT_PASSWORDS=off removes fl_login', async () => {
 const chromeBin = chromium.executablePath();
 test('browser source: the browser\'s own saved password, confirmed by a real click', { skip: !existsSync(chromeBin) && 'Chromium not installed' }, async () => {
   const profile = mkdtempSync(join(tmpdir(), 'rocketwright-pm-'));
-  // Linux CI runners forbid the unprivileged user namespaces Chrome's sandbox needs (Playwright passes the same flag).
+  // Linux CI runners forbid the unprivileged user namespaces Chrome's sandbox needs (the engine passes the same flag).
   const chrome = spawn(chromeBin, ['--headless=new', '--use-mock-keychain', '--password-store=basic', '--remote-debugging-port=0',
     ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
     `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' });

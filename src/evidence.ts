@@ -1,8 +1,8 @@
-// fl_trace and fl_video: what the agent did, kept for a human. A trace is Playwright's own file (every action with a
-// picture before and after), opened with `npx playwright show-trace`. A video films one tab.
+// fl_trace and fl_video: what the agent did, kept for a human. A trace is the engine's own file (every action with a
+// picture before and after), opened with `rocketwright show-trace`. A video films one tab.
 // Both are dropped, files and all, before Rocketwright fills a password, a code or a secret where they record, or as soon
 // as a secret shows there: the file would hold it. A trace never keeps page copies or the network log: they hold the
-// browser's cookies and whatever the user types by hand. Playwright writes its own working copy of each in a
+// browser's cookies and whatever the user types by hand. the engine writes its own working copy of each in a
 // temporary folder until the browser closes: Rocketwright deletes it as soon as the recording ends, kept or dropped,
 // since an agent with a shell could read it there.
 import { randomUUID } from 'node:crypto';
@@ -34,7 +34,7 @@ interface Recording {
 
 const traces = new Map<BrowserContext, Recording>();
 const videos = new Map<Page, Recording>();
-/** Playwright's own name for a trace's working copy; a video's on-screen pointer. */
+/** The engine's own name for a trace's working copy; a video's on-screen pointer. */
 const traceNames = new WeakMap<Recording, string>();
 const pointers = new WeakMap<Recording, { dispose: () => Promise<void> }>();
 /** What a recording that ended by itself (time limit, last tab released) said, for the next stop. */
@@ -64,7 +64,7 @@ function fileFor(base: string, ext: string): string {
 
 const removeFile = (file: string) => { try { unlinkSync(file); } catch { /* never written */ } };
 
-/** Playwright's temporary folders (its in-process driver writes them under this process's temp folder). */
+/** The engine's temporary folders (its in-process driver writes them under this process's temp folder). */
 function workDirs(): string[] {
   try {
     return readdirSync(tmpdir()).filter((d) => /^playwright-(artifacts|tracing)-/.test(d)).map((d) => join(tmpdir(), d));
@@ -73,7 +73,7 @@ function workDirs(): string[] {
   }
 }
 
-/** Deletes Playwright's working copy of a trace: its files and the pictures it gathered. */
+/** Deletes the engine's working copy of a trace: its files and the pictures it gathered. */
 function removeTraceWork(name: string) {
   for (const dir of workDirs()) {
     let files: string[];
@@ -85,7 +85,7 @@ function removeTraceWork(name: string) {
   }
 }
 
-/** Deletes Playwright's working copy of a saved video: the file in its folders with the very same bytes. */
+/** Deletes the engine's working copy of a saved video: the file in its folders with the very same bytes. */
 function removeVideoWork(saved: string) {
   let bytes: Buffer;
   try { bytes = readFileSync(saved); } catch { return; }
@@ -168,7 +168,7 @@ function saveTrace(ctx: BrowserContext, rec: Recording): Promise<string> {
       return `Trace ${held ? 'deleted: it held a password, code or secret Rocketwright masks' : DROPPED}.`;
     }
     const s = Math.round((Date.now() - rec.started) / 1000);
-    return `Trace saved: ${rec.file} (${s} s). The user opens it with: npx playwright show-trace "${rec.file}" (or by dropping it on trace.playwright.dev, which reads it locally).`;
+    return `Trace saved: ${rec.file} (${s} s). The user opens it with: rocketwright show-trace "${rec.file}".`;
   })().finally(() => {
     rec.unwatch?.();
     if (traces.get(ctx) === rec) traces.delete(ctx);
@@ -321,7 +321,7 @@ export async function video(page: Page, action: 'start' | 'stop', o: { name?: st
     void saveVideo(page, own).then((said) => endedVideos.set(page, `The video stopped by itself after ${MAX_MS / 60_000} minutes. ${said}`), () => {});
   }, MAX_MS);
   own.timer.unref();
-  // Closed by the site or the user: Playwright saves what it has, and its working copy goes.
+  // Closed by the site or the user: the engine saves what it has, and its working copy goes.
   page.once('close', () => {
     if (videos.get(page) !== own) return;
     videos.delete(page);

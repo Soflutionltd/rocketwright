@@ -4,28 +4,28 @@
   "node": "v25.0.0",
   "results": [
     {
-      "tool": "Playwright MCP 0.0.86",
+      "tool": "Microsoft's browser MCP 0.0.86",
       "task": "Sign in (password manager + code)",
       "medianMs": 1100,
       "calls": 4,
       "success": "5/5"
     },
     {
-      "tool": "Playwright MCP 0.0.86",
+      "tool": "Microsoft's browser MCP 0.0.86",
       "task": "GitHub-style token",
       "medianMs": 1668,
       "calls": 5,
       "success": "5/5"
     },
     {
-      "tool": "Playwright MCP 0.0.86",
+      "tool": "Microsoft's browser MCP 0.0.86",
       "task": "Cloudflare-style token",
       "medianMs": 2682,
       "calls": 7,
       "success": "5/5"
     },
     {
-      "tool": "Playwright MCP 0.0.86",
+      "tool": "Microsoft's browser MCP 0.0.86",
       "task": "30-field form",
       "medianMs": 1300,
       "calls": 4,

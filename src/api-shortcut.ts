@@ -164,7 +164,7 @@ export function findShortcut(input: {
     answersJson: !!call.responseType?.includes('json'),
   };
   const type = (call.requestType || '').split(';')[0]!.trim().toLowerCase();
-  // A body Playwright could not read (file, binary) would be replayed empty.
+  // A body the engine could not read (file, binary) would be replayed empty.
   if (call.postData === undefined && type) return { reason: `its body (${type}) could not be read` };
   if (call.postData !== undefined) {
     if (call.postData.length >= BODY_LIMIT) return { reason: 'its body is too long to be recorded whole' };

@@ -1,6 +1,6 @@
 // Recent Chrome builds expose their own UI (toolbar, omnibox popup) as CDP targets of type "browser_ui".
-// Playwright waits forever for those to initialise, so connectOverCDP never resolves. This local proxy sits
-// between Playwright and Chrome and hides them: it detaches from them as soon as Chrome auto-attaches, and
+// The engine waits forever for those to initialise, so connectOverCDP never resolves. This local proxy sits
+// between the engine and Chrome and hides them: it detaches from them as soon as Chrome auto-attaches, and
 // drops every message about them. Everything else passes through untouched.
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';

@@ -3,8 +3,8 @@
 //
 //   Rocketwright A ──/client──┐                          ┌──/extension── Brave "IdéeKdo"  (chrome.debugger)
 //   Rocketwright B ──/client──┼──▶ relay daemon ◀───────┼──/extension── Brave "Perso"
-//   Playwright A ──/cdp/<secret>─┘ (one view per       └──/extension── Chrome
-//   Playwright B ──/cdp/<secret>─┘  client and browser)
+//   Driver A ──────/cdp/<secret>─┘ (one view per       └──/extension── Chrome
+//   Driver B ──────/cdp/<secret>─┘  client and browser)
 //
 // Each Rocketwright process is a client: it gets its own private CDP endpoint per browser, and only sees the
 // tabs it opened, or a tab the user shared from the extension and it claimed (fl_adopt). The daemon does
@@ -61,8 +61,8 @@ interface Hello {
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
 
-// Browser-level sessions (Playwright opens one per Target.attachToBrowserTarget, several at once when tabs
-// open in parallel): each gets its own id, or answers meant for one reach another and Playwright aborts.
+// Browser-level sessions (the engine opens one per Target.attachToBrowserTarget, several at once when tabs
+// open in parallel): each gets its own id, or answers meant for one reach another and the engine aborts.
 const BROWSER_SESSION = 'rocketwright-browser';
 let browserSessions = 0;
 const isBrowserSession = (sessionId: string | undefined) => !sessionId || sessionId === BROWSER_SESSION || sessionId.startsWith(BROWSER_SESSION + '-');
@@ -495,7 +495,7 @@ class ExtensionBridge {
     }
     const event = { method, params, sessionId: childSession || tab.sessionId };
     // chrome.debugger answers commands asynchronously, so the execution contexts Runtime.enable reports can
-    // arrive before the frame tree asked for just before it. Playwright then ignores them as belonging to
+    // arrive before the frame tree asked for just before it. the engine then ignores them as belonging to
     // unknown frames and waits forever for a context: hold the tab's events until the frame tree is answered.
     if (tab.frameTreesPending) (tab.heldEvents ??= []).push(event);
     else this.toView(tab.owner, event);
@@ -662,12 +662,12 @@ class ExtensionBridge {
     return view;
   }
 
-  // ---------- Playwright side ----------
+  // ---------- Driver side ----------
 
   openView(client: ClientConn): CdpView {
     const view = new CdpView(this, client);
     this.views.add(view);
-    // Playwright failed to connect to it: forget it rather than keep a dead endpoint.
+    // The engine failed to connect to it: forget it rather than keep a dead endpoint.
     setTimeout(() => { if (!view.ws) this.views.delete(view); }, 30000).unref();
     return view;
   }
@@ -732,7 +732,7 @@ class ExtensionBridge {
     const forward = tab ? { tabId: tab.tabId, method, params } : { tabId: parent.tabId, sessionId, method, params };
     if (method === 'Page.getFrameTree') {
       // The same race in an embedded frame's session as in the tab's (see onDebuggerEvent): its contexts held
-      // until its frame tree is answered, or Playwright never sees them and reading that frame never returns.
+      // until its frame tree is answered, or the engine never sees them and reading that frame never returns.
       parent.frameTreesPending = (parent.frameTreesPending || 0) + 1;
       try {
         const tree = await this.request('send', forward);

@@ -43,7 +43,7 @@ export const refOf = (snap, pattern) => {
   return line ? /\[([^\]]+)\]/.exec(line)[1] : undefined;
 };
 
-/** The entries of a zip file (a Playwright trace), by name, read with the central directory. */
+/** The entries of a zip file (a the engine trace), by name, read with the central directory. */
 export function zipEntries(file) {
   const buf = readFileSync(file);
   const end = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));

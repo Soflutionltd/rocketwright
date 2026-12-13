@@ -1,5 +1,5 @@
-// fl_flow_export: a recorded flow as a Playwright Test file (@playwright/test), to run in a project's own test suite
-// with `npx playwright test`, in Chromium, Firefox or WebKit. Variables come from environment variables; a sign-in
+// fl_flow_export: a recorded flow as a standard end-to-end test file (.spec.ts), to run in a project's own test
+// suite, in Chromium, Firefox or WebKit. Variables come from environment variables; a sign-in
 // step reads its username and password from LOGIN_USERNAME and LOGIN_PASSWORD. No value Rocketwright kept out of the
 // flow (a password) is in it.
 import type { Step } from './engine.js';
@@ -65,7 +65,7 @@ function stepCode(s: Step, i: number): string[] {
           '  await download.saveAs(test.info().outputPath(download.suggestedFilename()));', '}'];
       case 'upload':
         return [at, `await upload(page, ${el}, [${(s.files || []).map(val).join(', ')}]);`];
-      default: throw new Error(`step ${i}: "${s.do}" on an element is not something Playwright Test can replay.`);
+      default: throw new Error(`step ${i}: "${s.do}" on an element is not something the exported test can replay.`);
     }
   }
   switch (s.do) {
@@ -95,7 +95,7 @@ function stepCode(s: Step, i: number): string[] {
       return [at, `await page.evaluate(${val(`(async () => { ${s.js || 'return null'} })()`)});`];
     case 'request':
       return [at, `await request(page, ${q((s.method || 'GET').toUpperCase())}, ${val(s.url)}, ${s.body !== undefined ? val(s.body) : 'undefined'}, ${s.headers ? JSON.stringify(s.headers) : 'undefined'});`];
-    default: throw new Error(`step ${i}: "${s.do}" is not something Playwright Test can replay.`);
+    default: throw new Error(`step ${i}: "${s.do}" is not something the exported test can replay.`);
   }
 }
 
@@ -104,7 +104,7 @@ export function exportFlow(name: string): string {
   const flow = loadFlow(name);
   const desktop = flow.steps.map((s, i) => (s.do === 'desktop' ? i : -1)).filter((i) => i >= 0);
   if (desktop.length) {
-    throw new Error(`Flow "${name}" drives desktop apps (step${desktop.length > 1 ? 's' : ''} ${desktop.join(', ')}), which Playwright Test cannot replay. Record the browser part as its own flow to export it.`);
+    throw new Error(`Flow "${name}" drives desktop apps (step${desktop.length > 1 ? 's' : ''} ${desktop.join(', ')}), which the exported test cannot replay. Record the browser part as its own flow to export it.`);
   }
   const body: string[] = [];
   if (flow.startUrl) body.push('// start', `await page.goto(${val(flow.startUrl)});`);

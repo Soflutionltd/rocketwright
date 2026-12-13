@@ -2,7 +2,7 @@
 // sign-in): sign in with a password manager and a one-time code, create a GitHub-style fine-grained token, create a
 // Cloudflare-style token with three permission rows, and fill a 30-field form.
 // Each tool does each task the way that suits it best, scripted the way an agent that already knows the page would
-// call it: CSS selectors and one batched form fill for Playwright MCP, one snapshot then one fill_form for Chrome
+// call it: CSS selectors and one batched form fill for Microsoft's browser MCP, one snapshot then one fill_form for Chrome
 // DevTools MCP, one batch of actions for Rocketwright. We measure tool-side wall time, tool calls (each one is a model
 // turn in real use) and whether the page accepted the result. Claude in Chrome cannot be scripted: it is left out.
 import { writeFileSync } from 'node:fs';
@@ -78,10 +78,10 @@ const formFields = [
   { sel: 'input[name=terms]', label: 'I accept the terms', role: 'checkbox', value: 'true' },
 ];
 
-// ---- Playwright MCP: CSS selectors, one browser_fill_form per form.
+// ---- Microsoft's browser MCP: CSS selectors, one browser_fill_form per form.
 const pwFill = (call, fields) => call('browser_fill_form', { fields: fields.map((f) => ({ name: f.label, element: f.label, target: f.sel, type: f.role, value: f.text ?? f.value })) });
 const playwright = {
-  label: 'Playwright MCP 0.0.86',
+  label: "Microsoft's browser MCP 0.0.86",
   start: () => client(process.execPath, [new URL('./node_modules/@playwright/mcp/cli.js', import.meta.url).pathname, '--headless', '--isolated', '--no-sandbox', ...(chrome ? ['--executable-path', chrome] : [])]),
   login: async ({ call }) => {
     await call('browser_navigate', { url: U.login });

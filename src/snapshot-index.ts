@@ -1,7 +1,7 @@
 import type { Frame, JSHandle } from 'playwright-core';
 import { snapshotScript, type SnapshotOptions, type SnapshotResult } from './page-scripts.js';
 
-/** Runs in the frame. The handle stays private to Playwright, not on window or document. Only
+/** Runs in the frame. The handle stays private to the engine, not on window or document. Only
  * membership is cached. Attributes affecting names, styles, values and geometry are read live.
  * Shadow roots can be attached without any mutation, so always check the hosts again. */
 export function createSnapshotIndex() {

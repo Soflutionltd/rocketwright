@@ -49,8 +49,8 @@ const site = await startFixture();
 const U = site.url;
 const results = [];
 
-// 1. Microsoft Playwright MCP, one action per call, the way agents use it today.
-results.push(await measure('Playwright MCP (1 action / call)',
+// 1. Microsoft's browser MCP, one action per call, the way agents use it today.
+results.push(await measure('Microsoft browser MCP (1 action / call)',
   () => client(process.execPath, [new URL('./node_modules/@playwright/mcp/cli.js', import.meta.url).pathname, '--headless', '--isolated', '--no-sandbox', ...(chrome ? ['--executable-path', chrome] : [])]),
   async ({ call }, i = 0) => {
     await call('browser_navigate', { url: U });
@@ -126,7 +126,7 @@ results.push(await measure('Rocketwright API replay (fl_run)', async () => {
   await call('fl_close', { tab });
 }));
 
-// 6. Reference: the browser floor. A raw Playwright script, no MCP, no snapshots, no agent at all.
+// 6. Reference: the browser floor. A raw automation script, no MCP, no snapshots, no agent at all.
 results.push(await measure('Browser floor (raw script)', async () => {
   const b = await chromium.launch(chrome ? { executablePath: chrome } : {});
   const p = await b.newPage();
