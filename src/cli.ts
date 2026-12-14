@@ -64,7 +64,7 @@ if (args[0] === 'wait-offer') {
     process.exit(1);
   }
   const named = waiterLabel(input);
-  // --since: when the user last wrote to this conversation (ms), by hand; else read from its transcript (now if unknown).
+  // --since: when the user last wrote to this conversation (ms), by hand; else read from its transcript (unknown: last in line).
   const offer = await waitForOffer(loadToken(opt('token', '')), key, opt('label', named.label), Number(opt('since', '')) || named.since);
   if (offer === 'superseded') process.exit(0);
   console.error(offerMessage(offer));

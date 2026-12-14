@@ -939,8 +939,9 @@ export class ExtensionRelay {
     for (const [other, w] of this.offerWaiters) {
       if (other !== conn && w.key === key) { this.offerWaiters.delete(other); other.send({ type: 'superseded' }); }
     }
-    // When the user last wrote there, as the conversation's transcript says; never later than now, now when unknown.
-    const at = Number.isFinite(since) && since > 0 ? Math.min(since, Date.now()) : Date.now();
+    // When the user last wrote there, as the conversation's transcript says, never later than now. Unknown (no message
+    // of the user found): last in line, so a conversation that cannot tell never takes a click meant for another.
+    const at = Number.isFinite(since) && since > 0 ? Math.min(since, Date.now()) : 0;
     this.offerWaiters.set(conn, { key, label: label.slice(0, 80) || key.slice(0, 8), at });
     this.broadcastOfferTarget();
     return { ok: true };

@@ -36,16 +36,18 @@ export function lastPrompt(transcriptPath: string | undefined): { text: string; 
   try {
     fd = openSync(transcriptPath, 'r');
     const size = fstatSync(fd).size;
-    const length = Math.min(size, 512 * 1024);
+    // A conversation that ran long on its own (background tasks, other sessions) holds megabytes after the user's last word.
+    const length = Math.min(size, 32 * 1024 * 1024);
     const buf = Buffer.alloc(length);
     readSync(fd, buf, 0, length, size - length);
     const lines = buf.toString('utf8').split('\n').reverse();
     for (const line of lines) {
-      let entry: { type?: string; timestamp?: string; origin?: { kind?: string }; message?: { role?: string; content?: unknown } };
+      let entry: { type?: string; timestamp?: string; origin?: { kind?: string }; isCompactSummary?: boolean; isMeta?: boolean; message?: { role?: string; content?: unknown } };
       try { entry = JSON.parse(line); } catch { continue; }
       if (entry.type !== 'user' || entry.message?.role !== 'user') continue;
-      // Messages from other sessions, background tasks and hooks say where they come from: only the person's count.
-      if (entry.origin?.kind && entry.origin.kind !== 'human') continue;
+      // Messages from other sessions, background tasks and hooks say where they come from: only the person's count. The
+      // summary written when the conversation is compacted, and the app's own notes, are not the person either.
+      if ((entry.origin?.kind && entry.origin.kind !== 'human') || entry.isCompactSummary || entry.isMeta) continue;
       const content = entry.message.content;
       const text = typeof content === 'string' ? content
         : Array.isArray(content) ? content.filter((c) => c?.type === 'text').map((c) => String(c.text || '')).join(' ') : '';

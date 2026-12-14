@@ -72,17 +72,20 @@ test('a tab given from the popup wakes only the conversation the user wrote to l
   const transcript = join(mkdtempSync(join(tmpdir(), 'rocketwright-transcript-')), 's.jsonl');
   writeFileSync(transcript, [
     { type: 'user', timestamp: new Date(Date.now() - 60_000).toISOString(), origin: { kind: 'human' }, message: { role: 'user', content: 'Fix the invoice export please' } },
-    // Not the person: another session's message, a tool result.
+    // Not the person: another session's message, the summary of a compacted conversation, a tool result.
+    { type: 'user', timestamp: new Date().toISOString(), isCompactSummary: true, message: { role: 'user', content: 'This session is being continued from a previous conversation' } },
     { type: 'user', timestamp: new Date().toISOString(), origin: { kind: 'session' }, message: { role: 'user', content: 'Report from a side session' } },
     { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] } },
     { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } },
   ].map((l) => JSON.stringify(l)).join('\n'));
   const a = wait([], JSON.stringify({ session_id: 'conv-a', cwd: '/projects/billing', transcript_path: transcript }));
   assert.equal(await waitFor(async () => (await target()) === 'billing: “Fix the invoice export please”'), true);
-  const b = wait(['--key', 'conv-b', '--label', 'Conversation B']);
+  const b = wait(['--key', 'conv-b', '--label', 'Conversation B', '--since', String(Date.now())]);
   assert.equal(await waitFor(async () => (await target()) === 'Conversation B'), true);
   // A conversation whose agent finished a turn last, but that the user wrote to earlier, does not take it over.
   const z = wait(['--key', 'conv-z', '--label', 'Working on its own', '--since', String(Date.now() - 10 * 60_000)]);
+  // Nor does one where no message of the user could be found: it comes last.
+  const u = wait(['--key', 'conv-u', '--label', 'No message found']);
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal(await target(), 'Conversation B');
 
@@ -96,13 +99,14 @@ test('a tab given from the popup wakes only the conversation the user wrote to l
   // The others still wait; the user wrote to A after Z, so A is now where a tab would go.
   assert.equal(a.exit, null);
   assert.equal(z.exit, null);
+  assert.equal(u.exit, null);
   assert.equal(await waitFor(async () => (await target()).startsWith('billing')), true);
   const snap = await mcp.call('fl_adopt', { offered: true, text: 0 });
   assert.match(snap, /URL: .*\/search\?given=1/);
   await mcp.call('fl_release', { tab: /Tab (t\d+)/.exec(snap)[1] });
 
   // The same conversation waiting again (its next turn ended): the older wait ends without waking it.
-  const a2 = wait(['--key', 'conv-a', '--label', 'Conversation A again']);
+  const a2 = wait(['--key', 'conv-a', '--label', 'Conversation A again', '--since', String(Date.now())]);
   assert.equal(await a.done, 0);
   assert.equal(a.stderr, '');
   assert.equal(await waitFor(async () => (await target()) === 'Conversation A again'), true);
@@ -110,6 +114,8 @@ test('a tab given from the popup wakes only the conversation the user wrote to l
   a2.child.kill();
   assert.equal(await waitFor(async () => (await target()) === 'Working on its own'), true);
   z.child.kill();
+  assert.equal(await waitFor(async () => (await target()) === 'No message found'), true);
+  u.child.kill();
   assert.equal(await waitFor(async () => (await target()) === ''), true);
   // With nobody waiting, a tab given is only offered: an agent takes it when the user asks.
   assert.equal((await sw.evaluate((i) => offerTab(i, false), id)).wokeUp, '');
