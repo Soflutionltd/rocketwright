@@ -1,6 +1,11 @@
 // The confirmation window: shows what is about to be filled, and sends the user's click to the extension.
 const id = location.hash.slice(1);
 const $ = (x) => document.getElementById(x);
+// Opened under the toolbar icon (the extension's popup) rather than in a window of its own.
+const inPopup = new URLSearchParams(location.search).get('in') === 'popup';
+if (inPopup) document.documentElement.classList.add('in-popup');
+// Closed without an answer: refused at once (see background.js).
+chrome.runtime.connect({ name: `confirm:${id}` });
 
 chrome.runtime.sendMessage({ type: 'fillRequest', id }).then(({ request }) => {
   if (!request) { window.close(); return; }
@@ -42,6 +47,8 @@ for (const b of ['allow', 'deny']) {
 // The window takes the height of what it shows: a long vault name, or the browser's own "is debugging" bar
 // appearing above the page, must never hide the question or the buttons.
 async function fit() {
+  // A popup takes the height of its page by itself; resizing would resize the browser window instead.
+  if (inPopup) return;
   const needed = document.documentElement.scrollHeight;
   if (needed <= window.innerHeight) return;
   const win = await chrome.windows.getCurrent();

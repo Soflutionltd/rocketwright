@@ -226,6 +226,7 @@ async function openConnection() {
       if (m.mac !== await hmac(token, 'relay:' + cnonce)) { sock.close(); await setStatus('error', 'The program on the relay port is not Rocketwright.'); return; }
       welcomed = true;
       quickRetries = 0;
+      if (await reloadForNewerVersion(String(m.version || ''))) return;
       // A relay that writes the files the driven tabs download (see takeFile): the browser then never asks where.
       canTakeFiles = Array.isArray(m.features) && m.features.includes('files');
       // The conversation a tab given from the popup would wake, shown there (a relay without offers wakes none).
@@ -260,6 +261,32 @@ async function openConnection() {
     if (!bad) retrySoon();
   };
   sock.onerror = () => {};
+}
+
+/** -1, 0 or 1, comparing "2.16.9"-style versions. */
+function compareVersions(a, b) {
+  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return Math.sign(d);
+  }
+  return 0;
+}
+
+/**
+ * Loaded unpacked from the folder of the Rocketwright that runs (installType "development"), the extension reloads
+ * itself when that Rocketwright is newer: its files on disk are then the new ones, and nobody has to press reload.
+ * Once per version, so a folder that was not rebuilt cannot make it reload over and over. A store install never does.
+ */
+async function reloadForNewerVersion(relayVersion) {
+  if (!/^\d+\.\d+\.\d+$/.test(relayVersion) || compareVersions(relayVersion, VERSION) <= 0) return false;
+  const self = await chrome.management.getSelf().catch(() => null);
+  if (self?.installType !== 'development') return false;
+  const { reloadedFor = '' } = await store.get('reloadedFor');
+  if (reloadedFor === relayVersion) return false;
+  await store.set({ reloadedFor: relayVersion });
+  chrome.runtime.reload();
+  return true;
 }
 
 async function disconnect() {
@@ -1168,21 +1195,61 @@ async function pastePolicy(p) {
 }
 
 // A small window of this extension asks the user. Only a click there answers: no page and no agent can reach it.
+// The question's page holds a port open while it shows: closed without an answer (a click outside the popup, the
+// window closed), the question counts as refused at once instead of after two minutes.
+chrome.runtime.onConnect.addListener((port) => {
+  if (!port.name.startsWith('confirm:') || !fromConfirmWindow(port.sender)) return;
+  const id = port.name.slice('confirm:'.length);
+  port.onDisconnect.addListener(() => { pendingFills.get(id)?.done(false); });
+});
+
+/** How long the question may take to appear under the toolbar icon before it opens in its own window. */
+const POPUP_SHOWN_MS = 1500;
+
+/**
+ * Opens the question as the extension's popup, under its toolbar icon in the browser window in front. False when
+ * the browser cannot (no window in front, a browser too old to open it by itself): the caller opens a window.
+ */
+async function askInPopup(id) {
+  try {
+    const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
+    if (!win?.focused || win.state === 'minimized') return false;
+    await chrome.action.setPopup({ popup: `confirm.html?in=popup#${id}` });
+    await chrome.action.openPopup({ windowId: win.id });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    // Only this question opens there: a click on the icon afterwards shows the usual popup.
+    await chrome.action.setPopup({ popup: 'popup.html' }).catch(() => {});
+  }
+}
+
 async function askUser(request) {
   const id = crypto.randomUUID();
-  const win = await chrome.windows.create({ type: 'popup', focused: true, width: 440, height: 340, url: chrome.runtime.getURL(`confirm.html#${id}`) });
   return new Promise((resolve) => {
-    const onClosed = (windowId) => { if (windowId === win.id) done(false); };
+    let win = null;
+    const onClosed = (windowId) => { if (win && windowId === win.id) done(false); };
     const timer = setTimeout(() => done(false), CONFIRM_MS);
     function done(ok) {
       if (!pendingFills.delete(id)) return;
       clearTimeout(timer);
       chrome.windows.onRemoved.removeListener(onClosed);
-      chrome.windows.remove(win.id).catch(() => {});
+      if (win) chrome.windows.remove(win.id).catch(() => {});
       resolve(ok);
     }
-    chrome.windows.onRemoved.addListener(onClosed);
-    pendingFills.set(id, { request, done });
+    const entry = { request, done, shown: false };
+    pendingFills.set(id, entry);
+    const inWindow = async () => {
+      if (!pendingFills.has(id) || entry.shown) return;
+      win = await chrome.windows.create({ type: 'popup', focused: true, width: 440, height: 340, url: chrome.runtime.getURL(`confirm.html#${id}`) });
+      chrome.windows.onRemoved.addListener(onClosed);
+    };
+    // Under the toolbar icon first; in its own window when the popup could not open or never showed the question.
+    askInPopup(id).then((opened) => {
+      if (!opened) return inWindow();
+      setTimeout(() => { void inWindow(); }, POPUP_SHOWN_MS);
+    });
   });
 }
 
@@ -1364,7 +1431,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       case 'fillRequest': {
         if (!fromConfirmWindow(sender)) return reply({});
-        return reply({ request: pendingFills.get(msg.id)?.request || null });
+        const pending = pendingFills.get(msg.id);
+        if (pending) pending.shown = true;
+        return reply({ request: pending?.request || null });
       }
       case 'fillAnswer': {
         if (!fromConfirmWindow(sender)) return reply({});

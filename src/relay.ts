@@ -1174,6 +1174,8 @@ export class ExtensionRelay {
           type: 'welcome', name: bridge.key, named: !!(bridge.info.label || bridge.info.profile), profile: bridge.info.profile || '', recording: null,
           // This relay writes the files driven tabs download (see fileStart): the extension may take them from the page.
           features: ['files', 'offers'],
+          // An extension loaded from this Rocketwright's folder reloads itself when it is older (see background.js).
+          version: this.version,
           // Where a tab given from the popup goes now (a conversation waiting for one), "" when none waits.
           offerTarget: this.offerTarget()?.label || '',
           ...(legacy ? {} : { mac: macFor(this.token, 'relay:' + String(hello.cnonce || '')) }),
