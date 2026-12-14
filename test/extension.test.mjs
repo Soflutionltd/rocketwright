@@ -57,7 +57,28 @@ before(async () => {
   });
   sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
   await waitFor(async () => /Extension connected/.test(await mcp.call('fl_extension')), 20000);
+  // A question opens under the toolbar icon when it can, which Playwright does not list as a page: the tests that
+  // click in the question ask it in its own window, the extension's way when the popup cannot open. The popup has
+  // its own test below.
+  await questionsInPopup(false);
 });
+
+/** Lets the extension ask under its toolbar icon (true), or makes it ask in its own window as when it cannot. */
+const questionsInPopup = (on) => sw.evaluate((popup) => {
+  self.realOpenPopup ??= chrome.action.openPopup;
+  chrome.action.openPopup = popup ? self.realOpenPopup : async () => { throw new Error('asked in a window by the test'); };
+}, on);
+
+/** The extension pages the browser shows, the toolbar popup included (Playwright does not list it as a page). */
+const extensionTargets = async () => {
+  const cdp = await ctx.newCDPSession(ctx.pages()[0]);
+  try {
+    const { targetInfos } = await cdp.send('Target.getTargets');
+    return targetInfos.filter((t) => t.type === 'page' && t.url.includes('/confirm.html'));
+  } finally {
+    await cdp.detach();
+  }
+};
 
 after(async () => {
   await ctx?.close();
@@ -379,6 +400,31 @@ test('password filling follows the extension settings, and only the user answers
   await waitFor(async () => (await history())[0]?.approval === 'confirmed by the user');
   await settings({});
   await mcp.call('fl_close', { tab });
+});
+
+test('a question opens under the toolbar icon, and closing it without an answer refuses at once', async () => {
+  const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ fillSettings: s }), v);
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', text: 0 }))[1];
+  await settings({ confirm: true });
+  await questionsInPopup(true);
+  try {
+    const started = Date.now();
+    const pending = mcp.call('fl_login', { tab, submit: false }).then((out) => out, (e) => e.message);
+    const popup = await waitFor(async () => (await extensionTargets()).find((t) => t.url.includes('?in=popup')) || null);
+    // Shown under the icon: no window of its own follows once the popup showed the question.
+    await new Promise((r) => setTimeout(r, 2000));
+    assert.deepEqual((await extensionTargets()).map((t) => t.url.includes('?in=popup')), [true]);
+    // A click outside the popup closes it: the answer is no, at once rather than when the question expires.
+    const cdp = await ctx.newCDPSession(ctx.pages()[0]);
+    await cdp.send('Target.closeTarget', { targetId: popup.targetId });
+    await cdp.detach();
+    assert.match(await pending, /the user declined/);
+    assert.ok(Date.now() - started < 20000, 'refused when the popup closed, not after the question expired');
+  } finally {
+    await questionsInPopup(false);
+    await settings({});
+    await mcp.call('fl_close', { tab });
+  }
 });
 
 test('a bank, payment or crypto site is blocked until the user opens it, asked or filled as they chose, and marked in the history', async () => {
