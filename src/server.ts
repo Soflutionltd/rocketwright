@@ -32,6 +32,9 @@ import { conversationById, conversationFrom, currentConversation, forgetConversa
 import { attachHub } from './hub.js';
 import { VERSION } from './version.js';
 
+
+/** Page text in the snapshot of a tab the user gave ("look at my tab"): enough to answer without reading it again. */
+const OFFERED_TEXT = 3000;
 export { VERSION };
 
 type ToolResult = { content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; isError?: boolean };
@@ -269,7 +272,7 @@ export function buildServer(): McpServer {
     const id = offered ? await adoptOfferedTab(browser) : number !== undefined ? await adoptTabByNumber(number, browser, window)
       : tabId !== undefined ? await adoptTabById(tabId, browser) : name !== undefined ? await adoptTabByName(name, browser) : await adoptTab(url!, browser);
     const shown = show ? `${await showPage(getTab(id))}\n` : '';
-    return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}${shown}` + (await snapshot(getTab(id), { text: t, max, within }));
+    return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}${shown}` + (await snapshot(getTab(id), { text: t ?? (offered ? OFFERED_TEXT : undefined), max, within }));
   }));
 
   s.registerTool('fl_act', {

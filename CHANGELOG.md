@@ -6,7 +6,7 @@ The server (npm package `rocketwright`) and the browser extension carry the same
 
 ## 2.16.6 (unreleased)
 
-- **"Look at my tab" answers sooner.** The instructions tell agents to call `fl_adopt {offered:true}` first, with no `fl_tabs` before, and to answer from the snapshot it returns (it holds the page's text) instead of reading the page again: one round trip instead of two or three. "tab" alone counts too.
+- **"Look at my tab" answers sooner.** The instructions tell agents to call `fl_adopt {offered:true}` first, with no `fl_tabs` before, and to answer from the snapshot it returns (it holds the page's text) instead of reading the page again: one round trip instead of two or three. "tab" alone counts too. The snapshot of an offered tab now holds 3,000 characters of the page's text (400 for other tabs), unless `text` says otherwise.
 
 ## 2.16.5 (unreleased)
 
