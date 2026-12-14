@@ -79,19 +79,29 @@ async function loadGuardrails() {
     const detail = document.createElement('small');
     detail.textContent = rule.detail;
     text.append(title, detail);
-    const select = document.createElement('select');
-    select.dataset.rule = rule.id;
-    select.setAttribute('aria-label', rule.title);
-    for (const [value, label] of GUARD_CHOICES) select.append(new Option(label, value));
-    select.value = modes[rule.id] || 'auto';
-    row.append(text, select);
+    // Three buttons, not a drop-down: a choice is saved on the click itself, within the gesture window below.
+    const choice = document.createElement('div');
+    choice.className = 'choice';
+    choice.setAttribute('role', 'radiogroup');
+    choice.setAttribute('aria-label', rule.title);
+    for (const [value, label] of GUARD_CHOICES) {
+      const option = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = rule.id;
+      input.value = value;
+      input.checked = (modes[rule.id] || 'auto') === value;
+      option.append(input, document.createTextNode(label));
+      choice.append(option);
+    }
+    row.append(text, choice);
     return row;
   }));
 }
 
 async function saveGuardrails() {
   const modes = {};
-  for (const select of $('guardrails').querySelectorAll('select')) modes[select.dataset.rule] = select.value;
+  for (const input of $('guardrails').querySelectorAll('input[type=radio]:checked')) modes[input.name] = input.value;
   await chrome.storage.local.set({ guardrailModes: { modes, savedAt: Date.now() } });
   $('savedGuardrails').textContent = 'Saved. Your agents follow it from their next call.';
   setTimeout(() => { $('savedGuardrails').textContent = ''; }, 2500);

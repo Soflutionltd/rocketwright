@@ -4,6 +4,10 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.9 (unreleased)
+
+- **A guardrail choice is saved on the click.** Each rule of **Agent guardrails** has three buttons (Block, Ask, Allow) instead of a drop-down, whose choice could come too late after the click to count and was then undone without a word.
+
 ## 2.16.8 (unreleased)
 
 - **Rocketwright's guardrails are set in the extension.** The settings page has a new **Agent guardrails** section: for each thing an agent might do with a browser outside Rocketwright (open a page in the foreground, AppleScript on a browser, Claude in Chrome, a hand-written CDP script…), choose Block, Ask or Allow. Rocketwright gives these rules with your choices to the MCP hub that runs it (McpHub), at start and again as soon as you change one; the latest change made in any of your browsers counts. McpHub shows them read-only, with one switch to apply them or not. No choice saved yet: Block everywhere.
