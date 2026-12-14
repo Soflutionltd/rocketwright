@@ -39,6 +39,8 @@ if (flag('help')) {
   rocketwright test <files>    run a project's test files (they import rocketwright/testing), exit code 1 on a failure
   rocketwright install-browser download the Chromium of the test browser (once; --with-deps also installs its Linux libraries, for CI)
   rocketwright show-trace <f>  open a trace saved by fl_trace
+  rocketwright wait-offer      Claude Code hook (Stop, asyncRewake): wakes the conversation the user talked to last when
+                            they click "Give this tab to my agent" in the extension popup
   rocketwright --separate-profile <brand> "<profile>"   move a copy of a browser profile into an instance of its own
                             (macOS): the "is debugging this browser" bar then stays in its windows
     --host <h> --port <p>   listen address
@@ -49,6 +51,22 @@ Environment: ROCKETWRIGHT_MODE=attach|launch|extension, ROCKETWRIGHT_RELAY_PORT,
   ROCKETWRIGHT_PASSWORDS=browser,1password[:path],bitwarden[:path],command:path   sources for fl_login, in order (default browser, "off" to disable)
   ROCKETWRIGHT_MASK_SECRETS=off   show values that look like credentials in tool results (masked by default)`);
   process.exit(0);
+}
+
+// A conversation waiting for the user to give it a tab from the extension popup (a Claude Code hook on Stop, with
+// asyncRewake): exit code 2 wakes it with what to do, exit 0 ends quietly (a newer wait of the same conversation).
+if (args[0] === 'wait-offer') {
+  const { readHookInput, waitForOffer, waiterLabel, offerMessage } = await import('./offer-waiter.js');
+  const input = await readHookInput();
+  const key = opt('key', input.session_id || '');
+  if (!key) {
+    console.error('Usage: rocketwright wait-offer, as a Claude Code hook on Stop (it reads session_id on stdin), or with --key <conversation id> [--label <name>]');
+    process.exit(1);
+  }
+  const offer = await waitForOffer(loadToken(opt('token', '')), key, opt('label', waiterLabel(input)));
+  if (offer === 'superseded') process.exit(0);
+  console.error(offerMessage(offer));
+  process.exit(2);
 }
 
 // The test browser's Chromium, downloaded once (CI, or a computer without Chrome for Testing).

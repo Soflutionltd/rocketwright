@@ -370,6 +370,7 @@ class ExtensionBridge {
         return;
       }
       case 'shared': { this.addTab(m.tabId, m.targetInfo, null); return; }
+      case 'offered': { this.relay.deliverOffer(this, Number(m.tabId), String(m.host || '')); return; }
       case 'opened': {
         // A tab opened from a driven tab: driven by the same conversation. Nobody drives the opener any more: let it go.
         const opener = this.tabsById.get(Number(m.openerTabId));
@@ -834,6 +835,12 @@ export class ExtensionRelay {
   private server: Server | null = null;
   private bridges = new Map<string, ExtensionBridge>();
   private clients = new Set<ClientConn>();
+  /**
+   * Conversations waiting for the user to give them a tab from the popup (rocketwright wait-offer, started by a hook
+   * when each of the agent's turns ends), by connection: the one that waited last is the one the user talked to last,
+   * and only it is woken. They are not Rocketwright clients: they keep no tab and do not keep the daemon up.
+   */
+  private offerWaiters = new Map<ClientConn, { key: string; label: string; at: number }>();
   private idleTimer: NodeJS.Timeout | null = null;
   private names = new BrowserNames();
   readonly tabNumbers = new TabNumbers(join(config.home, 'tab-numbers.json'), (e) => log(`could not save tab numbers: ${e.message}`));
@@ -881,6 +888,7 @@ export class ExtensionRelay {
     this.server?.close();
     for (const b of this.bridges.values()) b.stop();
     for (const c of this.clients) c.ws.close();
+    for (const c of this.offerWaiters.keys()) c.ws.close();
   }
 
   /** A browser whose extension did not come back. */
@@ -903,6 +911,39 @@ export class ExtensionRelay {
     return [...this.clients].sort((a, b) => b.lastActive - a.lastActive)[0] || null;
   }
 
+  /** The conversation a tab given from the popup goes to: the one that started waiting last. */
+  offerTarget(): { conn: ClientConn; key: string; label: string; at: number } | null {
+    const [latest] = [...this.offerWaiters].sort((a, b) => b[1].at - a[1].at);
+    return latest ? { conn: latest[0], ...latest[1] } : null;
+  }
+
+  /** Tells every extension where a tab given now would go, for the popup ("Goes to: ..."). */
+  broadcastOfferTarget() {
+    const label = this.offerTarget()?.label || '';
+    for (const b of this.bridges.values()) if (b.connected) b.send({ type: 'offerTarget', label });
+  }
+
+  /** The user gave a tab from the popup: only the conversation that waited last is woken, the others keep waiting. */
+  deliverOffer(bridge: ExtensionBridge, tabId: number, host: string) {
+    const target = this.offerTarget();
+    if (!target) return;
+    this.offerWaiters.delete(target.conn);
+    target.conn.send({ type: 'offer', browser: bridge.key, tabId, host });
+    log(`${bridge.key}: tab ${tabId} given from the popup, woke the conversation waiting as "${target.label}"`);
+    this.broadcastOfferTarget();
+  }
+
+  private waitOffer(conn: ClientConn, key: string, label: string): { ok: true } {
+    if (!key) throw new Error('key: the conversation\'s own id.');
+    // The same conversation waiting again (its next turn ended): the older wait ends without waking it.
+    for (const [other, w] of this.offerWaiters) {
+      if (other !== conn && w.key === key) { this.offerWaiters.delete(other); other.send({ type: 'superseded' }); }
+    }
+    this.offerWaiters.set(conn, { key, label: label.slice(0, 80) || key.slice(0, 8), at: Date.now() });
+    this.broadcastOfferTarget();
+    return { ok: true };
+  }
+
   private armIdle() {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = this.clients.size ? null : setTimeout(this.onIdle, this.idleMs);
@@ -918,6 +959,7 @@ export class ExtensionRelay {
   private onClient(ws: WebSocket) {
     const nonce = randomBytes(16).toString('hex');
     let client: ClientConn | null = null;
+    let waiter = false;
     const kick = setTimeout(() => { if (!client) ws.close(4401, 'no hello'); }, 5000);
     ws.send(JSON.stringify({ type: 'challenge', nonce, version: this.version, protocol: RELAY_PROTOCOL }));
     ws.on('message', async (raw: RawData) => {
@@ -927,8 +969,11 @@ export class ExtensionRelay {
         if (m.type !== 'hello' || !macMatches(this.token, 'client:' + nonce, String(m.mac || ''))) { ws.close(4401, 'bad token'); return; }
         clearTimeout(kick);
         client = new ClientConn(ws, Number(m.pid) || 0);
-        this.clients.add(client);
-        this.armIdle();
+        waiter = m.role === 'waiter';
+        if (!waiter) {
+          this.clients.add(client);
+          this.armIdle();
+        }
         ws.send(JSON.stringify({
           type: 'welcome', mac: macFor(this.token, 'relay:' + String(m.cnonce || '')), version: this.version, protocol: RELAY_PROTOCOL,
           clients: this.clients.size, browsers: this.list().map((b) => b.describe()),
@@ -937,6 +982,14 @@ export class ExtensionRelay {
       }
       if (m.type === 'demoResult') { client.demoResult(Number(m.reqId), String(m.text ?? '')); return; }
       if (typeof m.id !== 'number') return;
+      if (waiter) {
+        // A waiting conversation may only wait.
+        if (m.method !== 'waitOffer') { client.send({ id: m.id, error: 'a waiting conversation may only wait for a tab' }); return; }
+        try {
+          client.send({ id: m.id, result: this.waitOffer(client, String(m.params?.key || ''), String(m.params?.label || '')) });
+        } catch (e) { client.send({ id: m.id, error: (e as Error).message }); }
+        return;
+      }
       try {
         client.send({ id: m.id, result: await this.clientRequest(client, String(m.method), m.params || {}) });
       } catch (e) {
@@ -946,6 +999,10 @@ export class ExtensionRelay {
     ws.on('close', () => {
       clearTimeout(kick);
       if (!client) return;
+      if (waiter) {
+        if (this.offerWaiters.delete(client)) this.broadcastOfferTarget();
+        return;
+      }
       this.clients.delete(client);
       for (const bridge of this.bridges.values()) {
         for (const view of [...bridge.views]) if (view.client === client) bridge.closeView(view);
@@ -1085,7 +1142,9 @@ export class ExtensionRelay {
           // named: whether the user or the browser profile gave it a name; without one the popup asks for it.
           type: 'welcome', name: bridge.key, named: !!(bridge.info.label || bridge.info.profile), profile: bridge.info.profile || '', recording: null,
           // This relay writes the files driven tabs download (see fileStart): the extension may take them from the page.
-          features: ['files'],
+          features: ['files', 'offers'],
+          // Where a tab given from the popup goes now (a conversation waiting for one), "" when none waits.
+          offerTarget: this.offerTarget()?.label || '',
           ...(legacy ? {} : { mac: macFor(this.token, 'relay:' + String(hello.cnonce || '')) }),
         }));
         this.broadcastBrowsers();

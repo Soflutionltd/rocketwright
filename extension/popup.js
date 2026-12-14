@@ -68,6 +68,8 @@ async function renderOffer(connected) {
   $('offer').textContent = shared ? 'Release this tab' : 'Give this tab to my agent';
   $('offer').disabled = !connected || !web || !browserKey;
   $('withdrawLine').classList.toggle('hidden', !offered);
+  const { offerTarget = '' } = await chrome.storage.session.get('offerTarget');
+  $('offerTarget').textContent = connected && web && !shared ? (offerTarget ? `Goes to: ${offerTarget}` : 'No conversation is waiting: after the click, tell your agent "look at my tab".') : '';
   if (!$('offerInfo').dataset.keep) {
     $('offerInfo').className = 'status';
     $('offerInfo').textContent = !connected ? 'Connect to Rocketwright to give a tab to your agent.'
@@ -93,11 +95,12 @@ async function giveTab(confirmed) {
   }
   if (!r.offered) { showOfferInfo(r.text || 'Error: the tab could not be offered.', 'alert'); return; }
   const line = offerLine(r.host);
+  const given = r.wokeUp ? `Given to ${r.wokeUp}: it is taking the tab now.` : `Offered to your agent until ${clock(r.until)}: ask it to take your tab.`;
   try {
     await navigator.clipboard.writeText(line);
-    showOfferInfo(`Copied. Offered to your agent until ${clock(r.until)}: ask it to take your tab, or paste the line.`, 'ok');
+    showOfferInfo(`${given} A line naming this tab was also copied, for any other chat.`, 'ok');
   } catch {
-    showOfferInfo(`Offered until ${clock(r.until)}. Copying failed: copy this line yourself: ${line}`, 'alert');
+    showOfferInfo(`${given} Copying failed: ${line}`, r.wokeUp ? 'ok' : 'alert');
   }
   render();
 }

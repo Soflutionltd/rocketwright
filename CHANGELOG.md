@@ -4,6 +4,10 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.0 (unreleased)
+
+- **One click wakes the conversation you talked to last** (extension 2.16.0: reload it). With `rocketwright wait-offer` as a Claude Code hook on `Stop` (with `asyncRewake`), each conversation waits for a tab once its turn ends. *Give this tab to my agent* then wakes only the conversation that waited last, which takes the tab and carries on, without a word typed. The popup says where the tab goes (*Goes to: localvault: “Vas-y, essayons.”*), from the conversation's folder and the user's last message. A newer wait of the same conversation ends the older one without waking it, and waiting conversations do not keep the relay running.
+
 ## 2.15.0 (unreleased)
 
 - **Give a tab to your agent in one click** (extension 2.15.0: reload it). *Give this tab to my agent*, under *Here* in the popup, replaces *Share with agent*. It offers the tab you are on for 10 minutes (one per browser, until an agent takes it or the tab closes) and copies a line such as `Rocketwright tab: brave-antoine #2033319586 (example.com)` to paste into any chat. `fl_tabs` lists the offered tab first, marked *offered by the user*, and `fl_adopt {offered:true}` takes the latest offer without its number. The debugging bar only shows once an agent takes the tab.

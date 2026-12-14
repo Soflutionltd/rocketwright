@@ -223,6 +223,8 @@ async function openConnection() {
       quickRetries = 0;
       // A relay that writes the files the driven tabs download (see takeFile): the browser then never asks where.
       canTakeFiles = Array.isArray(m.features) && m.features.includes('files');
+      // The conversation a tab given from the popup would wake, shown there (a relay without offers wakes none).
+      await chrome.storage.session.set({ offerTarget: String(m.offerTarget || '') });
       for (const tabId of attached) takeFiles(tabId);
       // named: false while neither the user nor the browser profile gave this browser a name (the popup then asks).
       await store.set({ name: m.name || '', named: m.named !== false, profileName: m.profile || '' });
@@ -240,6 +242,7 @@ async function openConnection() {
   sock.onclose = async (ev) => {
     if (ws !== sock) return;
     ws = null;
+    await chrome.storage.session.remove('offerTarget');
     clearInterval(pingTimer);
     const bad = ev.code === 4401;
     const { autoConnect: on = true } = await store.get('autoConnect');
@@ -267,6 +270,10 @@ async function onMessage(m) {
     return;
   }
   if (m.type === 'pong') return;
+  if (m.type === 'offerTarget') {
+    await chrome.storage.session.set({ offerTarget: String(m.label || '') });
+    return;
+  }
   if (m.type === 'tabNumbers') {
     const numbers = m.numbers && typeof m.numbers === 'object' ? m.numbers : {};
     await chrome.storage.session.set({ tabNumbers: numbers });
@@ -1014,7 +1021,10 @@ async function offerTab(tabId, confirmed) {
   const blocked = hostAllowed(host, (await adoptSettings()).neverAdopt);
   if (blocked && !confirmed) return { confirm: host };
   await chrome.storage.session.set({ offeredTab: { tabId, at: Date.now(), host, blockedOk: blocked } });
-  return { offered: true, until: Date.now() + OFFER_MS, host };
+  // The relay wakes the conversation the user talked to last, if one waits for a tab (rocketwright wait-offer).
+  const { offerTarget = '' } = await chrome.storage.session.get('offerTarget');
+  send({ type: 'offered', tabId, host });
+  return { offered: true, until: Date.now() + OFFER_MS, host, wokeUp: offerTarget };
 }
 
 async function withdrawOffer() {
