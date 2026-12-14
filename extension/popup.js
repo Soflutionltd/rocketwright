@@ -59,49 +59,42 @@ async function render() {
 }
 
 // "Give this tab to my agent": the tab is offered for 10 minutes (fl_tabs lists it first, fl_adopt {offered:true}
-// takes it) and a line naming it is copied, to paste into any AI chat. A tab an agent drives already can be released.
+// takes it, a waiting conversation is woken) and a line naming it is copied, to paste into any AI chat. Given (offered
+// or already taken by an agent), the button turns green and says nothing more; a click on it takes the tab back.
 async function renderOffer(connected) {
   const web = !!tab && /^https?:/.test(tab.url || '');
   const { shared } = tab ? await send({ type: 'isShared', tabId: tab.id }) : { shared: false };
-  const { offered, until } = tab && !shared ? await send({ type: 'offerOf', tabId: tab.id }) : { offered: false };
-  $('offer').dataset.shared = shared ? '1' : '';
-  $('offer').textContent = shared ? 'Release this tab' : 'Give this tab to my agent';
+  const { offered } = tab && !shared ? await send({ type: 'offerOf', tabId: tab.id }) : { offered: false };
+  const given = shared || offered;
+  $('offer').dataset.state = shared ? 'driven' : offered ? 'offered' : '';
+  $('offer').classList.toggle('given', given);
+  $('offer').textContent = given ? 'Given to my agent' : 'Give this tab to my agent';
+  $('offer').title = given ? 'Click to take this tab back from your agent.' : '';
   $('offer').disabled = !connected || !web || !browserKey;
-  $('withdrawLine').classList.toggle('hidden', !offered);
   const { offerTarget = '' } = await chrome.storage.session.get('offerTarget');
-  $('offerTarget').textContent = connected && web && !shared ? (offerTarget ? `Goes to: ${offerTarget}` : 'No conversation is waiting: after the click, tell your agent "look at my tab".') : '';
+  $('offerTarget').textContent = connected && web && !given ? (offerTarget ? `Goes to: ${offerTarget}` : 'No conversation is waiting: after the click, tell your agent "look at my tab".') : '';
   if (!$('offerInfo').dataset.keep) {
     $('offerInfo').className = 'status';
-    $('offerInfo').textContent = !connected ? 'Connect to Rocketwright to give a tab to your agent.'
-      : !web ? 'Only a web page can be given to your agent.'
-        : offered ? `Offered to your agent until ${clock(until)}. Ask it to take your tab, or paste the copied line.` : '';
+    $('offerInfo').textContent = !connected ? 'Connect to Rocketwright to give a tab to your agent.' : !web ? 'Only a web page can be given to your agent.' : '';
   }
 }
-
-const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 /** What the user pastes into a chat: it names the tab, it gives no permission (the offer does). */
 const offerLine = (host) => `Rocketwright tab: ${browserKey} #${tab.id} (${host})`;
 
 async function giveTab(confirmed) {
   $('offerConfirm').classList.add('hidden');
+  showOfferInfo('', '');
   const r = await send({ type: 'offerTab', tabId: tab.id, confirmed });
   if (r.confirm) {
-    showOfferInfo('', '');
     $('offerWarning').textContent = `${r.confirm} is on your list of sites agents never take over. Give this tab to your agent anyway? This applies to this tab only, once.`;
     $('offerConfirm').classList.remove('hidden');
     $('offerAnyway').focus();
     return;
   }
   if (!r.offered) { showOfferInfo(r.text || 'Error: the tab could not be offered.', 'alert'); return; }
-  const line = offerLine(r.host);
-  const given = r.wokeUp ? `Given to ${r.wokeUp}: it is taking the tab now.` : `Offered to your agent until ${clock(r.until)}: ask it to take your tab.`;
-  try {
-    await navigator.clipboard.writeText(line);
-    showOfferInfo(`${given} A line naming this tab was also copied, for any other chat.`, 'ok');
-  } catch {
-    showOfferInfo(`${given} Copying failed: ${line}`, r.wokeUp ? 'ok' : 'alert');
-  }
+  // The line is only a spare, for a chat that cannot be woken: the green button says the tab was given.
+  await navigator.clipboard.writeText(offerLine(r.host)).catch(() => {});
   render();
 }
 
@@ -150,18 +143,14 @@ $('agentWindow').onclick = async () => {
   render();
 };
 $('offer').onclick = async () => {
-  if (!$('offer').dataset.shared) { await giveTab(false); return; }
-  const r = await send({ type: 'unshare', tabId: tab.id });
-  showOfferInfo(r.text, 'ok');
+  const state = $('offer').dataset.state;
+  if (!state) { await giveTab(false); return; }
+  // Green: a click takes the tab back (the offer withdrawn, or the agent let go of it).
+  await send(state === 'driven' ? { type: 'unshare', tabId: tab.id } : { type: 'withdrawOffer' });
   render();
 };
 $('offerAnyway').onclick = () => giveTab(true);
 $('offerCancel').onclick = () => { $('offerConfirm').classList.add('hidden'); };
-$('withdraw').onclick = async () => {
-  const r = await send({ type: 'withdrawOffer' });
-  showOfferInfo(r.text, 'ok');
-  render();
-};
 $('recStart').onclick = async () => {
   const name = $('flow').value.trim().replace(/[^\w.-]+/g, '-');
   if (!name) { $('msg').textContent = 'Give the flow a name first.'; return; }

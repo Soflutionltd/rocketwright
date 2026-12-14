@@ -4,6 +4,10 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.3 (unreleased)
+
+- **The popup says less.** After *Give this tab to my agent*, the button turns green (*Given to my agent*) and no text appears under it; a click on the green button takes the tab back. The line naming the tab is still copied quietly, for a chat that cannot be woken.
+
 ## 2.16.2 (unreleased)
 
 - **A conversation that cannot tell when you last wrote there no longer takes your click.** It counted as written to just now, and won over the conversation you were in. It now comes last. The user's last message is also found in long conversations (it was looked for in the last 512 KB of the transcript only), and the summary written when a conversation is compacted no longer counts as a message of yours.
