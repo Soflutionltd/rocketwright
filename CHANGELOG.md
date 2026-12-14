@@ -4,61 +4,65 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
-## 2.16.11 (unreleased)
+## 2.16.12 (2026-12-14)
+
+- **Every agent is told that browser work goes through Rocketwright.** Rocketwright's instructions, read by any client with or without a hub, now say not to drive a browser with a shell command (`open`, AppleScript, Playwright or Puppeteer, a script on port 9222), another browser tool (Claude in Chrome, a built-in browser on a signed-in page) or clicks on the screen, and name the tool to use instead. Only a hub such as McpHub can block those calls; without one, this is advice the agent reads.
+
+## 2.16.11 (published in 2.16.12)
 
 - **A secret stored in McpHub is pasted behind its sandbox.** fl_paste_secret asks McpHub for the secret when McpHub lets Rocketwright read it (its `vaultRead` list): the McpHub sandbox no longer stops a token Rocketwright stored from being typed into a page. The agent still never sees it.
 
-## 2.16.10 (unreleased)
+## 2.16.10 (published in 2.16.12)
 
 - **Questions drop from the toolbar icon.** When Rocketwright needs your answer (fill a login, capture or paste a secret), the question opens under its icon in the browser window in front of you, instead of a window of its own in the middle of the screen. Click outside it and the answer is no, at once. When the browser is not in front, the separate window still opens, so no question is lost.
 - **No more reload by hand.** An extension loaded from the folder of the Rocketwright that runs reloads itself, once, when that Rocketwright is newer. An extension installed from the store is never reloaded this way.
 
-## 2.16.9 (unreleased)
+## 2.16.9 (published in 2.16.12)
 
 - **A guardrail choice is saved on the click.** Each rule of **Agent guardrails** has three buttons (Block, Ask, Allow) instead of a drop-down, whose choice could come too late after the click to count and was then undone without a word.
 
-## 2.16.8 (unreleased)
+## 2.16.8 (published in 2.16.12)
 
 - **Rocketwright's guardrails are set in the extension.** The settings page has a new **Agent guardrails** section: for each thing an agent might do with a browser outside Rocketwright (open a page in the foreground, AppleScript on a browser, Claude in Chrome, a hand-written CDP script…), choose Block, Ask or Allow. Rocketwright gives these rules with your choices to the MCP hub that runs it (McpHub), at start and again as soon as you change one; the latest change made in any of your browsers counts. McpHub shows them read-only, with one switch to apply them or not. No choice saved yet: Block everywhere.
 
-## 2.16.7 (unreleased)
+## 2.16.7 (published in 2.16.12)
 
 - **Rocketwright brings its own guardrails to McpHub.** The rules that send an agent's browser work to Rocketwright are given by Rocketwright itself, in its `initialize` answer, instead of being written in the hub's configuration.
 
-## 2.16.6 (unreleased)
+## 2.16.6 (2026-12-14)
 
 - **"Look at my tab" answers sooner.** The instructions tell agents to call `fl_adopt {offered:true}` first, with no `fl_tabs` before, and to answer from the snapshot it returns (it holds the page's text) instead of reading the page again: one round trip instead of two or three. "tab" alone counts too. The snapshot of an offered tab now holds 3,000 characters of the page's text (400 for other tabs), unless `text` says otherwise.
 
-## 2.16.5 (unreleased)
+## 2.16.5 (2026-12-14)
 
 - **Nothing under the button when no conversation waits.** Without the `wait-offer` hook, the popup no longer says "No conversation is waiting": the click offers the tab, and you tell your agent "look at my tab".
 
-## 2.16.4 (unreleased)
+## 2.16.4 (2026-12-14)
 
 - **Tab numbers come back after the extension is reloaded.** A reloaded extension lost its numbers, and the relay only sent numbers that had changed: the popup showed *Tab -* and the icon no number. The browser that sends its tabs is now always answered.
 
-## 2.16.3 (unreleased)
+## 2.16.3 (published in 2.16.4)
 
 - **The popup says less.** After *Give this tab to my agent*, the button turns green (*Given to my agent*) and no text appears under it; a click on the green button takes the tab back. The line naming the tab is still copied quietly, for a chat that cannot be woken.
 
-## 2.16.2 (unreleased)
+## 2.16.2 (2026-12-14)
 
 - **A conversation that cannot tell when you last wrote there no longer takes your click.** It counted as written to just now, and won over the conversation you were in. It now comes last. The user's last message is also found in long conversations (it was looked for in the last 512 KB of the transcript only), and the summary written when a conversation is compacted no longer counts as a message of yours.
 
-## 2.16.1 (unreleased)
+## 2.16.1 (2026-12-14)
 
 - **A click goes to the conversation you wrote to last.** 2.16.0 woke the conversation whose agent finished its turn last: an agent working on its own took the click meant for the conversation you were talking to. The relay now goes by the time of your last message in each conversation's transcript; messages from other sessions and background tasks do not count.
 
-## 2.16.0 (unreleased)
+## 2.16.0 (2026-12-14)
 
 - **One click wakes the conversation you wrote to last** (extension 2.16.0: reload it). With `rocketwright wait-offer` as a Claude Code hook on `Stop` (with `asyncRewake`), each conversation waits for a tab once its turn ends. *Give this tab to my agent* then wakes only the conversation you wrote to last (the time of your last message in its transcript, not when its agent finished: an agent working on its own does not take your clicks), which takes the tab and carries on, without a word typed. The popup says where the tab goes (*Goes to: localvault: “Vas-y, essayons.”*), from the conversation's folder and the user's last message. A newer wait of the same conversation ends the older one without waking it, and waiting conversations do not keep the relay running.
 
-## 2.15.0 (unreleased)
+## 2.15.0 (2026-12-14)
 
 - **Give a tab to your agent in one click** (extension 2.15.0: reload it). *Give this tab to my agent*, under *Here* in the popup, replaces *Share with agent*. It offers the tab you are on for 10 minutes (one per browser, until an agent takes it or the tab closes) and copies a line such as `Rocketwright tab: brave-antoine #2033319586 (example.com)` to paste into any chat. `fl_tabs` lists the offered tab first, marked *offered by the user*, and `fl_adopt {offered:true}` takes the latest offer without its number. The debugging bar only shows once an agent takes the tab.
 - **The never-taken-over list holds for shared tabs too.** *Share with agent* gave any tab, a password manager's included, without a word. Offering a site of *Never these sites* now asks first and names it; the confirmation holds for that tab and that site, once. A pasted line only names a tab: it opens nothing on that list.
 
-## 2.14.0 (unreleased)
+## 2.14.0 (2026-12-13)
 
 - **Browsers can be driven through the desktop.** Chrome refuses every extension on its Web Store, including the developer dashboard. `fl_desktop` can now reach a browser window through the accessibility tree. Password managers, terminals, code editors and system settings stay refused.
 - **Open, act and read in one call.** `fl_open` takes `actions`, an optional final `extract`, and `snapshot: false` for a compact result. `close: true` is for a new dedicated tab only.
