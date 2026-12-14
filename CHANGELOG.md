@@ -4,6 +4,10 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.7 (unreleased)
+
+- **Rocketwright brings its own guardrails to McpHub.** The rules that send an agent's browser work to Rocketwright (a page opened in the foreground, AppleScript on a browser, Claude in Chrome, a hand-written CDP script…) are now offered by Rocketwright itself, in its `initialize` answer, instead of being written in the hub's configuration. In McpHub they appear in the rocketwright server's settings, off until you turn them on; a rule you had already written keeps its mode.
+
 ## 2.16.6 (unreleased)
 
 - **"Look at my tab" answers sooner.** The instructions tell agents to call `fl_adopt {offered:true}` first, with no `fl_tabs` before, and to answer from the snapshot it returns (it holds the page's text) instead of reading the page again: one round trip instead of two or three. "tab" alone counts too. The snapshot of an offered tab now holds 3,000 characters of the page's text (400 for other tabs), unless `text` says otherwise.
@@ -14,7 +18,6 @@ The server (npm package `rocketwright`) and the browser extension carry the same
 
 ## 2.16.4 (unreleased)
 
-- **Rocketwright brings its own guardrails to McpHub.** The rules that send an agent's browser work to Rocketwright (a page opened in the foreground, AppleScript on a browser, Claude in Chrome, a hand-written CDP script…) are now offered by Rocketwright itself, in its `initialize` answer, instead of being written in the hub's configuration. In McpHub they appear in the rocketwright server's settings, off until you turn them on; a rule you had already written keeps its mode.
 - **Tab numbers come back after the extension is reloaded.** A reloaded extension lost its numbers, and the relay only sent numbers that had changed: the popup showed *Tab -* and the icon no number. The browser that sends its tabs is now always answered.
 
 ## 2.16.3 (unreleased)
