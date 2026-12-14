@@ -22,6 +22,8 @@ export const HUB_STATE = 'com.soflution.mcphub/state';
 export const HUB_LAUNCH = 'com.soflution.mcphub/launch';
 export const HUB_SESSION = 'com.soflution.mcphub/session';
 export const HUB_VAULT = 'com.soflution.mcphub/vault';
+/** Asks a hub to read back a secret of its vault, among the names its user allows Rocketwright to read. */
+export const HUB_VAULT_READ = 'com.soflution.mcphub/vault/read';
 const STATE_NOTIFICATION = `notifications/${HUB_STATE}`;
 const SESSION_CLOSED_NOTIFICATION = `notifications/${HUB_SESSION}/closed`;
 
@@ -142,6 +144,28 @@ export async function storeViaHub(name: string, tenant: string | undefined, valu
     throw new Error(`the hub refused to store ${tenant ? `${tenant}/` : ''}${name} (names it allows for Rocketwright: ${allowed}): ${(e as Error).message}`);
   }
   return true;
+}
+
+/**
+ * Asks the hub for a secret of its vault, to type it into a page. null when no connected hub offers reading: the
+ * caller reads it another way. A hub that offers it and refuses (a name outside its user's list, a missing name)
+ * throws, with the hub's own words. The value is for the page only, never for a message to the agent.
+ */
+export async function readViaHub(name: string, tenant: string | undefined): Promise<string | null> {
+  for (const server of servers) {
+    const read = (offered(server, HUB_VAULT) as { read?: unknown } | undefined)?.read;
+    if (!Array.isArray(read)) continue;
+    let answer: { value?: unknown };
+    try {
+      answer = await server.server.request({ method: HUB_VAULT_READ, params: { name, ...(tenant ? { tenant } : {}) } }, z.looseObject({ value: z.string().optional() }), { timeout: 30000 });
+    } catch (e) {
+      const allowed = read.filter((n): n is string => typeof n === 'string').join(', ') || 'none';
+      throw new Error(`the hub refused to read ${tenant ? `${tenant}/` : ''}${name} (names it lets Rocketwright read: ${allowed}): ${(e as Error).message}`);
+    }
+    if (typeof answer.value !== 'string' || !answer.value) throw new Error('the hub answered without the secret: nothing was pasted.');
+    return answer.value;
+  }
+  return null;
 }
 
 /** Whether a connected hub stores secrets for Rocketwright (its vault, under the names its user allows). */

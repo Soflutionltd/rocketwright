@@ -4,6 +4,10 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.11 (unreleased)
+
+- **A secret stored in McpHub is pasted behind its sandbox.** fl_paste_secret asks McpHub for the secret when McpHub lets Rocketwright read it (its `vaultRead` list): the McpHub sandbox no longer stops a token Rocketwright stored from being typed into a page. The agent still never sees it.
+
 ## 2.16.10 (unreleased)
 
 - **Questions drop from the toolbar icon.** When Rocketwright needs your answer (fill a login, capture or paste a secret), the question opens under its icon in the browser window in front of you, instead of a window of its own in the middle of the screen. Click outside it and the answer is no, at once. When the browser is not in front, the separate window still opens, so no question is lost.

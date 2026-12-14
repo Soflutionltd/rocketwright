@@ -13,6 +13,7 @@ import { agentRanJs, beforeSecret, elementByRef, loginRunning, markSecretFilled,
 import { siteOf } from './login.js';
 import { sensitiveSite, vaultAllowed, vaultRules } from './fill-policy.js';
 import { hostOf } from './passwords.js';
+import { readViaHub } from './hub.js';
 import { getRelayClient } from './relay-client.js';
 import { remember } from './secrets.js';
 
@@ -29,6 +30,9 @@ function read(bin: string, args: string[]): Promise<string> {
 /** The secret's value, read from the vault only after the user allowed it. */
 async function reveal(d: Destination, host: string): Promise<string> {
   if (d.kind === 'mcphub') {
+    // Behind McpHub, its sandbox forbids its vault: McpHub reads it for us, for the names its user allows.
+    const viaHub = await readViaHub(d.name, d.tenant);
+    if (viaHub !== null) return viaHub;
     const out = (await read(mcphub(), ['vault', 'get', ...(d.tenant ? ['--tenant', d.tenant] : []), d.name, '--reveal'])).replace(/\r?\n$/, '');
     // Older McpHub printed "NAME = value": that whole line would be typed into the field.
     if (out.startsWith(`${d.name} = `) || out.startsWith(`${d.name}=`)) throw new Error('McpHub printed the name with the value (an older McpHub): update it, then try again. Nothing was pasted.');

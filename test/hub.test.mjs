@@ -9,7 +9,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { startFixture } from './fixture.mjs';
 import { cli, testEnv } from './helpers.mjs';
-import { attachHub, launchViaHub, storeViaHub } from '../dist/hub.js';
+import { attachHub, launchViaHub, readViaHub, storeViaHub } from '../dist/hub.js';
 import { parseDestination, store } from '../dist/capture.js';
 
 const SESSION = 'com.soflution.mcphub/session';
@@ -148,5 +148,35 @@ test('a captured secret is stored by the hub when it offers its vault (a sandbox
   await assert.rejects(store('ghp_abcdefghijklmnopqrstuvwxyz0123456789', parseDestination('mcphub:GITHUB_TOKEN')), refusal);
   await assert.rejects(store('cfut_other_value_000000000000', parseDestination('mcphub:CLOUDFLARE_BRANDCHECK')), /never replaced/);
   assert.equal(kept.get('CLOUDFLARE_BRANDCHECK'), 'cfut_abcdefghijklmnopqrstuvwxyz0123');
+  await hub.client.close();
+});
+
+test('a secret is read back through the hub, only when it offers reading', async () => {
+  const VAULT = 'com.soflution.mcphub/vault';
+  const READ = 'com.soflution.mcphub/vault/read';
+  const vault = new Map([['CF_UPDATE_TOKEN_SITE', 'cfat_abcdefghijklmnopqrstuvwxyz'], ['GITHUB_TOKEN', 'ghp_secret']]);
+  const pair = async (experimental) => {
+    const server = new McpServer({ name: 'rocketwright', version: 'test' });
+    attachHub(server, () => {});
+    const client = new Client({ name: 'SomeHub', version: '1' }, { capabilities: { experimental } });
+    client.setRequestHandler(z.object({ method: z.literal(READ), params: z.object({ name: z.string(), tenant: z.string().optional() }) }), async (request) => {
+      const { name } = request.params;
+      if (!name.startsWith('CF_UPDATE_TOKEN_')) throw new Error(`${name} is not in this server's "vaultRead" list`);
+      if (!vault.has(name)) throw new Error(`${name} is not in the McpHub vault`);
+      return { value: vault.get(name) };
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    return { server, client };
+  };
+
+  const writeOnly = await pair({ [VAULT]: { names: ['CF_UPDATE_TOKEN_*'] } });
+  assert.equal(await readViaHub('CF_UPDATE_TOKEN_SITE', undefined), null, 'a hub that only stores reads nothing');
+  await writeOnly.client.close();
+
+  const hub = await pair({ [VAULT]: { names: [], read: ['CF_UPDATE_TOKEN_*'] } });
+  assert.equal(await readViaHub('CF_UPDATE_TOKEN_SITE', undefined), 'cfat_abcdefghijklmnopqrstuvwxyz');
+  await assert.rejects(readViaHub('GITHUB_TOKEN', undefined), (e) => /names it lets Rocketwright read: CF_UPDATE_TOKEN_\*\): .*vaultRead/.test(e.message) && !e.message.includes('ghp_secret'));
+  await assert.rejects(readViaHub('CF_UPDATE_TOKEN_NONE', undefined), /not in the McpHub vault/);
   await hub.client.close();
 });
