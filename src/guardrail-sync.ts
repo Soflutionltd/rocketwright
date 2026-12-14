@@ -10,6 +10,8 @@ interface SavedModes {
   savedAt: number;
 }
 
+/** When the modes in use were saved: a browser that connects with an older choice does not replace them. */
+let appliedSavedAt = 0;
 let listening = false;
 let watching = false;
 let reading: Promise<void> | null = null;
@@ -38,7 +40,10 @@ export function refreshGuardrails(): Promise<void> {
   }
   reading = newestModes()
     .then((saved) => {
-      if (saved && setGuardrailModes(saved.modes)) announceGuardrails();
+      // The latest change counts, even once the browser it was made in has closed.
+      if (!saved || saved.savedAt <= appliedSavedAt) return;
+      appliedSavedAt = saved.savedAt;
+      if (setGuardrailModes(saved.modes)) announceGuardrails();
     })
     .catch(() => { /* no relay or no browser yet: the next connection reads again */ })
     .finally(() => {
