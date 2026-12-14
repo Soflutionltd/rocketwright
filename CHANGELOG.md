@@ -4,6 +4,10 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.5 (unreleased)
+
+- **Nothing under the button when no conversation waits.** Without the `wait-offer` hook, the popup no longer says "No conversation is waiting": the click offers the tab, and you tell your agent "look at my tab".
+
 ## 2.16.4 (unreleased)
 
 - **Tab numbers come back after the extension is reloaded.** A reloaded extension lost its numbers, and the relay only sent numbers that had changed: the popup showed *Tab -* and the icon no number. The browser that sends its tabs is now always answered.

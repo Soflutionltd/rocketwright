@@ -72,7 +72,8 @@ async function renderOffer(connected) {
   $('offer').title = given ? 'Click to take this tab back from your agent.' : '';
   $('offer').disabled = !connected || !web || !browserKey;
   const { offerTarget = '' } = await chrome.storage.session.get('offerTarget');
-  $('offerTarget').textContent = connected && web && !given ? (offerTarget ? `Goes to: ${offerTarget}` : 'No conversation is waiting: after the click, tell your agent "look at my tab".') : '';
+  // Nobody waits (no wait-offer hook): nothing under the button, the user tells their agent "look at my tab".
+  $('offerTarget').textContent = connected && web && !given && offerTarget ? `Goes to: ${offerTarget}` : '';
   if (!$('offerInfo').dataset.keep) {
     $('offerInfo').className = 'status';
     $('offerInfo').textContent = !connected ? 'Connect to Rocketwright to give a tab to your agent.' : !web ? 'Only a web page can be given to your agent.' : '';
