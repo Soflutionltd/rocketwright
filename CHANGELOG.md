@@ -6,6 +6,7 @@ The server (npm package `rocketwright`) and the browser extension carry the same
 
 ## 2.16.4 (unreleased)
 
+- **Rocketwright brings its own guardrails to McpHub.** The rules that send an agent's browser work to Rocketwright (a page opened in the foreground, AppleScript on a browser, Claude in Chrome, a hand-written CDP script…) are now offered by Rocketwright itself, in its `initialize` answer, instead of being written in the hub's configuration. In McpHub they appear in the rocketwright server's settings, off until you turn them on; a rule you had already written keeps its mode.
 - **Tab numbers come back after the extension is reloaded.** A reloaded extension lost its numbers, and the relay only sent numbers that had changed: the popup showed *Tab -* and the icon no number. The browser that sends its tabs is now always answered.
 
 ## 2.16.3 (unreleased)
