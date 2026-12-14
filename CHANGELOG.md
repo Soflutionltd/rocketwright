@@ -4,6 +4,10 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.1 (unreleased)
+
+- **A click goes to the conversation you wrote to last.** 2.16.0 woke the conversation whose agent finished its turn last: an agent working on its own took the click meant for the conversation you were talking to. The relay now goes by the time of your last message in each conversation's transcript; messages from other sessions and background tasks do not count.
+
 ## 2.16.0 (unreleased)
 
 - **One click wakes the conversation you wrote to last** (extension 2.16.0: reload it). With `rocketwright wait-offer` as a Claude Code hook on `Stop` (with `asyncRewake`), each conversation waits for a tab once its turn ends. *Give this tab to my agent* then wakes only the conversation you wrote to last (the time of your last message in its transcript, not when its agent finished: an agent working on its own does not take your clicks), which takes the tab and carries on, without a word typed. The popup says where the tab goes (*Goes to: localvault: “Vas-y, essayons.”*), from the conversation's folder and the user's last message. A newer wait of the same conversation ends the older one without waking it, and waiting conversations do not keep the relay running.
