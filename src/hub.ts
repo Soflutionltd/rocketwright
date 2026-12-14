@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { guardrailsCapability } from './guardrails.js';
+import { GUARDRAILS_NOTIFICATION, guardrailRoutes, guardrailsCapability } from './guardrails.js';
 
 /**
  * What a hub can do for Rocketwright, when Rocketwright runs behind one (one process for all the user's agents,
@@ -13,6 +13,8 @@ import { guardrailsCapability } from './guardrails.js';
  * - session: the hub tells Rocketwright when a conversation has ended, so its tabs are let go at once.
  * - vault: the hub stores a secret Rocketwright captured, under a name its user allowed, when a sandbox keeps
  *   Rocketwright from the hub's own vault.
+ * - guardrails: Rocketwright gives the hub its guardrails with the modes its user set in the extension, and gives
+ *   them again when the user changes them (see guardrails.ts).
  *
  * The keys are McpHub's; any hub may speak them.
  */
@@ -27,6 +29,20 @@ const servers = new Set<McpServer>();
 /** What each connected client was last told. */
 const told = new WeakMap<McpServer, boolean>();
 let holding = false;
+const hubListeners: (() => void)[] = [];
+
+/** Called each time a hub finishes connecting (one that listens to Rocketwright's state). */
+export function onHubInitialized(fn: () => void) {
+  hubListeners.push(fn);
+}
+
+/** Gives every connected hub the guardrails again, with the modes the user just set in the extension. */
+export function announceGuardrails() {
+  for (const s of servers) {
+    if (!offered(s, HUB_STATE)) continue;
+    s.server.notification({ method: GUARDRAILS_NOTIFICATION, params: { routes: guardrailRoutes() } }).catch(() => { /* the client is gone */ });
+  }
+}
 
 function offered(s: McpServer, key: string): unknown {
   const experimental = s.server.getClientCapabilities()?.experimental as Record<string, unknown> | undefined;
@@ -54,7 +70,7 @@ export function holdsState(holds: boolean) {
  */
 export function attachHub(s: McpServer, onSessionClosed: (sessionId: string) => void) {
   // Asked for in the answer to initialize: a hub only sends the end of a conversation to servers that want it.
-  // The guardrails Rocketwright offers a hub (see guardrails.ts): a hub lists them, off until its user turns them on.
+  // The guardrails Rocketwright brings to a hub (see guardrails.ts), with the modes its user set in the extension.
   s.server.registerCapabilities({ experimental: { [HUB_SESSION]: {}, ...guardrailsCapability() } });
   s.server.setNotificationHandler(
     z.object({ method: z.literal(SESSION_CLOSED_NOTIFICATION), params: z.looseObject({ id: z.string().min(1).max(100) }) }),
@@ -62,7 +78,11 @@ export function attachHub(s: McpServer, onSessionClosed: (sessionId: string) => 
   );
   servers.add(s);
   const initialized = s.server.oninitialized;
-  s.server.oninitialized = () => { initialized?.(); tell(s); };
+  s.server.oninitialized = () => {
+    initialized?.();
+    tell(s);
+    if (offered(s, HUB_STATE)) for (const fn of hubListeners) fn();
+  };
   const closed = s.server.onclose;
   s.server.onclose = () => { servers.delete(s); closed?.(); };
 }

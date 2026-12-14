@@ -60,6 +60,43 @@ async function save() {
   setTimeout(() => { for (const id of ['saved', 'savedSensitive']) $(id).textContent = ''; }, 1500);
 }
 
+// Agent guardrails: one mode per rule, sent to the hub by Rocketwright. No mode saved yet: Block everywhere.
+const GUARD_CHOICES = [['auto', 'Block'], ['ask', 'Ask'], ['off', 'Allow']];
+let guardrailList = [];
+
+async function loadGuardrails() {
+  if (!guardrailList.length) guardrailList = await (await fetch(chrome.runtime.getURL('guardrails.json'))).json();
+  const { guardrailModes } = await chrome.storage.local.get('guardrailModes');
+  const modes = guardrailModes?.modes || {};
+  $('guardrails').replaceChildren(...guardrailList.map((rule) => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const text = document.createElement('span');
+    text.className = 'text';
+    const title = document.createElement('span');
+    title.className = 'title';
+    title.textContent = rule.title;
+    const detail = document.createElement('small');
+    detail.textContent = rule.detail;
+    text.append(title, detail);
+    const select = document.createElement('select');
+    select.dataset.rule = rule.id;
+    select.setAttribute('aria-label', rule.title);
+    for (const [value, label] of GUARD_CHOICES) select.append(new Option(label, value));
+    select.value = modes[rule.id] || 'auto';
+    row.append(text, select);
+    return row;
+  }));
+}
+
+async function saveGuardrails() {
+  const modes = {};
+  for (const select of $('guardrails').querySelectorAll('select')) modes[select.dataset.rule] = select.value;
+  await chrome.storage.local.set({ guardrailModes: { modes, savedAt: Date.now() } });
+  $('savedGuardrails').textContent = 'Saved. Your agents follow it from their next call.';
+  setTimeout(() => { $('savedGuardrails').textContent = ''; }, 2500);
+}
+
 function cell(text) {
   const td = document.createElement('td');
   td.textContent = text;
@@ -81,15 +118,17 @@ async function renderHistory() {
 // accessibility tree (to turn the confirmation off, say) is undone.
 let gestureAt = 0;
 for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, (e) => { if (e.isTrusted) gestureAt = Date.now(); }, true);
-const guarded = (fn) => () => (Date.now() - gestureAt < 2000 ? fn() : Promise.all([load(), loadTabs()]));
+const guarded = (fn) => () => (Date.now() - gestureAt < 2000 ? fn() : Promise.all([load(), loadTabs(), loadGuardrails()]));
 for (const id of ['enabled', 'confirm', 'totp', 'capture', 'askSecrets', 'allDomains', 'sensitiveFill', 'sensitiveAsk', 'sensitiveOpen', 'sensitiveSites']) $(id).addEventListener('change', guarded(save));
 $('domains').addEventListener('change', guarded(save));
 $('vaultsAllow').addEventListener('change', guarded(save));
 $('vaultsDeny').addEventListener('change', guarded(save));
 $('adoptOpenTabs').addEventListener('change', guarded(saveTabs));
+$('guardrails').addEventListener('change', guarded(saveGuardrails));
 $('neverAdopt').addEventListener('change', guarded(saveTabs));
 $('clear').addEventListener('click', async () => { await chrome.storage.local.set({ fillHistory: [] }); renderHistory(); });
 chrome.storage.onChanged.addListener((changes) => { if (changes.fillHistory) renderHistory(); });
 load();
 loadTabs();
+loadGuardrails();
 renderHistory();

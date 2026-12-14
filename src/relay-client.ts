@@ -47,6 +47,7 @@ export class RelayClient {
   private nextId = 1;
   private waiters: (() => void)[] = [];
   private browserListeners: ((list: BrowserInfo[]) => void)[] = [];
+  private guardrailListeners: (() => void)[] = [];
   browsers: BrowserInfo[] = [];
   relayVersion = '';
   lastError = '';
@@ -86,6 +87,9 @@ export class RelayClient {
 
   /** Notified each time the list of connected browsers changes (a browser left: forget its driver). */
   onBrowsers(fn: (list: BrowserInfo[]) => void) { this.browserListeners.push(fn); }
+
+  /** Notified when the user changes the agent guardrails in the settings of a connected browser's extension. */
+  onGuardrailsChanged(fn: () => void) { this.guardrailListeners.push(fn); }
 
   /** Connects to the relay daemon, starting it first if no Rocketwright did. */
   ensure(): Promise<void> {
@@ -200,6 +204,7 @@ export class RelayClient {
     }
     switch (m.type) {
       case 'browsers': return this.setBrowsers(m.browsers || []);
+      case 'guardrailsChanged': return this.guardrailListeners.forEach((fn) => fn());
       case 'tabWarning':
         // Said once per page, even if both the extension and the relay pass it on.
         if (!this.warnings.some((w) => w.url === String(m.url || '') && w.id === String(m.id || ''))) this.warnings = [...this.warnings, { url: String(m.url || ''), id: String(m.id || ''), at: Date.now() }].slice(-20);

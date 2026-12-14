@@ -30,6 +30,7 @@ import { listFlows, loadFlow, saveFlow } from './store.js';
 
 import { conversationById, conversationFrom, currentConversation, forgetConversation, nameTask, ROOTS_META, runAs, SESSION_META, whoShares, type ClientIdentity } from './conversation.js';
 import { attachHub } from './hub.js';
+import { watchGuardrails } from './guardrail-sync.js';
 import { VERSION } from './version.js';
 
 
@@ -175,6 +176,8 @@ export function buildServer(): McpServer {
     const ended = conversationById(`session:${sessionId}`);
     if (ended) void endConversation(ended).finally(() => forgetConversation(ended.id));
   });
+  // Behind a hub: its guardrails follow the modes the user sets in the extension's settings (see guardrail-sync.ts).
+  watchGuardrails();
   // Every tool runs as the conversation its call comes from (see conversation.ts): the last argument of a handler
   // is the call's context, whether the tool takes arguments or not.
   const registerTool = s.registerTool.bind(s) as (...a: unknown[]) => unknown;

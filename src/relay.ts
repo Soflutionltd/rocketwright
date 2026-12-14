@@ -414,6 +414,8 @@ class ExtensionBridge {
         this.send({ type: 'demoResult', reqId: m.reqId, text });
         return;
       }
+      // The user changed the agent guardrails in this browser's extension settings: every client reads them again.
+      case 'guardrails': this.relay.broadcastGuardrails(); return;
       case 'ping': this.send({ type: 'pong' }); return;
     }
   }
@@ -935,6 +937,10 @@ export class ExtensionRelay {
   }
 
   /** The user gave a tab from the popup: only the conversation the user wrote to last is woken, the others keep waiting. */
+  broadcastGuardrails() {
+    for (const c of this.clients) c.send({ type: 'guardrailsChanged' });
+  }
+
   deliverOffer(bridge: ExtensionBridge, tabId: number, host: string) {
     const target = this.offerTarget();
     if (!target) return;
@@ -1104,6 +1110,17 @@ export class ExtensionRelay {
         const bridge = this.bridgeFor(p.key);
         if (bridge.legacy) return {};
         return bridge.request('fillRules', {}, 5000);
+      }
+      case 'guardrailModes': {
+        // The modes the user set in this browser's extension settings; an older extension has none.
+        const bridge = this.bridgeFor(p.key);
+        if (bridge.legacy) return {};
+        try {
+          return await bridge.request('guardrailModes', {}, 5000);
+        } catch (e) {
+          if (/Unknown method guardrailModes/.test((e as Error).message)) return {};
+          throw e;
+        }
       }
       case 'fillPolicy':
       case 'fillAudit': {

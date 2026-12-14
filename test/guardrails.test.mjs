@@ -5,7 +5,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { attachHub } from '../dist/hub.js';
-import { GUARDRAILS, HUB_GUARDRAILS } from '../dist/guardrails.js';
+import { readFileSync } from 'node:fs';
+import { GUARDRAILS, HUB_GUARDRAILS, cleanModes, guardrailRoutes, setGuardrailModes } from '../dist/guardrails.js';
+
+const settingsList = JSON.parse(readFileSync(new URL('../extension/guardrails.json', import.meta.url), 'utf8'));
 
 const offered = (tool, input) => GUARDRAILS.filter((rule) => {
   const watched = new RegExp(`^${rule.tool.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
@@ -16,7 +19,8 @@ test('every guardrail is one a hub accepts', () => {
   assert.ok(GUARDRAILS.length > 0 && GUARDRAILS.length <= 50);
   const seen = new Set();
   for (const rule of GUARDRAILS) {
-    assert.deepEqual(Object.keys(rule).filter((key) => !['tool', 'match', 'use', 'why'].includes(key)), [], rule.tool);
+    assert.deepEqual(Object.keys(rule).filter((key) => !['id', 'tool', 'match', 'use', 'why'].includes(key)), [], rule.tool);
+    assert.match(rule.id, /^[a-z0-9-]+$/);
     assert.ok(rule.tool && !/^\*+$/.test(rule.tool), 'a rule on every tool is refused');
     if (rule.match) new RegExp(rule.match);
     assert.match(rule.use, /^fl_[a-z_]+$/);
@@ -47,7 +51,27 @@ test('the guardrails send browser work to Rocketwright and leave the rest alone'
   ]) assert.equal(offered(tool, input).length, 0, `${tool}: ${input}`);
 });
 
-test('the initialize answer offers the guardrails, with no mode', async () => {
+test('the extension settings name every rule, and only those', () => {
+  assert.deepEqual(settingsList.map((rule) => rule.id), GUARDRAILS.map((rule) => rule.id));
+  for (const rule of settingsList) assert.ok(rule.title && rule.detail, rule.id);
+});
+
+test('the user\'s modes go to the hub, and nothing else from the extension', () => {
+  assert.deepEqual(cleanModes({ 'open-url': 'off', 'cdp-script': 'ask', 'open-browser-app': 'sometimes', nope: 'off' }), { 'open-url': 'off', 'cdp-script': 'ask' });
+  assert.deepEqual(cleanModes('off'), {});
+  assert.ok(setGuardrailModes({ 'open-url': 'off' }));
+  assert.ok(!setGuardrailModes({ 'open-url': 'off' }), 'nothing changed');
+  const routes = guardrailRoutes();
+  assert.equal(routes.length, GUARDRAILS.length);
+  assert.ok(routes.every((route) => !('id' in route)));
+  const openUrl = GUARDRAILS.findIndex((rule) => rule.id === 'open-url');
+  assert.equal(routes[openUrl].mode, 'off');
+  assert.equal(routes.filter((route) => 'mode' in route).length, 1);
+  assert.ok(setGuardrailModes({}));
+  assert.ok(guardrailRoutes().every((route) => !('mode' in route)));
+});
+
+test('the initialize answer gives the guardrails, without the extension\'s ids', async () => {
   const s = new McpServer({ name: 'rocketwright', version: 'test' });
   attachHub(s, () => {});
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -55,7 +79,6 @@ test('the initialize answer offers the guardrails, with no mode', async () => {
   const client = new Client({ name: 'SomeHub', version: '1' });
   await client.connect(clientSide);
   const offer = client.getServerCapabilities()?.experimental?.[HUB_GUARDRAILS];
-  assert.deepEqual(offer, { routes: GUARDRAILS.map((rule) => ({ ...rule })) });
-  assert.ok(offer.routes.every((rule) => !('mode' in rule)));
+  assert.deepEqual(offer, { routes: GUARDRAILS.map(({ id: _id, ...rule }) => rule) });
   await client.close();
 });

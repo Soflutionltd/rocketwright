@@ -25,13 +25,15 @@
   tbody tr { border-top: 0.5px solid var(--hairline); }
   #empty { margin: 0; padding: 12px 14px; color: var(--ink-muted); }
   .actions { display: flex; justify-content: flex-end; padding: 10px 14px; border-top: 0.5px solid var(--hairline); }
+  #guardrails .row { border-top: 0.5px solid var(--hairline); }
+  #guardrails select { flex: none; font: inherit; font-size: 12px; padding: 4px 6px; border: 0.5px solid var(--hairline); border-radius: 6px; background: transparent; color: var(--ink); }
 </style>
 </head>
 <body>
 <main>
   <header class="page">
     <div class="brand"><img src="icons/48.png" alt="" draggable="false"><h1>Rocketwright settings</h1></div>
-    <p>Passwords and one-time codes Rocketwright fills from your password manager (1Password, Bitwarden…) in this browser. Only you can change these settings: no agent can, through Rocketwright.</p>
+    <p>Passwords and one-time codes Rocketwright fills from your password manager (1Password, Bitwarden…) in this browser, and what your agents may do outside Rocketwright. Only you can change these settings: no agent can, through Rocketwright.</p>
   </header>
 
   <section class="group">
@@ -105,6 +107,16 @@
     </div>
   </section>
 
+  <section class="group">
+    <h2>Agent guardrails</h2>
+    <div class="card">
+      <div class="block">
+        <p class="note">What your agent may do with a browser outside Rocketwright. Applied by an MCP hub that runs Rocketwright (McpHub), for every agent on this computer; the latest change made in any of your browsers counts. Block: the call is refused and the agent is sent to Rocketwright. Ask: you decide each time. Allow: it goes through.</p>
+      </div>
+      <div id="guardrails"></div>
+      <div class="block"><div id="savedGuardrails" class="status ok" role="status"></div></div>
+    </div>
+  </section>
   <section class="group">
     <h2>Always, whatever the settings</h2>
     <div class="card">

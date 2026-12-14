@@ -16,6 +16,7 @@ const SESSION = 'com.soflution.mcphub/session';
 const STATE = 'com.soflution.mcphub/state';
 const LAUNCH = 'com.soflution.mcphub/launch';
 const VAULT = 'com.soflution.mcphub/vault';
+const GUARDRAILS = 'com.soflution.mcphub/guardrails';
 const stateSchema = z.object({ method: z.literal(`notifications/${STATE}`), params: z.object({ holdsState: z.boolean() }) });
 const tabOf = (snap) => /Tab (t\d+)/.exec(snap)[1];
 const until = async (ok, what) => {
@@ -47,7 +48,10 @@ async function hubClient(experimental) {
 
 test('it asks to hear of ended conversations, tells the hub while it drives tabs, and lets an ended conversation\'s tabs go', async () => {
   const hub = await hubClient({ [STATE]: {}, [SESSION]: { closed: true } });
-  assert.deepEqual(hub.client.getServerCapabilities().experimental, { [SESSION]: {} });
+  const experimental = hub.client.getServerCapabilities().experimental;
+  assert.deepEqual(Object.keys(experimental).sort(), [GUARDRAILS, SESSION].sort());
+  assert.deepEqual(experimental[SESSION], {});
+  assert.ok(experimental[GUARDRAILS].routes.length > 0, 'it gives the hub its guardrails');
 
   const kept = tabOf(await hub.call('fl_open', { url: site.url + '/search', text: 0 }, 'stays'));
   const gone = tabOf(await hub.call('fl_open', { url: site.url + '/login', text: 0 }, 'ends'));

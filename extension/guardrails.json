@@ -1,0 +1,10 @@
+[
+  { "id": "open-browser-app", "title": "Opening a browser from the terminal", "detail": "open -a \"Google Chrome\", Brave, Safari… The agent opens the page with Rocketwright, in a background tab." },
+  { "id": "open-url", "title": "Opening a web address from the terminal", "detail": "open https://… brings a browser to the front. The agent opens it with Rocketwright, in a background tab." },
+  { "id": "applescript-browser", "title": "Driving a browser with AppleScript", "detail": "osascript telling Chrome, Brave, Safari… what to do. The agent drives the page with Rocketwright." },
+  { "id": "playwright-cli", "title": "Playwright or Puppeteer from the terminal", "detail": "playwright open, codegen, screenshot… The agent uses Rocketwright instead." },
+  { "id": "cdp-script", "title": "Hand-written scripts on the browser's debugging port", "detail": "A Node or Python script connecting over CDP (port 9222). The agent drives the browser with Rocketwright." },
+  { "id": "claude-in-chrome", "title": "Claude in Chrome", "detail": "Every tool of the Claude in Chrome extension. Your browser work goes through Rocketwright." },
+  { "id": "computer-use-browser", "title": "Clicking a browser on screen", "detail": "Computer use aimed at Chrome, Brave, Safari, Arc or Chromium. The agent shows or drives the page with Rocketwright." },
+  { "id": "built-in-browser-signed-in", "title": "Signed-in pages in the built-in browser", "detail": "Dashboards, consoles, admin and login pages in Claude's own browser pane. They open in Rocketwright, where you are signed in." }
+]

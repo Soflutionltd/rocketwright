@@ -115,6 +115,11 @@ function send(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
 }
 
+// The user changed the agent guardrails in the settings page: Rocketwright reads them again and tells the hub.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.guardrailModes) send({ type: 'guardrails' });
+});
+
 const HOST_NAME = 'com.soflution.flintrail';
 
 // Ask the local Rocketwright for its token through native messaging. The browser only starts the host
@@ -785,6 +790,12 @@ async function handle(method, p) {
       if (!(await storageProtected)) return { vaultsAllow: [], vaultsDeny: [] };
       const settings = await fillSettings();
       return { vaultsAllow: settings.vaultsAllow, vaultsDeny: settings.vaultsDeny };
+    }
+    case 'guardrailModes': {
+      // The agent guardrails as the user set them in the settings page; nothing while the storage is open to pages.
+      if (!(await storageProtected)) return {};
+      const { guardrailModes } = await chrome.storage.local.get('guardrailModes');
+      return guardrailModes || {};
     }
     case 'pastePolicy':
       return pastePolicy(p);
