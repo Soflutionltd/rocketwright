@@ -17,6 +17,8 @@ export interface Guardrail {
   why: string;
 }
 
+// The expressions are written out as they were in hubs' configurations, so a hub that already has a rule takes
+// it over instead of offering it a second time.
 const BROWSERS = 'Google Chrome|Brave|Safari|Chromium|Arc';
 
 export const GUARDRAILS: readonly Guardrail[] = [
@@ -34,7 +36,7 @@ export const GUARDRAILS: readonly Guardrail[] = [
   },
   {
     tool: 'Bash',
-    match: `^osascript\\b.*(${BROWSERS})`,
+    match: '^osascript\\b.*(Google Chrome|Brave|Safari|Arc|Chromium)',
     use: 'fl_act',
     why: 'The browser is driven through Rocketwright, not AppleScript.',
   },
@@ -57,7 +59,7 @@ export const GUARDRAILS: readonly Guardrail[] = [
   },
   {
     tool: 'mcp__computer-use__*',
-    match: `(${BROWSERS}|com\\.brave|com\\.google\\.Chrome)`,
+    match: '(Brave|Google Chrome|Safari|Arc|Chromium|com\\.brave|com\\.google\\.Chrome)',
     use: 'fl_show',
     why: 'A browser is driven through Rocketwright, not by clicking on screen.',
   },
