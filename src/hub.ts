@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { guardrailsCapability } from './guardrails.js';
 
 /**
  * What a hub can do for Rocketwright, when Rocketwright runs behind one (one process for all the user's agents,
@@ -53,7 +54,8 @@ export function holdsState(holds: boolean) {
  */
 export function attachHub(s: McpServer, onSessionClosed: (sessionId: string) => void) {
   // Asked for in the answer to initialize: a hub only sends the end of a conversation to servers that want it.
-  s.server.registerCapabilities({ experimental: { [HUB_SESSION]: {} } });
+  // The guardrails Rocketwright offers a hub (see guardrails.ts): a hub lists them, off until its user turns them on.
+  s.server.registerCapabilities({ experimental: { [HUB_SESSION]: {}, ...guardrailsCapability() } });
   s.server.setNotificationHandler(
     z.object({ method: z.literal(SESSION_CLOSED_NOTIFICATION), params: z.looseObject({ id: z.string().min(1).max(100) }) }),
     (n) => { onSessionClosed(n.params.id); },
