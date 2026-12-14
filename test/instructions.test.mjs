@@ -21,6 +21,8 @@ test('the server sends its instructions at connection', async () => {
   assert.match(instructions, /opens it by itself, in the background .* is never restarted/);
   assert.match(instructions, /fl_tabs all:true/);
   assert.match(instructions, /fl_reopen/);
+  // Without a hub to hold the agent to it, the instructions alone send every browser task to Rocketwright.
+  assert.match(instructions, /Browser work goes through Rocketwright only: never drive a browser with a shell command \(open, osascript, playwright/);
   // With no browser connected, the user is given the extension's own link right away.
   assert.ok(instructions.includes(`give them its link: ${EXTENSION_URL}`));
   assert.match(EXTENSION_URL, /^https:\/\/chromewebstore\.google\.com\/detail\/rocketwright\//);
