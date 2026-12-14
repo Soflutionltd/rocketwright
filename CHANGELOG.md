@@ -4,6 +4,10 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.6 (unreleased)
+
+- **"Look at my tab" answers sooner.** The instructions tell agents to call `fl_adopt {offered:true}` first, with no `fl_tabs` before, and to answer from the snapshot it returns (it holds the page's text) instead of reading the page again: one round trip instead of two or three. "tab" alone counts too.
+
 ## 2.16.5 (unreleased)
 
 - **Nothing under the button when no conversation waits.** Without the `wait-offer` hook, the popup no longer says "No conversation is waiting": the click offers the tab, and you tell your agent "look at my tab".
