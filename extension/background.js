@@ -1021,7 +1021,7 @@ async function offerTab(tabId, confirmed) {
   const blocked = hostAllowed(host, (await adoptSettings()).neverAdopt);
   if (blocked && !confirmed) return { confirm: host };
   await chrome.storage.session.set({ offeredTab: { tabId, at: Date.now(), host, blockedOk: blocked } });
-  // The relay wakes the conversation the user talked to last, if one waits for a tab (rocketwright wait-offer).
+  // The relay wakes the conversation the user wrote to last, if one waits for a tab (rocketwright wait-offer).
   const { offerTarget = '' } = await chrome.storage.session.get('offerTarget');
   send({ type: 'offered', tabId, host });
   return { offered: true, until: Date.now() + OFFER_MS, host, wokeUp: offerTarget };

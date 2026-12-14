@@ -39,7 +39,7 @@ if (flag('help')) {
   rocketwright test <files>    run a project's test files (they import rocketwright/testing), exit code 1 on a failure
   rocketwright install-browser download the Chromium of the test browser (once; --with-deps also installs its Linux libraries, for CI)
   rocketwright show-trace <f>  open a trace saved by fl_trace
-  rocketwright wait-offer      Claude Code hook (Stop, asyncRewake): wakes the conversation the user talked to last when
+  rocketwright wait-offer      Claude Code hook (Stop, asyncRewake): wakes the conversation the user wrote to last when
                             they click "Give this tab to my agent" in the extension popup
   rocketwright --separate-profile <brand> "<profile>"   move a copy of a browser profile into an instance of its own
                             (macOS): the "is debugging this browser" bar then stays in its windows
@@ -63,7 +63,9 @@ if (args[0] === 'wait-offer') {
     console.error('Usage: rocketwright wait-offer, as a Claude Code hook on Stop (it reads session_id on stdin), or with --key <conversation id> [--label <name>]');
     process.exit(1);
   }
-  const offer = await waitForOffer(loadToken(opt('token', '')), key, opt('label', waiterLabel(input)));
+  const named = waiterLabel(input);
+  // --since: when the user last wrote to this conversation (ms), by hand; else read from its transcript (now if unknown).
+  const offer = await waitForOffer(loadToken(opt('token', '')), key, opt('label', named.label), Number(opt('since', '')) || named.since);
   if (offer === 'superseded') process.exit(0);
   console.error(offerMessage(offer));
   process.exit(2);

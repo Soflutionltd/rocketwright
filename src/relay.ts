@@ -837,8 +837,8 @@ export class ExtensionRelay {
   private clients = new Set<ClientConn>();
   /**
    * Conversations waiting for the user to give them a tab from the popup (rocketwright wait-offer, started by a hook
-   * when each of the agent's turns ends), by connection: the one that waited last is the one the user talked to last,
-   * and only it is woken. They are not Rocketwright clients: they keep no tab and do not keep the daemon up.
+   * when each of the agent's turns ends), by connection, with when the user last wrote to each (at): only the one the
+   * user wrote to last is woken. They are not Rocketwright clients: they keep no tab and do not keep the daemon up.
    */
   private offerWaiters = new Map<ClientConn, { key: string; label: string; at: number }>();
   private idleTimer: NodeJS.Timeout | null = null;
@@ -911,7 +911,7 @@ export class ExtensionRelay {
     return [...this.clients].sort((a, b) => b.lastActive - a.lastActive)[0] || null;
   }
 
-  /** The conversation a tab given from the popup goes to: the one that started waiting last. */
+  /** The conversation a tab given from the popup goes to: the one the user wrote to last. */
   offerTarget(): { conn: ClientConn; key: string; label: string; at: number } | null {
     const [latest] = [...this.offerWaiters].sort((a, b) => b[1].at - a[1].at);
     return latest ? { conn: latest[0], ...latest[1] } : null;
@@ -923,7 +923,7 @@ export class ExtensionRelay {
     for (const b of this.bridges.values()) if (b.connected) b.send({ type: 'offerTarget', label });
   }
 
-  /** The user gave a tab from the popup: only the conversation that waited last is woken, the others keep waiting. */
+  /** The user gave a tab from the popup: only the conversation the user wrote to last is woken, the others keep waiting. */
   deliverOffer(bridge: ExtensionBridge, tabId: number, host: string) {
     const target = this.offerTarget();
     if (!target) return;
@@ -933,13 +933,15 @@ export class ExtensionRelay {
     this.broadcastOfferTarget();
   }
 
-  private waitOffer(conn: ClientConn, key: string, label: string): { ok: true } {
+  private waitOffer(conn: ClientConn, key: string, label: string, since: number): { ok: true } {
     if (!key) throw new Error('key: the conversation\'s own id.');
     // The same conversation waiting again (its next turn ended): the older wait ends without waking it.
     for (const [other, w] of this.offerWaiters) {
       if (other !== conn && w.key === key) { this.offerWaiters.delete(other); other.send({ type: 'superseded' }); }
     }
-    this.offerWaiters.set(conn, { key, label: label.slice(0, 80) || key.slice(0, 8), at: Date.now() });
+    // When the user last wrote there, as the conversation's transcript says; never later than now, now when unknown.
+    const at = Number.isFinite(since) && since > 0 ? Math.min(since, Date.now()) : Date.now();
+    this.offerWaiters.set(conn, { key, label: label.slice(0, 80) || key.slice(0, 8), at });
     this.broadcastOfferTarget();
     return { ok: true };
   }
@@ -986,7 +988,7 @@ export class ExtensionRelay {
         // A waiting conversation may only wait.
         if (m.method !== 'waitOffer') { client.send({ id: m.id, error: 'a waiting conversation may only wait for a tab' }); return; }
         try {
-          client.send({ id: m.id, result: this.waitOffer(client, String(m.params?.key || ''), String(m.params?.label || '')) });
+          client.send({ id: m.id, result: this.waitOffer(client, String(m.params?.key || ''), String(m.params?.label || ''), Number(m.params?.since) || 0) });
         } catch (e) { client.send({ id: m.id, error: (e as Error).message }); }
         return;
       }

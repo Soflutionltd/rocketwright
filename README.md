@@ -283,7 +283,7 @@ In the extension settings (the gear at the top of the popup, section *Your open 
 
 *Give this tab to my agent*, under *Here* in the popup, offers the tab you are on for 10 minutes (one tab per browser, until an agent takes it or you close it) and copies a line such as `Rocketwright tab: brave-antoine #2033319586 (example.com)`. Tell your agent "look at my tab": `fl_tabs` lists the offered tab first and `fl_adopt {offered:true}` takes it without its number, or paste the line into any chat. Offering a site of *Never these sites* asks you first and lets it through for that tab only, once. The pasted line only names the tab: without your click in the popup it opens nothing on that list.
 
-To skip "look at my tab" in Claude Code, add this hook to `~/.claude/settings.json`: when each turn of a conversation ends, it waits for a tab, and the click wakes the conversation you talked to last (the popup names it: *Goes to: ...*). It takes the tab and carries on with what you were doing.
+To skip "look at my tab" in Claude Code, add this hook to `~/.claude/settings.json`: when each turn of a conversation ends, it waits for a tab, and the click wakes the conversation you wrote to last (the popup names it: *Goes to: ...*). It takes the tab and carries on with what you were doing.
 
 ```json
 {

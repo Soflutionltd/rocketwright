@@ -6,7 +6,7 @@ The server (npm package `rocketwright`) and the browser extension carry the same
 
 ## 2.16.0 (unreleased)
 
-- **One click wakes the conversation you talked to last** (extension 2.16.0: reload it). With `rocketwright wait-offer` as a Claude Code hook on `Stop` (with `asyncRewake`), each conversation waits for a tab once its turn ends. *Give this tab to my agent* then wakes only the conversation that waited last, which takes the tab and carries on, without a word typed. The popup says where the tab goes (*Goes to: localvault: “Vas-y, essayons.”*), from the conversation's folder and the user's last message. A newer wait of the same conversation ends the older one without waking it, and waiting conversations do not keep the relay running.
+- **One click wakes the conversation you wrote to last** (extension 2.16.0: reload it). With `rocketwright wait-offer` as a Claude Code hook on `Stop` (with `asyncRewake`), each conversation waits for a tab once its turn ends. *Give this tab to my agent* then wakes only the conversation you wrote to last (the time of your last message in its transcript, not when its agent finished: an agent working on its own does not take your clicks), which takes the tab and carries on, without a word typed. The popup says where the tab goes (*Goes to: localvault: “Vas-y, essayons.”*), from the conversation's folder and the user's last message. A newer wait of the same conversation ends the older one without waking it, and waiting conversations do not keep the relay running.
 
 ## 2.15.0 (unreleased)
 
