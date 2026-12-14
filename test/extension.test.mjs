@@ -184,6 +184,9 @@ test('each window has an id no other window gets and a name, and the agent works
     return { badge: await chrome.action.getBadgeText({ tabId: t.id }), number: tabNumbers[t.id] };
   }, site.url + path);
   await waitFor(async () => { const b = await badgeOf('/search'); return b.number && b.badge === String(b.number); });
+  // An extension reloaded has lost its numbers, which did not change here: they come back when it sends its tabs.
+  await sw.evaluate(async () => { await chrome.storage.session.remove('tabNumbers'); sendTabsSoon(); });
+  assert.equal(await waitFor(async () => !!(await badgeOf('/search')).number), true, 'the numbers come back unchanged');
   // Renamed since: the conversation keeps to the window by its id.
   await sw.evaluate((id) => renameWindow(id, 'Books'), other);
   const next = await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', evenIfSiteOpen: true, newTab: true, text: 0 });

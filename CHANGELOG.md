@@ -4,6 +4,10 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.4 (unreleased)
+
+- **Tab numbers come back after the extension is reloaded.** A reloaded extension lost its numbers, and the relay only sent numbers that had changed: the popup showed *Tab -* and the icon no number. The browser that sends its tabs is now always answered.
+
 ## 2.16.3 (unreleased)
 
 - **The popup says less.** After *Give this tab to my agent*, the button turns green (*Given to my agent*) and no text appears under it; a click on the green button takes the tab back. The line naming the tab is still copied quietly, for a chat that cannot be woken.

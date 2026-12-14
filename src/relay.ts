@@ -366,7 +366,18 @@ class ExtensionBridge {
       case 'tabs': {
         // Every open tab of this browser in its order, with its window (2.12.3 on): each is numbered from its place in its window.
         const open = Array.isArray(m.tabs) ? m.tabs.map((t: { tabId?: unknown; window?: unknown }) => ({ tabId: Number(t?.tabId), window: Number.isInteger(t?.window) ? Number(t.window) : undefined })) : [];
-        this.relay.sendTabNumbers(this.relay.tabNumbers.sync(this.instance, open));
+        const changed = this.relay.tabNumbers.sync(this.instance, open);
+        // The browser that sent its tabs is always answered: an extension reloaded lost the numbers it had, even when
+        // they did not change here (it reconnected before its old connection closed).
+        if (!changed.has(this.instance)) {
+          const mine: Numbers = {};
+          for (const t of open) {
+            const n = this.relay.tabNumbers.numberOf(this.instance, t.tabId);
+            if (n !== undefined) mine[t.tabId] = n;
+          }
+          changed.set(this.instance, mine);
+        }
+        this.relay.sendTabNumbers(changed);
         return;
       }
       case 'shared': { this.addTab(m.tabId, m.targetInfo, null); return; }
