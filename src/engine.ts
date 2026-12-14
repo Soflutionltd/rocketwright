@@ -710,7 +710,7 @@ export async function waitForPerson(page: Page, seconds: number): Promise<boolea
 }
 
 /** A tab of a user browser as the extension lists it. */
-interface ListedTab { id?: number; window?: number; windowKey?: string; windowName?: string; name?: string; number?: number; origin?: string; title?: string; attached?: boolean }
+interface ListedTab { id?: number; window?: number; windowKey?: string; windowName?: string; name?: string; number?: number; origin?: string; title?: string; attached?: boolean; offered?: boolean; offeredAt?: number }
 
 const inWindow = (t: ListedTab, wanted: string) => {
   const w = wanted.toLowerCase();
@@ -896,7 +896,7 @@ async function openIn(where: Driven, url: string | undefined, placement: Placeme
 export async function adoptTab(match: string, browserName?: string, mode: MatchMode = 'contains'): Promise<string> {
   const where = await getDriven(browserName);
   const page = await takeOver(where, match, mode);
-  if (!page) throw new Error(`No open tab in ${where.name} whose URL contains "${match}"${where.viaExtension ? ' that this conversation may take: it is driven by another conversation, or the extension is older than 1.5 (share the tab from the Rocketwright popup then)' : ''}.`);
+  if (!page) throw new Error(`No open tab in ${where.name} whose URL contains "${match}"${where.viaExtension ? ' that this conversation may take: it is driven by another conversation, or the extension is older than 1.5 (give the tab from the Rocketwright popup then: Give this tab to my agent)' : ''}.`);
   return register(page, where);
 }
 
@@ -1117,6 +1117,29 @@ export async function adoptTabByNumber(n: number, browserName?: string, windowWa
     throw new Error(`Tab ${n} is in ${found.length} windows (each window counts its tabs from 1): ${which.join('; ')}. Nothing was taken: give window (and browser if needed), or ask the user which one they mean.`);
   }
   return adoptTabById(found[0]!.tabId, found[0]!.key);
+}
+
+/**
+ * The tab the user offered from the extension popup ("Give this tab to my agent"), the most recent one across the
+ * connected browsers (or in browserName only). The extension decides whether it may be taken: the offer itself is
+ * the user's permission, a site of their never-taken-over list needs their confirmation in the popup.
+ */
+export async function adoptOfferedTab(browserName?: string): Promise<string> {
+  const relay = getRelayClient();
+  if (!relay) throw new Error('An offered tab is a tab of the user\'s browsers, and the extension relay is turned off (ROCKETWRIGHT_RELAY=off).');
+  await relay.ensure();
+  const asked = browserName ? relay.find(browserName) : undefined;
+  if (browserName && !asked) throw new Error(`Browser "${browserName}" is not connected (see fl_extension).`);
+  const offers: { key: string; tab: ListedTab }[] = [];
+  for (const b of asked ? [asked] : relay.browsers) {
+    const all = await relay.request('tabs', { key: b.key }, 5000).catch(() => null) as ListedTab[] | null;
+    for (const t of Array.isArray(all) ? all : []) if (t.offered && typeof t.id === 'number') offers.push({ key: b.key, tab: t });
+  }
+  const latest = offers.sort((a, b) => (b.tab.offeredAt || 0) - (a.tab.offeredAt || 0))[0];
+  if (!latest) {
+    throw new Error(`No tab is offered${browserName ? ` in ${browserName}` : ''}. Ask the user to click "Give this tab to my agent" in the Rocketwright extension popup, on the tab they mean (an offer lasts 10 minutes and needs extension 2.15.0 or later), or to give its number from the popup.`);
+  }
+  return adoptTabById(latest.tab.id!, latest.key);
 }
 
 /**

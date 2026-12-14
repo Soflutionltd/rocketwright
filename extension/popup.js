@@ -2,6 +2,7 @@ const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
 let tab = null;
 let windowLoaded = false;
+let browserKey = '';
 
 /** "brave-soflution" as people say it: "Brave Soflution". */
 const spoken = (key) => key.split('-').filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
@@ -34,12 +35,8 @@ async function render() {
   }
   $('connect').classList.toggle('hidden', connected);
   $('disconnect').classList.toggle('hidden', !connected);
-  $('share').disabled = !connected || !tab;
-  if (tab) {
-    const { shared } = await send({ type: 'isShared', tabId: tab.id });
-    $('share').textContent = shared ? 'Release this tab' : 'Share with agent';
-    $('share').dataset.shared = shared ? '1' : '';
-  }
+  browserKey = s.name || '';
+  await renderOffer(connected);
   if (tab) {
     const { windowId } = await send({ type: 'getAgentWindow' });
     const isAgent = windowId === tab.windowId;
@@ -59,6 +56,56 @@ async function render() {
   $('flow').disabled = !!rec;
   if (rec) $('flow').value = rec.name;
   $('recinfo').textContent = rec ? `● Recording "${rec.name}": ${rec.steps} step${rec.steps === 1 ? '' : 's'}` : '';
+}
+
+// "Give this tab to my agent": the tab is offered for 10 minutes (fl_tabs lists it first, fl_adopt {offered:true}
+// takes it) and a line naming it is copied, to paste into any AI chat. A tab an agent drives already can be released.
+async function renderOffer(connected) {
+  const web = !!tab && /^https?:/.test(tab.url || '');
+  const { shared } = tab ? await send({ type: 'isShared', tabId: tab.id }) : { shared: false };
+  const { offered, until } = tab && !shared ? await send({ type: 'offerOf', tabId: tab.id }) : { offered: false };
+  $('offer').dataset.shared = shared ? '1' : '';
+  $('offer').textContent = shared ? 'Release this tab' : 'Give this tab to my agent';
+  $('offer').disabled = !connected || !web || !browserKey;
+  $('withdrawLine').classList.toggle('hidden', !offered);
+  if (!$('offerInfo').dataset.keep) {
+    $('offerInfo').className = 'status';
+    $('offerInfo').textContent = !connected ? 'Connect to Rocketwright to give a tab to your agent.'
+      : !web ? 'Only a web page can be given to your agent.'
+        : offered ? `Offered to your agent until ${clock(until)}. Ask it to take your tab, or paste the copied line.` : '';
+  }
+}
+
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+/** What the user pastes into a chat: it names the tab, it gives no permission (the offer does). */
+const offerLine = (host) => `Rocketwright tab: ${browserKey} #${tab.id} (${host})`;
+
+async function giveTab(confirmed) {
+  $('offerConfirm').classList.add('hidden');
+  const r = await send({ type: 'offerTab', tabId: tab.id, confirmed });
+  if (r.confirm) {
+    showOfferInfo('', '');
+    $('offerWarning').textContent = `${r.confirm} is on your list of sites agents never take over. Give this tab to your agent anyway? This applies to this tab only, once.`;
+    $('offerConfirm').classList.remove('hidden');
+    $('offerAnyway').focus();
+    return;
+  }
+  if (!r.offered) { showOfferInfo(r.text || 'Error: the tab could not be offered.', 'alert'); return; }
+  const line = offerLine(r.host);
+  try {
+    await navigator.clipboard.writeText(line);
+    showOfferInfo(`Copied. Offered to your agent until ${clock(r.until)}: ask it to take your tab, or paste the line.`, 'ok');
+  } catch {
+    showOfferInfo(`Offered until ${clock(r.until)}. Copying failed: copy this line yourself: ${line}`, 'alert');
+  }
+  render();
+}
+
+function showOfferInfo(text, kind) {
+  $('offerInfo').dataset.keep = '1';
+  $('offerInfo').className = `status ${kind}`;
+  $('offerInfo').textContent = text;
 }
 
 // The tabs agents drive in this browser, each with its window, its place from the left and the conversation that
@@ -99,9 +146,17 @@ $('agentWindow').onclick = async () => {
   $('msg').textContent = r.text;
   render();
 };
-$('share').onclick = async () => {
-  const r = await send({ type: $('share').dataset.shared ? 'unshare' : 'share', tabId: tab.id });
-  $('msg').textContent = r.text;
+$('offer').onclick = async () => {
+  if (!$('offer').dataset.shared) { await giveTab(false); return; }
+  const r = await send({ type: 'unshare', tabId: tab.id });
+  showOfferInfo(r.text, 'ok');
+  render();
+};
+$('offerAnyway').onclick = () => giveTab(true);
+$('offerCancel').onclick = () => { $('offerConfirm').classList.add('hidden'); };
+$('withdraw').onclick = async () => {
+  const r = await send({ type: 'withdrawOffer' });
+  showOfferInfo(r.text, 'ok');
   render();
 };
 $('recStart').onclick = async () => {

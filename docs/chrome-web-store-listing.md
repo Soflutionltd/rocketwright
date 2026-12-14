@@ -42,7 +42,7 @@ Let a local AI agent (the Rocketwright MCP server running on the user's own comp
 ### Justification: debugger
 
 ```text
-Rocketwright drives tabs for the user's local AI agent by sending Chrome DevTools Protocol commands to them (navigate, click, type, read the page). chrome.debugger is the only extension API that provides this. It is attached only to tabs the agent opened, tabs the user shared from the popup and, unless the user turned that off in the settings, a tab the user has open that the agent asks for by its address (never a site the user listed). Chrome shows its debugging bar while it is attached.
+Rocketwright drives tabs for the user's local AI agent by sending Chrome DevTools Protocol commands to them (navigate, click, type, read the page). chrome.debugger is the only extension API that provides this. It is attached only to tabs the agent opened, the tab the user gave from the popup (Give this tab to my agent) and, unless the user turned that off in the settings, a tab the user has open that the agent asks for by its address (never a site the user listed). Chrome shows its debugging bar while it is attached.
 ```
 
 ### Justification: tabs

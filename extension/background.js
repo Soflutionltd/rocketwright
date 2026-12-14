@@ -1,6 +1,6 @@
 // Rocketwright extension service worker.
 // Connects to the local Rocketwright relay (ws://127.0.0.1:<port>/extension) and executes CDP commands
-// on tabs with chrome.debugger. Only tabs opened by the agent, or shared from the popup, are attached.
+// on tabs with chrome.debugger. Only tabs opened by the agent, or taken over by it, are attached.
 const VERSION = chrome.runtime.getManifest().version;
 // Tabs driven through chrome.debugger. The browser keeps them attached when it restarts this service
 // worker, so the set lives in session storage too and is read back at startup.
@@ -789,11 +789,12 @@ async function handle(method, p) {
       const named = new Map((await windowNames()).map((w) => [w.id, w]));
       const tabNamed = await tabNames();
       const numbers = await tabNumbersNow();
+      const offer = await currentOffer();
       return all.map((t) => {
         let origin = '';
         try { origin = t.url ? new URL(t.url).origin : ''; } catch { /* chrome:// and the like */ }
         const w = named.get(t.windowId);
-        return { id: t.id, window: t.windowId, index: t.index + 1, windowKey: w?.key || '', windowName: w?.name || '', name: tabNamed[t.id]?.name || '', number: numbers[t.id] || 0, origin: origin === 'null' ? '' : origin, title: t.title || '', attached: attached.has(t.id) };
+        return { id: t.id, window: t.windowId, index: t.index + 1, windowKey: w?.key || '', windowName: w?.name || '', name: tabNamed[t.id]?.name || '', number: numbers[t.id] || 0, origin: origin === 'null' ? '' : origin, title: t.title || '', attached: attached.has(t.id), ...(offer?.tabId === t.id ? { offered: true, offeredAt: offer.at } : {}) };
       });
     }
     case 'windows':
@@ -951,6 +952,8 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   foreignTabs.delete(tabId);
   await restored;
   if (attached.delete(tabId)) { await saveAttached(); send({ type: 'tabClosed', tabId }); }
+  const { offeredTab } = await chrome.storage.session.get('offeredTab');
+  if (offeredTab?.tabId === tabId) await withdrawOffer();
   const { recording } = await store.get('recording');
   if (recording?.tabId === tabId) stopDemo();
 });
@@ -985,11 +988,60 @@ async function closeOpenTab(p) {
   return { closed: true };
 }
 
+// ---------- a tab the user offers from the popup ----------
+// "Give this tab to my agent": the popup marks the tab it shows as offered, one tab per browser, for OFFER_MS or until
+// it closes or an agent takes it. fl_tabs lists it first and fl_adopt {offered:true} takes it without its number.
+// Only the popup's click makes an offer (session storage, out of reach of web pages): a line pasted into a chat only
+// points at the tab. A site of the never-taken-over list is offered only when the user confirmed it in the popup, and
+// that confirmation holds for that site in that tab, once.
+const OFFER_MS = 10 * 60 * 1000;
+const fromPopup = (sender) => sender.id === chrome.runtime.id && !sender.tab && String(sender.url || '').startsWith(chrome.runtime.getURL('popup.html'));
+
+/** The offer still standing, or null (expired or its tab closed: then forgotten). */
+async function currentOffer() {
+  const { offeredTab: offer } = await chrome.storage.session.get('offeredTab');
+  if (!offer) return null;
+  const tab = Date.now() - offer.at < OFFER_MS ? await chrome.tabs.get(offer.tabId).catch(() => null) : null;
+  if (tab) return offer;
+  await chrome.storage.session.remove('offeredTab');
+  return null;
+}
+
+async function offerTab(tabId, confirmed) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || !tab.url || !webUrl(tab.url) || tab.url === 'about:blank') return { text: 'Error: only a web page can be given to an agent.' };
+  const host = new URL(tab.url).hostname.toLowerCase();
+  const blocked = hostAllowed(host, (await adoptSettings()).neverAdopt);
+  if (blocked && !confirmed) return { confirm: host };
+  await chrome.storage.session.set({ offeredTab: { tabId, at: Date.now(), host, blockedOk: blocked } });
+  return { offered: true, until: Date.now() + OFFER_MS, host };
+}
+
+async function withdrawOffer() {
+  await chrome.storage.session.remove('offeredTab');
+}
+
 async function adoptOpenTab(p) {
-  if (!(await storageProtected)) return { refused: 'this browser cannot protect the extension settings from web pages, so taking over open tabs stays off' };
   const settings = await adoptSettings();
-  if (!settings.adoptOpenTabs) return { refused: 'taking over open tabs is turned off in the Rocketwright extension settings: share the tab from the extension instead' };
   const hostOf = (t) => { try { return new URL(t.url).hostname.toLowerCase(); } catch { return ''; } };
+  // The tab the user offered from the popup: their click is the permission, whatever the settings for other tabs.
+  // A site of the never list only with the user's confirmation, and only while the tab is still on that site.
+  if (typeof p.tabId === 'number') {
+    const offer = await currentOffer();
+    if (offer && offer.tabId === p.tabId) {
+      const tab = await chrome.tabs.get(p.tabId).catch(() => null);
+      if (!tab || !tab.url || !webUrl(tab.url) || tab.url === 'about:blank' || attached.has(tab.id)) return { tabId: null };
+      const host = hostOf(tab);
+      if (hostAllowed(host, settings.neverAdopt) && !(offer.blockedOk && host === offer.host)) {
+        return { refused: `${host} is in the Rocketwright extension's list of sites agents never take over, and the user did not confirm giving it to an agent` };
+      }
+      const targetInfo = await attach(tab.id);
+      await withdrawOffer();
+      return { tabId: tab.id, targetInfo, offered: true, window: windowInfo((await windowNames()).find((w) => w.id === tab.windowId)) };
+    }
+  }
+  if (!(await storageProtected)) return { refused: 'this browser cannot protect the extension settings from web pages, so taking over open tabs stays off' };
+  if (!settings.adoptOpenTabs) return { refused: 'taking over open tabs is turned off in the Rocketwright extension settings: the user can give a tab from the extension popup instead (Give this tab to my agent)' };
   // One tab by its id, as listTabs gave it (fl_tabs all): the same checks as by address.
   if (typeof p.tabId === 'number') {
     const tab = await chrome.tabs.get(p.tabId).catch(() => null);
@@ -1255,13 +1307,17 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const x = (await tabNames())[msg.tabId];
         return reply({ name: x?.name || '', manual: !!x?.manual, number: (await tabNumbersNow())[msg.tabId] || 0 });
       }
-      case 'share': {
-        if (!ws || ws.readyState !== WebSocket.OPEN) return reply({ text: 'Error: connect to Rocketwright first.' });
-        try {
-          const targetInfo = await attach(msg.tabId);
-          send({ type: 'shared', tabId: msg.tabId, targetInfo });
-          return reply({ text: 'Tab shared with your agent.' });
-        } catch (e) { return reply({ text: `Error: ${e.message}` }); }
+      case 'offerTab':
+        // Only the popup's own click: confirmed is the user's answer to "this site is on the never list".
+        if (!fromPopup(sender) || typeof msg.tabId !== 'number') return reply({});
+        return reply(await offerTab(msg.tabId, msg.confirmed === true));
+      case 'withdrawOffer':
+        if (!fromPopup(sender)) return reply({});
+        await withdrawOffer();
+        return reply({ text: 'Offer withdrawn.' });
+      case 'offerOf': {
+        const offer = await currentOffer();
+        return reply(offer && offer.tabId === msg.tabId ? { offered: true, until: offer.at + OFFER_MS } : { offered: false });
       }
       case 'unshare':
         await detach(msg.tabId, 'unshared');

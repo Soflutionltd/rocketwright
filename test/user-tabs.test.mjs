@@ -72,6 +72,74 @@ test('fl_tabs all lists the user\'s open tabs with an id, and fl_adopt takes one
   await mine.close();
 });
 
+test('a tab the user gives from the popup is listed first, taken with fl_adopt offered, and a blocked site needs their confirmation', async () => {
+  const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+  const tabIdOf = (url) => sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, url);
+  const offer = (id, confirmed) => sw.evaluate(([i, c]) => offerTab(i, c), [id, confirmed]);
+  const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ adoptSettings: s }), v);
+  await assert.rejects(mcp.call('fl_adopt', { offered: true }), /No tab is offered\. Ask the user to click "Give this tab to my agent"/);
+
+  // Only the popup's own page may offer: a content script (it has a tab) or another extension page may not.
+  const popupUrl = await sw.evaluate(() => chrome.runtime.getURL('popup.html'));
+  assert.deepEqual(await sw.evaluate((u) => [
+    fromPopup({ id: chrome.runtime.id, url: u }),
+    fromPopup({ id: chrome.runtime.id, url: u, tab: { id: 1 } }),
+    fromPopup({ id: chrome.runtime.id, url: chrome.runtime.getURL('options.html') }),
+    fromPopup({ id: 'another-extension', url: u }),
+  ], popupUrl), [true, false, false, false]);
+
+  const other = await ctx.newPage();
+  await other.goto(site.url + '/search?other=1');
+  const mine = await ctx.newPage();
+  await mine.goto(site.url + '/search?offered=1');
+  const id = await tabIdOf(site.url + '/search?offered=1');
+  const given = await offer(id, false);
+  assert.equal(given.offered, true);
+  assert.equal(given.host, new URL(site.url).hostname);
+  const listed = await mcp.call('fl_tabs', { all: true });
+  const first = listed.split('\n').find((l) => /^  .*#\d+/.test(l));
+  assert.match(first, new RegExp(`#${id} .*  \\[offered by the user\\]$`));
+  assert.match(listed, /take it with fl_adopt \{offered:true\}/);
+  const snap = await mcp.call('fl_adopt', { offered: true, text: 0 });
+  assert.match(snap, /^Tab (t\d+) \[chromium\]\n[^]*URL: .*\/search\?offered=1/);
+  // Taken: the offer is used up.
+  assert.doesNotMatch(await mcp.call('fl_tabs', { all: true }), /offered by the user/);
+  await mcp.call('fl_release', { tab: /Tab (t\d+)/.exec(snap)[1] });
+
+  // An offer ends after 10 minutes, and when its tab closes.
+  await offer(id, false);
+  await sw.evaluate(async () => { const { offeredTab } = await chrome.storage.session.get('offeredTab'); await chrome.storage.session.set({ offeredTab: { ...offeredTab, at: Date.now() - 11 * 60 * 1000 } }); });
+  await assert.rejects(mcp.call('fl_adopt', { offered: true }), /No tab is offered/);
+  const otherId = await tabIdOf(site.url + '/search?other=1');
+  await offer(otherId, false);
+  await other.close();
+  await waitFor(async () => !(await sw.evaluate(() => chrome.storage.session.get('offeredTab'))).offeredTab);
+
+  // A site of the never-taken-over list: the popup asks first, and only the confirmed offer opens it, once.
+  await settings({ adoptOpenTabs: true, neverAdopt: [new URL(site.url).hostname] });
+  try {
+    assert.deepEqual(await offer(id, false), { confirm: new URL(site.url).hostname });
+    await assert.rejects(mcp.call('fl_adopt', { offered: true }), /No tab is offered/);
+    await assert.rejects(mcp.call('fl_adopt', { browser: 'chromium', id }), /never take over/);
+    assert.equal((await offer(id, true)).offered, true);
+    // A pasted line names the tab by browser and #id: that same offer is what lets it through.
+    const taken = await mcp.call('fl_adopt', { browser: 'chromium', id, text: 0 });
+    assert.match(taken, /URL: .*\/search\?offered=1/);
+    const tab = /Tab (t\d+)/.exec(taken)[1];
+    await mcp.call('fl_release', { tab });
+    await assert.rejects(mcp.call('fl_adopt', { browser: 'chromium', id }), /never take over/);
+    // Confirmed for one site only: the tab gone to another site of the list is refused.
+    await settings({ adoptOpenTabs: true, neverAdopt: [new URL(site.url).hostname, 'localhost'] });
+    await offer(id, true);
+    await mine.goto(site.url.replace('127.0.0.1', 'localhost') + '/search?moved=1');
+    await assert.rejects(mcp.call('fl_adopt', { offered: true }), /did not confirm giving it to an agent/);
+  } finally {
+    await settings({ adoptOpenTabs: true, neverAdopt: [] });
+    await sw.evaluate(() => withdrawOffer());
+    await mine.close();
+  }
+});
+
 test('each tab has a name of its own in its browser, the user can change it, and fl_adopt takes a tab by its name', async () => {
   const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
   // A browser with neither a name typed by the user nor a profile name is told so: the popup asks for one.

@@ -4,6 +4,11 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.15.0 (unreleased)
+
+- **Give a tab to your agent in one click** (extension 2.15.0: reload it). *Give this tab to my agent*, under *Here* in the popup, replaces *Share with agent*. It offers the tab you are on for 10 minutes (one per browser, until an agent takes it or the tab closes) and copies a line such as `Rocketwright tab: brave-antoine #2033319586 (example.com)` to paste into any chat. `fl_tabs` lists the offered tab first, marked *offered by the user*, and `fl_adopt {offered:true}` takes the latest offer without its number. The debugging bar only shows once an agent takes the tab.
+- **The never-taken-over list holds for shared tabs too.** *Share with agent* gave any tab, a password manager's included, without a word. Offering a site of *Never these sites* now asks first and names it; the confirmation holds for that tab and that site, once. A pasted line only names a tab: it opens nothing on that list.
+
 ## 2.14.0 (unreleased)
 
 - **Browsers can be driven through the desktop.** Chrome refuses every extension on its Web Store, including the developer dashboard. `fl_desktop` can now reach a browser window through the accessibility tree. Password managers, terminals, code editors and system settings stay refused.
