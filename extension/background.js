@@ -35,22 +35,24 @@ async function setStatus(status, detail = '') {
   refreshBadge();
 }
 
-// The badge of each tab shows that tab's number ("47"), the one agents take it by ("work in tab 47"); the tooltip
-// gives the whole address: browser, window, tab. A recording shows REC everywhere instead, and a browser that is not
-// connected shows nothing.
+// Hiding the number leaves the full address in the tooltip. Recording always shows REC.
+let badgeRevision = 0;
 async function refreshBadge() {
-  const { status, recording } = await store.get(['status', 'recording']);
+  const revision = ++badgeRevision;
+  const { status, recording, showTabNumber = true } = await store.get(['status', 'recording', 'showTabNumber']);
   const connected = status === 'connected' && !recording;
   const tabs = await chrome.tabs.query({});
   const wins = connected ? new Map((await windowNames()).map((w) => [w.id, w])) : new Map();
   const { tabNumbers: numbers = {} } = connected ? await chrome.storage.session.get('tabNumbers') : {};
   const browser = connected ? await browserName() : '';
+  // The setting or recording state may have changed while we looked up the windows.
+  if (revision !== badgeRevision) return;
   for (const t of tabs) {
     const w = wins.get(t.windowId);
     const n = connected && numbers[t.id] ? String(numbers[t.id]) : null;
     const win = w && WINDOW_KEY.test(w.key) ? `window ${w.key.slice(1)}` : '';
     // null: this tab shows the badge of the whole browser again.
-    chrome.action.setBadgeText({ tabId: t.id, text: n }).catch(() => {});
+    chrome.action.setBadgeText({ tabId: t.id, text: showTabNumber ? n : null }).catch(() => {});
     // setTitle takes no null (Chrome throws before the promise): the manifest's title stands for the default.
     const title = n ? `Rocketwright: ${[browser, win, `tab ${n}`].filter(Boolean).join(' › ')}` : chrome.runtime.getManifest().action.default_title;
     chrome.action.setTitle({ tabId: t.id, title }).catch(() => {});
@@ -58,7 +60,7 @@ async function refreshBadge() {
   if (recording) {
     chrome.action.setBadgeBackgroundColor({ color: '#E5262B' });
     chrome.action.setBadgeText({ text: 'REC' });
-  } else if (status === 'connected') {
+  } else if (connected && showTabNumber) {
     chrome.action.setBadgeBackgroundColor({ color: '#FF6A1A' });
     chrome.action.setBadgeText({ text: 'ON' });
   } else {
@@ -66,8 +68,7 @@ async function refreshBadge() {
   }
 }
 
-// A tab opened, moved to another window, or loading a page (the browser then forgets the tab's own badge) takes
-// the number of the window it is in. Many at once (a session restored) make one pass.
+// Chrome forgets a tab's badge on navigation. Group bursts of changes into one refresh.
 let badgeSoon = null;
 function refreshBadgeSoon() {
   if (badgeSoon) return;
@@ -78,10 +79,8 @@ chrome.tabs.onAttached.addListener(refreshBadgeSoon);
 chrome.tabs.onUpdated.addListener((_tabId, change) => { if (change.status) refreshBadgeSoon(); });
 
 // ---- Tab numbers ------------------------------------------------------------------------------------
-// Each tab has a number from its place, as the user sees it ("tab 47"): the browsers connected to Rocketwright one
-// after another, each window by window, each window from left to right, with no gap. Rocketwright gives them (it sees
-// every browser): the extension sends its open tabs in their order whenever one opens, closes or moves, and gets the
-// numbers back.
+// Each tab's number is its position from the left in its window. The relay needs the order
+// even when the user has hidden the numbers on the icon.
 let numbersSoon = null;
 function sendTabsSoon() {
   if (numbersSoon) return;
@@ -115,9 +114,10 @@ function send(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
 }
 
-// The user changed the agent guardrails in the settings page: Rocketwright reads them again and tells the hub.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.guardrailModes) send({ type: 'guardrails' });
+  if (area !== 'local') return;
+  if (changes.showTabNumber) refreshBadge();
+  if (changes.guardrailModes) send({ type: 'guardrails' });
 });
 
 const HOST_NAME = 'com.soflution.flintrail';

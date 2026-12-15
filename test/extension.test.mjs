@@ -124,6 +124,38 @@ test('the popup shows the browser, window and tab it is in, as read-only names, 
   await rename('', 'chromium');
 });
 
+test('hiding the tab number clears the icon, keeps the tooltip and still shows REC', async () => {
+  const page = await ctx.newPage();
+  const options = await ctx.newPage();
+  await page.goto(site.url + '/search?badge=1');
+  await options.goto(`chrome-extension://${new URL(sw.url()).host}/options.html`);
+  const toggle = options.getByRole('checkbox', { name: /Show the tab number/ });
+  const tab = await sw.evaluate(async (url) => (await chrome.tabs.query({ url }))[0], page.url());
+  const badge = () => sw.evaluate((tabId) => chrome.action.getBadgeText({ tabId }), tab.id);
+  const number = await waitFor(async () => {
+    const text = await badge();
+    return /^\d+$/.test(text) && text;
+  });
+  assert.equal(await toggle.isChecked(), true);
+  await toggle.uncheck();
+  await waitFor(async () => (await badge()) === '');
+  assert.equal(await sw.evaluate(() => chrome.action.getBadgeText({})), '', 'no ON fallback');
+  assert.ok((await sw.evaluate((tabId) => chrome.action.getTitle({ tabId }), tab.id)).endsWith(`tab ${number}`));
+
+  await options.reload();
+  await waitFor(() => toggle.isEnabled());
+  assert.equal(await toggle.isChecked(), false);
+  await sw.evaluate((t) => startDemo('demo-badge', t), tab);
+  await waitFor(async () => (await badge()) === 'REC');
+  await sw.evaluate(() => stopDemo());
+  await waitFor(async () => (await badge()) === '');
+  await toggle.check();
+  await waitFor(async () => (await badge()) === number);
+  await options.close();
+  await page.close();
+  await sw.evaluate(() => chrome.storage.local.remove('showTabNumber'));
+});
+
 test('agent tabs open in the window the user picked for the agent, else in the window used last, never a new one', async () => {
   // The user works in one window and picks another one for the agent.
   const userWindow = await sw.evaluate(async () => (await chrome.windows.getAll())[0].id);

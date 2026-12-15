@@ -14,7 +14,9 @@ const ADOPT_DEFAULTS = {
 };
 
 async function loadTabs() {
-  const { adoptSettings } = await chrome.storage.local.get('adoptSettings');
+  const { adoptSettings, showTabNumber = true } = await chrome.storage.local.get(['adoptSettings', 'showTabNumber']);
+  $('showTabNumber').checked = showTabNumber;
+  $('showTabNumber').disabled = false;
   const s = { ...ADOPT_DEFAULTS, ...(adoptSettings || {}) };
   $('adoptOpenTabs').checked = s.adoptOpenTabs;
   $('neverAdopt').value = s.neverAdopt.join('\n');
@@ -133,6 +135,7 @@ for (const id of ['enabled', 'confirm', 'totp', 'capture', 'askSecrets', 'allDom
 $('domains').addEventListener('change', guarded(save));
 $('vaultsAllow').addEventListener('change', guarded(save));
 $('vaultsDeny').addEventListener('change', guarded(save));
+$('showTabNumber').addEventListener('change', guarded(() => chrome.storage.local.set({ showTabNumber: $('showTabNumber').checked })));
 $('adoptOpenTabs').addEventListener('change', guarded(saveTabs));
 $('guardrails').addEventListener('change', guarded(saveGuardrails));
 $('neverAdopt').addEventListener('change', guarded(saveTabs));
