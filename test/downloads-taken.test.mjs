@@ -91,5 +91,5 @@ test('downloadAll: the rows of a list that match, each file where asked, listed 
   const capped = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'downloadAll', rows: 'table tbody tr', max: 1, dir }] });
   assert.match(capped, /1 file\(s\) from 1 row\(s\) matching, of 4 row\(s\); stopped at max 1/);
   // A key of another action is refused, nothing is run.
-  assert.match(await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'click', selector: 'a', match: '2025' }] }), /rows, match and max go with downloadAll only/);
+  assert.match(await mcp.expectError('fl_act', { tab, snapshot: false, actions: [{ do: 'click', selector: 'a', match: '2025' }] }), /rows, match and max go with downloadAll only/);
 });

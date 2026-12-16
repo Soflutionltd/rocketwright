@@ -25,9 +25,9 @@ test('within picks the match closest to a text: the Delete button of that row, n
   assert.doesNotMatch(await mcp.call('fl_act', { tab, actions: [{ do: 'click', text: 'Delete', exact: true, within: 'alpha' }], snapshot: false }), /FAILED/);
   assert.match(await text(tab), /deleted alpha-token/);
   // A text both rows share: refused rather than a guess.
-  assert.match(await mcp.call('fl_act', { tab, actions: [{ do: 'click', role: 'button', name: 'Delete', within: 'Created' }], snapshot: false }), /FAILED click: 2 matches are as close to "Created"/);
-  assert.match(await mcp.call('fl_act', { tab, actions: [{ do: 'click', role: 'button', name: 'Delete', within: 'gamma' }], snapshot: false }), /FAILED click: No match near the text "gamma"/);
-  assert.match(await mcp.call('fl_act', { tab, actions: [{ do: 'click', ref: 'e1', within: 'alpha' }], snapshot: false }), /a ref is already exact/);
+  assert.match(await mcp.expectError('fl_act', { tab, actions: [{ do: 'click', role: 'button', name: 'Delete', within: 'Created' }], snapshot: false }), /FAILED click: 2 matches are as close to "Created"/);
+  assert.match(await mcp.expectError('fl_act', { tab, actions: [{ do: 'click', role: 'button', name: 'Delete', within: 'gamma' }], snapshot: false }), /FAILED click: No match near the text "gamma"/);
+  assert.match(await mcp.expectError('fl_act', { tab, actions: [{ do: 'click', ref: 'e1', within: 'alpha' }], snapshot: false }), /a ref is already exact/);
   await mcp.call('fl_close', { tab });
 });
 
@@ -50,7 +50,7 @@ test('an open modal dialog is listed by itself, its buttons are clicked without 
   assert.match(await text(tab), /all deleted/);
   assert.ok(Date.now() - started < 4000);
   // An element that never goes away: the wait says so.
-  assert.match(await mcp.call('fl_act', { tab, actions: [{ do: 'wait', selector: '#removeAll', state: 'hidden', ms: 500 }], snapshot: false }), /FAILED wait/);
+  assert.match(await mcp.expectError('fl_act', { tab, actions: [{ do: 'wait', selector: '#removeAll', state: 'hidden', ms: 500 }], snapshot: false }), /FAILED wait/);
   assert.doesNotMatch(await mcp.call('fl_act', { tab, actions: [{ do: 'wait', network: true, ms: 5000 }], snapshot: false }), /FAILED/);
   await mcp.call('fl_close', { tab });
 });
@@ -75,7 +75,7 @@ test('drag and drop moves a card to another column, and the recorded flow replay
   assert.doesNotMatch(moved, /FAILED/);
   assert.match(await mcp.call('fl_extract', { tab, js: 'return card.parentElement.id' }), /"done"/);
   await mcp.call('fl_record_stop', {});
-  assert.match(await mcp.call('fl_act', { tab, actions: [{ do: 'drag', text: 'Write tests' }], snapshot: false }), /FAILED drag: drag needs where to drop/);
+  assert.match(await mcp.expectError('fl_act', { tab, actions: [{ do: 'drag', text: 'Write tests' }], snapshot: false }), /FAILED drag: drag needs where to drop/);
   await mcp.call('fl_close', { tab });
   const replay = await mcp.call('fl_run', { name: 'drag-card' });
   assert.doesNotMatch(replay, /FAILED|failed/);
@@ -133,7 +133,7 @@ test('a session saved from the dedicated browser comes back after its cookies ar
   await assert.rejects(mcp.call('fl_session', { action: 'save', name: 'suffix', site: 'co.uk' }), /not one site/);
   // A session file is never uploaded to a site.
   await mcp.call('fl_act', { tab, actions: [{ do: 'goto', url: site.url + '/upload' }], snapshot: false });
-  assert.match(await mcp.call('fl_act', { tab, actions: [{ do: 'upload', selector: 'input[type=file]', files: [file] }], snapshot: false }), /FAILED upload: Refused: .* is one of Rocketwright's own files/);
+  assert.match(await mcp.expectError('fl_act', { tab, actions: [{ do: 'upload', selector: 'input[type=file]', files: [file] }], snapshot: false }), /FAILED upload: Refused: .* is one of Rocketwright's own files/);
   await assert.rejects(mcp.call('fl_session', { action: 'load', name: 'never-saved' }), /No saved session "never-saved"/);
   await mcp.call('fl_close', { tab });
 });
@@ -240,9 +240,9 @@ test('a recorded flow exported as an end-to-end test file, variables from the en
 
 test('an element that cannot be used says why, and an action with an unknown key is refused before anything runs', async () => {
   const tab = tabOf(await mcp.call('fl_open', { url: site.url + '/unusable', text: 0 }));
-  const cut = await mcp.call('fl_act', { tab, actions: [{ do: 'click', selector: '#cut' }], snapshot: false });
+  const cut = await mcp.expectError('fl_act', { tab, actions: [{ do: 'click', selector: '#cut' }], snapshot: false });
   assert.match(cut, /FAILED click: the element cannot be used: it is cut off by its container <div>[^(]*\(\d+ x 2 px\), so it does not show/);
-  const covered = await mcp.call('fl_act', { tab, actions: [{ do: 'click', selector: '#under' }], snapshot: false });
+  const covered = await mcp.expectError('fl_act', { tab, actions: [{ do: 'click', selector: '#under' }], snapshot: false });
   assert.match(covered, /FAILED click: the element cannot be used: another element covers it: <div> "Loading"/);
   // "code" instead of "js": refused with the key named, never run as an empty eval answering null.
   const wrong = await mcp.call('fl_act', { tab, actions: [{ do: 'eval', code: '1 + 1' }], snapshot: false }).catch((e) => e.message);
@@ -268,7 +268,7 @@ test('a box drawn over is clicked through its label or the page, an unusable ele
   assert.match(many, /list truncated at 40 elements/);
   await mcp.call('fl_act', { tab, actions: [{ do: 'goto', url: site.url + '/unusable' }], snapshot: false });
   const started = Date.now();
-  assert.match(await mcp.call('fl_act', { tab, actions: [{ do: 'click', selector: '#under' }], snapshot: false }), /FAILED click: the element cannot be used: another element covers it/);
+  assert.match(await mcp.expectError('fl_act', { tab, actions: [{ do: 'click', selector: '#under' }], snapshot: false }), /FAILED click: the element cannot be used: another element covers it/);
   assert.ok(Date.now() - started < 5000, `failed in ${Date.now() - started} ms`);
   await mcp.call('fl_close', { tab });
 });

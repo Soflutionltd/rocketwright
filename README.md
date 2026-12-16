@@ -406,6 +406,8 @@ When you already know the page, pass `actions` to `fl_open`. They run in order b
 
 `extract` accepts an expression or `{ "js": "...", "frame": "f1" }` and has the same restrictions as `fl_extract`, including the restrictions on JavaScript around passwords. `close: true` is only for a new dedicated tab, never a user browser or `show: true`. It closes that tab even on failure, not other tabs opened by the site. Omit it to keep working in the tab. If you need refs first, open normally, then use `fl_act`.
 
+When a live step fails in `fl_act`, `fl_open` or `fl_extract`, Rocketwright stops the sequence and sets `isError: true` on the MCP result. The diagnostic identifies the failed step (starting at zero) and omits earlier outputs and the page snapshot. Check what already happened before continuing. For an open tab, use `fl_snapshot` to read its current state. Never retry a whole sequence on the assumption that nothing happened.
+
 For independent public pages, `fl_parallel` reads up to 20 HTTP(S) URLs in input order, at most four at a time. It uses a fresh isolated browser context per URL, without your cookies, sign-ins or other tabs. It needs the dedicated browser. No agent actions or injected JavaScript, no recording. Pages that need a sign-in or POST requests for content should use `fl_open` instead.
 
 ```json

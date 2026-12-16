@@ -103,7 +103,7 @@ test('wheel waits for scrolling and also finishes at the end of the page', async
 test('wait js with an unresolved promise respects the server deadline', async () => {
   const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url }))[1];
   try {
-    const answer = await mcp.call('fl_act', { tab, snapshot: false, actions: [
+    const answer = await mcp.expectError('fl_act', { tab, snapshot: false, actions: [
       { do: 'wait', js: 'new Promise(() => {})', ms: 150 },
     ] });
     assert.match(answer, /FAILED wait: the condition was still false after 150 ms/);

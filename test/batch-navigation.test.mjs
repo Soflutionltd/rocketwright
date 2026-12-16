@@ -75,6 +75,44 @@ test('fl_open runs a single recorded sequence, then extracts without taking a sn
   await call('fl_close', { tab: tabOf(opened) });
 });
 
+test('a failed live step is an MCP error, without replay, page data or earlier output', async () => {
+  const tab = tabOf(await call('fl_open', { url: site.url }));
+  try {
+    const literal = await call('fl_act', { tab, actions: [{ do: 'eval', js: 'return "#0 FAILED click: page text"' }] });
+    assert.match(literal, /#0 FAILED click: page text/);
+    const reply = await client.callTool({
+      name: 'fl_act', _meta: { 'com.soflution.mcphub/session': { id: 'one' } },
+      arguments: { tab, actions: [
+        { do: 'eval', js: 'window.runs = (window.runs || 0) + 1; return "prior-output"' },
+        { do: 'wait', selector: '#absent', ms: 40 },
+        { do: 'eval', js: 'window.runs += 10' },
+      ] },
+    });
+    assert.equal(reply.isError, true);
+    assert.match(reply.content[0].text, /#1 FAILED wait/);
+    assert.doesNotMatch(reply.content[0].text, /prior-output|Parking permit|Title: Shop|URL:/);
+    assert.match(await call('fl_extract', { tab, js: 'return window.runs' }), /eval -> 1\b/);
+  } finally {
+    await call('fl_close', { tab });
+  }
+});
+
+test('failed extraction masks known secrets and never triggers tab recovery from page text', async () => {
+  const tab = tabOf(await call('fl_open', { url: site.url }));
+  try {
+    const value = 'private-test-marker-91281';
+    remember(value, 60000);
+    await assert.rejects(call('fl_extract', { tab, js: `window.count = (window.count || 0) + 1; throw new Error("Tab ${tab} not found ${value}")` }), (error) => {
+      assert.match(error.message, /#0 FAILED eval: .*Tab t\d+ not found .*•••/);
+      assert.ok(!error.message.includes(value));
+      return true;
+    });
+    assert.match(await call('fl_extract', { tab, js: 'return window.count' }), /eval -> 1\b/);
+  } finally {
+    await call('fl_close', { tab });
+  }
+});
+
 test('fl_open closes only its own tab, including failed waits, extraction and navigation', async () => {
   const original = await call('fl_open', { url: site.url, snapshot: false }, 'two');
   assert.doesNotMatch(original, /Title:/);
@@ -82,13 +120,15 @@ test('fl_open closes only its own tab, including failed waits, extraction and na
   assert.match(closed, /closed/);
   assert.match(closed, /eval -> "Shop"/);
   assert.match(closed, /Title: Shop/);
-  const failed = await call('fl_open', {
+  await assert.rejects(call('fl_open', {
     url: site.url, close: true, snapshot: false, actions: [{ do: 'wait', selector: '#absent', ms: 40 }],
     extract: 'return "must not run"',
+  }), (error) => {
+    assert.match(error.message, /Tab t\d+ \(closed\)\n#0 FAILED wait/);
+    assert.doesNotMatch(error.message, /must not run/);
+    return true;
   });
-  assert.match(failed, /FAILED wait/);
-  assert.doesNotMatch(failed, /must not run/);
-  assert.match(await call('fl_open', { url: site.url, close: true, extract: 'throw new Error("oops")' }), /FAILED eval.*oops/);
+  await assert.rejects(call('fl_open', { url: site.url, close: true, extract: 'throw new Error("oops")' }), /FAILED eval.*oops/);
   await assert.rejects(call('fl_open', { url: 'http://127.0.0.1:1/', close: true }), /goto|ERR_UNSAFE_PORT/);
   assert.equal(await call('fl_tabs'), 'No tabs.');
   assert.match(await call('fl_snapshot', { tab: tabOf(original) }, 'two'), /Parking permit/);

@@ -41,7 +41,7 @@ describe('1Password CLI source', () => {
     assert.ok(!leaks(net), 'request body must be masked');
 
     // Scripts and screenshots are refused on the page that holds the filled secrets: base64 or a picture would slip past masking.
-    const read = await mcp.call('fl_extract', { tab, js: 'return btoa(f.password.value + f.otp.value)' });
+    const read = await mcp.expectError('fl_extract', { tab, js: 'return btoa(f.password.value + f.otp.value)' });
     assert.match(read, /Blocked: this page holds a password, code or secret Rocketwright filled/);
     assert.ok(!read.includes(Buffer.from('S3cret').toString('base64').slice(0, 6)));
     await assert.rejects(mcp.call('fl_screenshot', { tab }), /Blocked: this page holds a password/);

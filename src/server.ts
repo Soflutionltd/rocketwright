@@ -2,7 +2,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, bookTabs, explainCutOff, recoverTab, resumeMine, closeOpenTabById, endConversation, adoptTab, adoptOfferedTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type Step } from './engine.js';
+import { act, bookTabs, explainCutOff, recoverTab, resumeMine, closeOpenTabById, endConversation, adoptTab, adoptOfferedTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type ActionFailure, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { AGENT, getDriven, TEST } from './browser.js';
 import { evaluateInExtension } from './test-browser.js';
@@ -40,18 +40,24 @@ export { VERSION };
 
 type ToolResult = { content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; isError?: boolean };
 const text = (t: string): ToolResult => ({ content: [{ type: 'text', text: t }] });
-const guard = <A>(fn: (a: A) => Promise<string>) => async (a: A): Promise<ToolResult> => {
+const guard = <A>(fn: (a: A) => Promise<string | ActionFailure>) => async (a: A): Promise<ToolResult> => {
+  const run = async (prefix: string): Promise<ToolResult> => {
+    const reply = await fn(a);
+    return typeof reply === 'string'
+      ? text(redact(prefix + reply))
+      : { ...text(redact(prefix + reply.failure)), isError: true };
+  };
   // Rocketwright restarted (its hub reloaded it): this conversation's tabs are taken back first, under their ids.
   const back = await resumeMine().catch(() => []);
   const told = back.length ? `Rocketwright restarted since your last call: ${back.length > 1 ? `tabs ${back.join(', ')} were taken back as they were` : `tab ${back[0]} was taken back as it was`}.\n` : '';
   try {
-    return text(redact(told + await fn(a)));
+    return await run(told);
   } catch (e) {
     // A tab the browser let go after 15 minutes without use is taken back by itself, once, and the call runs again.
     const lost = /^Tab (t\d+) (?:not found|is no longer driven)/.exec((e as Error).message)?.[1];
     if (lost && await recoverTab(lost).catch(() => false)) {
       try {
-        return text(redact(`Tab ${lost} had been let go (15 minutes without use, or a password manager's frame that Rocketwright took out): taken back on the same page.\n${await fn(a)}`));
+        return await run(`Tab ${lost} had been let go (15 minutes without use, or a password manager's frame that Rocketwright took out): taken back on the same page.\n`);
       } catch (again) {
         return { ...text(redact(`Error: ${(again as Error).message.split('\n')[0]}`)), isError: true };
       }
@@ -235,9 +241,10 @@ export function buildServer(): McpServer {
       if (extract !== undefined) steps.push({ do: 'eval', ...(typeof extract === 'string' ? { js: extract } : extract) });
       const page = getTab(id);
       const options = { text: t, max, within };
-      return header + (steps.length || snap === false
-        ? await act(page, steps, { ...options, snapshot: snap, diff: false })
-        : await snapshot(page, options));
+      if (!steps.length && snap !== false) return header + await snapshot(page, options);
+      const reply = await act(page, steps, { ...options, snapshot: snap, diff: false });
+      if (typeof reply === 'string') return header + reply;
+      return { failure: `Tab ${id}${close ? ' (closed)' : ''}\n${reply.failure}` };
     } catch (error) {
       // Never let recovery replay a sequence whose actions may have taken effect.
       throw new Error(`fl_open failed in tab ${id}: ${(error as Error).message}`);
@@ -280,7 +287,7 @@ export function buildServer(): McpServer {
   }));
 
   s.registerTool('fl_act', {
-    description: 'Run SEVERAL actions in one call (fill a whole form, click, submit, wait, extract) and get one fresh snapshot back. Always batch as many actions as possible: one call beats ten. When the tab stays on the same page, the snapshot only lists what changed since the last one you received (+ new, ~ changed, - gone): every other element is still there with the same ref. Pass diff=false, or call fl_snapshot, for the whole page.',
+    description: 'Run SEVERAL actions in one call (fill a whole form, click, submit, wait, extract) and get one fresh snapshot back. A failed step stops the batch and returns an error instead of a snapshot. Check effects before continuing. When the tab stays on the same page, the snapshot only lists what changed since the last one you received (+ new, ~ changed, - gone): every other element is still there with the same ref. Pass diff=false, or call fl_snapshot, for the whole page.',
     inputSchema: { tab: z.string(), actions: z.array(actionSchema).min(1), snapshot: z.boolean().optional(), diff: z.boolean().optional().describe('false: always the whole page (default: only the changes when the page is the same).'), ...snapOpts },
   }, guard(async ({ tab, actions, snapshot: snap, diff, text: t, max, within }) => act(getTab(tab), actions as Action[], { snapshot: snap, diff, text: t, max, within })));
 

@@ -418,7 +418,7 @@ test('password filling follows the extension settings, and only the user answers
     assert.equal(await win.textContent('#domain'), '127.0.0.1');
     assert.match(await win.textContent('#item'), /Fixture shop/);
     // While the user decides, the agent can run no script in that tab (it would catch the value).
-    assert.match(await mcp.call('fl_extract', { tab, js: 'return 1' }), /Blocked: fl_login is filling this tab/);
+    assert.match(await mcp.expectError('fl_extract', { tab, js: 'return 1' }), /Blocked: fl_login is filling this tab/);
     // A bare click, as an app driving the accessibility tree would send, answers nothing.
     await win.waitForSelector('#allow:not([disabled])');
     await win.evaluate(() => document.getElementById('allow').click());
@@ -769,15 +769,15 @@ test('fl_capture_secret puts a token a page shows once straight into the vault, 
   assert.deepEqual(entry.args, ['vault', 'set', '--tenant', 'ideekdo', 'GITHUB_TOKEN']);
   assert.equal(entry.input, token, 'the value went on standard input only');
   // The tab already driven on that site refuses scripts until it changes page.
-  const sealed = await mcp.call('fl_extract', { tab: own, js: 'return document.querySelector("code").textContent' });
+  const sealed = await mcp.expectError('fl_extract', { tab: own, js: 'return document.querySelector("code").textContent' });
   assert.match(sealed, /Blocked: this page holds a password, code or secret Rocketwright filled or captured/);
   assert.ok(!sealed.includes(token));
   await mcp.call('fl_release', { tab: own });
   // A tab of that site the agent takes over afterwards is sealed too, and so is its next page for a few minutes; the value is masked anyway.
   const again = /Tab (t\d+)/.exec(await mcp.call('fl_adopt', { url: '/token-created', browser: 'chromium', text: 0 }))[1];
-  assert.match(await mcp.call('fl_extract', { tab: again, js: 'return 1' }), /Blocked: this page holds a password, code or secret/);
+  assert.match(await mcp.expectError('fl_extract', { tab: again, js: 'return 1' }), /Blocked: this page holds a password, code or secret/);
   await mcp.call('fl_act', { tab: again, actions: [{ do: 'goto', url: `${site.url}/token-created?t=${token}` }] });
-  assert.ok(!(await mcp.call('fl_extract', { tab: again, js: 'return document.querySelector("code").textContent' })).includes(token));
+  assert.ok(!(await mcp.expectError('fl_extract', { tab: again, js: 'return document.querySelector("code").textContent' })).includes(token));
   assert.ok(!(await mcp.call('fl_snapshot', { tab: again })).includes(token));
   await mcp.call('fl_release', { tab: again });
 
@@ -853,7 +853,7 @@ test('fl_paste_secret types a vault secret into a field after the user\'s click,
   assert.ok(!out.includes(vaultValue));
   assert.equal(await page.evaluate(() => window.savedKey), vaultValue);
   // The page is closed to scripts and screenshots, and the value is masked anyway.
-  assert.match(await mcp.call('fl_extract', { tab, js: 'return window.savedKey' }), /Blocked: this page holds a password, code or secret/);
+  assert.match(await mcp.expectError('fl_extract', { tab, js: 'return window.savedKey' }), /Blocked: this page holds a password, code or secret/);
   // Not a field the user can see and edit, a missing name, a tab where the agent ran a script: refused before asking.
   await page.goto(`${site.url}/paste-form`);
   await assert.rejects(mcp.call('fl_paste_secret', { tab, selector: 'button', from: 'mcphub:EXISTING_TOKEN' }), /only goes into a text, password or text area field/);
@@ -867,7 +867,7 @@ test('fl_paste_secret types a vault secret into a field after the user\'s click,
   await assert.rejects(mcp.call('fl_paste_secret', { tab, label: 'API key', from: '1password:clients/Deploy key' }), /the vault "clients" is not one Rocketwright may use/);
   await sw.evaluate(() => chrome.storage.local.set({ fillSettings: {} }));
   // The site stays sealed a few minutes after the paste: the next page may show the secret again.
-  assert.match(await mcp.call('fl_extract', { tab, js: 'return 1' }), /Blocked: this page holds a password, code or secret/);
+  assert.match(await mcp.expectError('fl_extract', { tab, js: 'return 1' }), /Blocked: this page holds a password, code or secret/);
   // Questions turned off by the user, in the extension: the paste goes ahead without a window, and says so.
   const quiet = await ctx.newPage();
   await quiet.goto(`${site.url}/paste-form?quiet=1`);
@@ -1017,7 +1017,7 @@ test('browser and extension pages, the settings included, are never driven', asy
   const settingsPage = `chrome-extension://${new URL(sw.url()).host}/options.html`;
   await assert.rejects(mcp.call('fl_open', { url: settingsPage, browser: 'chromium' }), /never opens browser or extension pages/);
   const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url, browser: 'chromium', text: 0 }))[1];
-  assert.match(await mcp.call('fl_act', { tab, actions: [{ do: 'goto', url: 'chrome://settings' }] }), /never opens browser or extension pages/);
+  assert.match(await mcp.expectError('fl_act', { tab, actions: [{ do: 'goto', url: 'chrome://settings' }] }), /never opens browser or extension pages/);
   assert.doesNotMatch(await mcp.call('fl_tabs'), /chrome:\/\/settings/);
   await mcp.call('fl_close', { tab });
 });

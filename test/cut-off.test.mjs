@@ -51,7 +51,7 @@ after(async () => {
 test('a tab closed in the browser during an action: the answer and relay.log say why', async () => {
   await waitFor(async () => /chromium: Extension connected/.test(await mcp.call('fl_extension')));
   const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + '/search?cutoff=1', browser: 'chromium', text: 0 }))[1];
-  const acting = mcp.call('fl_act', { tab, actions: [{ do: 'wait', text: 'never on this page', ms: 15000 }], snapshot: false });
+  const acting = mcp.expectError('fl_act', { tab, actions: [{ do: 'wait', text: 'never on this page', ms: 15000 }], snapshot: false });
   const page = await waitFor(async () => ctx.pages().find((p) => p.url().includes('cutoff=1')));
   await new Promise((r) => setTimeout(r, 500));
   await page.close();

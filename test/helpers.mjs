@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { inflateRawSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
@@ -35,7 +36,12 @@ export async function connect(env = testEnv()) {
     if (r.isError) throw new Error(`${name}: ${text}`);
     return text;
   };
-  return { client, call };
+  const expectError = async (name, args, meta) => {
+    const reply = await client.callTool({ name, arguments: args, ...(meta ? { _meta: meta } : {}) });
+    assert.equal(reply.isError, true, `${name} must return an MCP tool error`);
+    return reply.content.map((part) => part.text ?? '[image]').join('\n');
+  };
+  return { client, call, expectError };
 }
 
 export const refOf = (snap, pattern) => {

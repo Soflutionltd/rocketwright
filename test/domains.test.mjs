@@ -56,7 +56,7 @@ test('an allowed address that redirects elsewhere is not read', async () => {
 test('a click that leaves the allowed sites stops the batch and reads nothing', async () => {
   const snap = await mcp.call('fl_open', { url: `${site.url}/away?to=${encodeURIComponent(other + '/secret')}` });
   const tab = tabOf(snap);
-  const out = await mcp.call('fl_act', { tab, actions: [{ do: 'click', selector: '#out' }, { do: 'eval', js: 'return document.title' }] });
+  const out = await mcp.expectError('fl_act', { tab, actions: [{ do: 'click', selector: '#out' }, { do: 'eval', js: 'return document.title' }] });
   assert.match(out, /Blocked/);
   assert.doesNotMatch(out, /Other site secret|"Secret"/);
   // The tab stays off limits for every tool until it is closed.
@@ -70,12 +70,12 @@ test('goto and request to another site are refused, a request redirected away re
   const snap = await mcp.call('fl_open', { url: site.url, text: 0 });
   const tab = tabOf(snap);
   const before = site.orders.length;
-  const gone = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'goto', url: other + '/secret' }] });
+  const gone = await mcp.expectError('fl_act', { tab, snapshot: false, actions: [{ do: 'goto', url: other + '/secret' }] });
   assert.match(gone, /FAILED goto: Blocked: localhost is outside/);
-  const sent = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'request', method: 'POST', url: other + '/api/order', body: '{"plate":"X"}', headers: { 'content-type': 'application/json' } }] });
+  const sent = await mcp.expectError('fl_act', { tab, snapshot: false, actions: [{ do: 'request', method: 'POST', url: other + '/api/order', body: '{"plate":"X"}', headers: { 'content-type': 'application/json' } }] });
   assert.match(sent, /FAILED request: Blocked: localhost is outside/);
   assert.equal(site.orders.length, before);
-  const bounced = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'request', url: `/bounce?to=${encodeURIComponent(other + '/secret')}` }] });
+  const bounced = await mcp.expectError('fl_act', { tab, snapshot: false, actions: [{ do: 'request', url: `/bounce?to=${encodeURIComponent(other + '/secret')}` }] });
   assert.doesNotMatch(bounced, /Other site secret/);
   // A relative request on the allowed site still works.
   const ok = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'request', method: 'POST', url: '/api/order', body: '{"plate":"IN-1"}', headers: { 'content-type': 'application/json' } }] });
@@ -104,9 +104,9 @@ test('an embedded frame of another site is never read, and refs keep pointing at
   assert.deepEqual(site.hits.slice(before), ['127.0.0.1 /inner-clicked']);
 
   // Neither a ref nor a selector reaches into the foreign frame.
-  const viaRef = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'click', ref: 'f1:e1' }] });
+  const viaRef = await mcp.expectError('fl_act', { tab, snapshot: false, actions: [{ do: 'click', ref: 'f1:e1' }] });
   assert.match(viaRef, /FAILED click: Blocked: ref f1:e1 is in a frame of another site/);
-  const viaSelector = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'click', selector: '#foreign >> internal:control=enter-frame >> #ob' }] });
+  const viaSelector = await mcp.expectError('fl_act', { tab, snapshot: false, actions: [{ do: 'click', selector: '#foreign >> internal:control=enter-frame >> #ob' }] });
   assert.match(viaSelector, /FAILED click: Blocked: .* a selector cannot enter a frame/);
   const shot = await mcp.client.callTool({ name: 'fl_screenshot', arguments: { tab, selector: '#foreign >> internal:control=enter-frame >> #ob' } });
   assert.equal(shot.isError, true);
@@ -152,7 +152,7 @@ test('the network log shows nothing of another site', async () => {
 
 test('a file served by another site is not downloaded', async () => {
   const tab = tabOf(await mcp.call('fl_open', { url: `${site.url}/dl?to=${enc(other + '/file')}`, text: 0 }));
-  const out = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'download', selector: '#get' }] });
+  const out = await mcp.expectError('fl_act', { tab, snapshot: false, actions: [{ do: 'download', selector: '#get' }] });
   assert.match(out, /FAILED download: Blocked: the file comes from another site/);
   await mcp.call('fl_close', { tab });
   const tab2 = tabOf(await mcp.call('fl_open', { url: `${site.url}/dl?to=${enc(site.url + '/file')}`, text: 0 }));
@@ -163,7 +163,7 @@ test('a file served by another site is not downloaded', async () => {
 test('a request is not carried to another site by a redirect', async () => {
   const tab = tabOf(await mcp.call('fl_open', { url: site.url, text: 0 }));
   const before = site.hits.length;
-  const out = await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'request', method: 'POST', url: `/redir307?to=${enc(other + '/sink')}`, body: 'x=1' }] });
+  const out = await mcp.expectError('fl_act', { tab, snapshot: false, actions: [{ do: 'request', method: 'POST', url: `/redir307?to=${enc(other + '/sink')}`, body: 'x=1' }] });
   assert.match(out, /FAILED request: Blocked: the site answered with a redirect/);
   assert.deepEqual(site.hits.slice(before), []);
   await mcp.call('fl_close', { tab });

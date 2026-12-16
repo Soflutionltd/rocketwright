@@ -257,8 +257,8 @@ test('a download from a frame of another site is waited for and moved where aske
   assert.deepEqual(readdirSync(dir).sort(), ['rapport (2).bin', 'rapport.bin']);
   // Refused before the click: nothing is downloaded for nothing.
   const countBefore = (await mcp.call('fl_downloads', { browser: 'chromium', limit: 100 })).split('\n').filter((l) => /complete|running|failed/.test(l)).length;
-  await assert.rejects(mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'download', ref: refOf('Télécharger'), dir, filename: '../x.bin' }] }).then((r) => { if (/FAILED/.test(r)) throw new Error(r); }), /filename is a file name only/);
-  await assert.rejects(mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'download', ref: refOf('Télécharger'), dir: '~/.ssh' }] }).then((r) => { if (/FAILED/.test(r)) throw new Error(r); }), /is a hidden folder, never a place for a file from a website/);
+  await assert.rejects(mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'download', ref: refOf('Télécharger'), dir, filename: '../x.bin' }] }), /filename is a file name only/);
+  await assert.rejects(mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'download', ref: refOf('Télécharger'), dir: '~/.ssh' }] }), /is a hidden folder, never a place for a file from a website/);
   const countAfter = (await mcp.call('fl_downloads', { browser: 'chromium', limit: 100 })).split('\n').filter((l) => /complete|running|failed/.test(l)).length;
   assert.equal(countAfter, countBefore);
   // A plain click that downloads is told, with where the browser saved the file.
@@ -267,11 +267,11 @@ test('a download from a frame of another site is waited for and moved where aske
   // eval in the frame of the other site, and an expression without return still answers.
   assert.match(await mcp.call('fl_extract', { tab, frame: 'localhost', js: 'document.getElementById("marker").textContent' }), /#0 eval -> "INNER-MARKER"/);
   assert.match(await mcp.call('fl_extract', { tab, frame: 'f1', js: 'return document.title' }), /#0 eval -> "Generator"/);
-  await assert.rejects(mcp.call('fl_extract', { tab, frame: 'nowhere', js: 'return 1' }).then((r) => { if (/FAILED/.test(r)) throw new Error(r); }), /No frame "nowhere"/);
+  await assert.rejects(mcp.call('fl_extract', { tab, frame: 'nowhere', js: 'return 1' }), /No frame "nowhere"/);
   assert.match(await mcp.call('fl_act', { tab, snapshot: false, actions: [{ do: 'eval', js: 'const x = 1;' }] }), /#0 eval -> undefined \(the code returned nothing/);
   assert.match(await mcp.call('fl_extract', { tab, js: 'document.title;' }), /#0 eval -> "Frame downloads"/);
   // Code that fails while running is run once, never a second time as another form.
-  assert.match(await mcp.call('fl_extract', { tab, js: 'window.__runs = (window.__runs || 0) + 1, JSON.parse("not json")' }), /FAILED eval/);
+  assert.match(await mcp.expectError('fl_extract', { tab, js: 'window.__runs = (window.__runs || 0) + 1, JSON.parse("not json")' }), /FAILED eval/);
   assert.match(await mcp.call('fl_extract', { tab, js: 'return window.__runs' }), /#0 eval -> 1$/m);
   const listed = await mcp.call('fl_downloads', { browser: 'chromium' });
   assert.match(listed, /^chromium: default download folder \//m);
@@ -367,6 +367,28 @@ test('a visible inline CAPTCHA brings the right tab forward once, even alongside
     assert.match(await read(), /Waiting for a code/);
     await page.setContent('<span id="prompt">Enter CAPTCHA</span><input aria-labelledby="prompt">');
     assert.match(await read(), /Waiting for the user: a CAPTCHA.*Shown to the user/);
+  } finally {
+    await other.close();
+    await mcp.call('fl_close', { tab });
+  }
+});
+
+test('a failed live action still brings a visible CAPTCHA forward only once', async () => {
+  const url = site.url + '/search?blocked=1';
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url, browser: 'chromium', text: 0 }))[1];
+  const page = ctx.pages().find((p) => p.url() === url);
+  const other = await ctx.newPage();
+  try {
+    await page.setContent('<input name="captcha"><p>Private page text</p>');
+    await other.bringToFront();
+    const failure = await mcp.expectError('fl_act', { tab, actions: [{ do: 'wait', selector: '#absent', ms: 50 }] });
+    assert.match(failure, /#0 FAILED wait/);
+    assert.match(failure, /Waiting for the user: a CAPTCHA.*Shown to the user/);
+    assert.doesNotMatch(failure, /Private page text/);
+    assert.equal(await page.evaluate(() => document.visibilityState), 'visible');
+    await other.bringToFront();
+    assert.match(await mcp.call('fl_snapshot', { tab }), /already put in front/);
+    assert.equal(await other.evaluate(() => document.visibilityState), 'visible');
   } finally {
     await other.close();
     await mcp.call('fl_close', { tab });

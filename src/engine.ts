@@ -2465,9 +2465,12 @@ async function formRun(page: Page, actions: Action[], start: number): Promise<nu
   return start + length - 1;
 }
 
-/** Batched live actions: one round trip for a whole sequence, then one fresh snapshot. */
-export async function act(page: Page, actions: Action[], opts: { snapshot?: boolean; max?: number; text?: number; diff?: boolean; within?: string } = {}) {
+export type ActionFailure = { failure: string };
+
+/** A failed step may already have taken effect. Report it separately from page content and never replay it. */
+export async function act(page: Page, actions: Action[], opts: { snapshot?: boolean; max?: number; text?: number; diff?: boolean; within?: string } = {}): Promise<string | ActionFailure> {
   const notes: string[] = [];
+  let failure: string | undefined;
   const startUrl = page.url();
   // Its id while it is driven: a tab cut off midway has none any more, and the answer still names it.
   const tabId = idOf(page);
@@ -2580,12 +2583,12 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
       // The engine only says it waited: say what kept the element from being used, as a person would see it.
       const why = acted && /Timeout \d+ms exceeded/.test(first) ? await whyNotUsable(acted) : '';
       if (a.do === 'eval' && /Cannot read properties of (undefined|null)|is not an object|is null|is undefined/.test(first)) {
-        notes.push(`#${i} FAILED eval: ${first}. What it reads may not be drawn yet: put {do:"wait", js:"<the condition>"} before it, which goes on the moment it holds.`);
-        break;
+        failure = `#${i} FAILED eval: ${first}. What it reads may not be drawn yet: put {do:"wait", js:"<the condition>"} before it, which goes on the moment it holds.`;
+      } else {
+        const cut = await explainCutOff(tabId, first);
+        const reason = why ? `the element cannot be used: ${why}. Nothing was done to it; wait for the page to finish, or take a new snapshot. (${first})` : first;
+        failure = `#${i} FAILED ${a.do}: ${cut ?? reason}`;
       }
-      const cut = await explainCutOff(tabId, first);
-      if (cut) { notes.push(`#${i} FAILED ${a.do}: ${cut}`); break; }
-      notes.push(`#${i} FAILED ${a.do}: ${why ? `the element cannot be used: ${why}. Nothing was done to it; wait for the page to finish, or take a new snapshot. (${first})` : first}`);
       break;
     }
   }
@@ -2595,7 +2598,13 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
   const running = `a download started by the page is still running; it is saved in ${config.downloadsDir} when done (fl_downloads).`;
   for (const line of await Promise.all(unasked.map((p) => Promise.race([p, sleep(10_000).then(() => running)])))) notes.push(line);
   const away = domainProblem(page.url());
-  if (away) return [...notes, `Blocked: the tab went to another site, nothing was read from it. ${away} Close it with fl_close.`].join('\n');
+  // Clients may log tool errors. Keep earlier output, downloads and the page snapshot out of the diagnostic.
+  if (failure) {
+    // A challenge may be what stopped the step. Keep the usual handoff even without a snapshot in the error.
+    const prompts = !away && opts.snapshot !== false && tabId && idOf(page) === tabId ? await waitingNotes(page) : [];
+    return { failure: [`${failure} Check the outcome before continuing. Do not replay the batch.`, ...prompts].join('\n') };
+  }
+  if (away) return { failure: `Blocked: the tab went to another site, nothing was read from it. ${away} Close it with fl_close.` };
   if (opts.snapshot === false) return [...notes, ...pageNotes(page), `URL: ${page.url()}`].join('\n');
   if (!settled) await domQuiet(page);
   // Another page: a short list. The same page: the length it was last listed at, so that a difference can be told.
