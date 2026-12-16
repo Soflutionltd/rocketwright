@@ -372,3 +372,30 @@ test('a visible inline CAPTCHA brings the right tab forward once, even alongside
     await mcp.call('fl_close', { tab });
   }
 });
+
+test('an unfocused window is reported and the next snapshot can retry the same challenge', async () => {
+  const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+  const url = site.url + '/search?focus=1';
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url, browser: 'chromium', text: 0 }))[1];
+  const page = ctx.pages().find((p) => p.url() === url);
+  const read = () => mcp.call('fl_snapshot', { tab, text: 0 });
+  try {
+    await page.setContent('<input name="captcha">');
+    await sw.evaluate(() => {
+      globalThis.originalGetWindow = chrome.windows.get;
+      chrome.windows.get = async (...args) => ({ ...await globalThis.originalGetWindow(...args), focused: false });
+    });
+    try {
+      assert.match(await read(), /window did not take focus/);
+    } finally {
+      await sw.evaluate(() => {
+        chrome.windows.get = globalThis.originalGetWindow;
+        delete globalThis.originalGetWindow;
+      });
+    }
+    assert.match(await read(), /Waiting for the user: a CAPTCHA.*Shown to the user/);
+    assert.match(await read(), /already put in front/);
+  } finally {
+    await mcp.call('fl_close', { tab });
+  }
+});

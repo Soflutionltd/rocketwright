@@ -582,27 +582,47 @@ export async function tabWhere(id: string): Promise<string> {
  * the tab is and what did not work, read back from the browser, never what was only asked.
  */
 export async function showPage(page: Page): Promise<string> {
+  return (await presentPage(page)).message;
+}
+
+interface Presentation { message: string; confirmed: boolean }
+
+async function presentPage(page: Page): Promise<Presentation> {
   const s = stateOf(page);
   if (!s.viaExtension) return showDedicated(page);
   const relay = getRelayClient();
   if (!relay || !s.targetId) throw new Error('This tab cannot be shown: Rocketwright does not know it in the extension (take it again with fl_adopt).');
-  const done = await relay.request('show', { key: s.browser, targetId: s.targetId }, 8000) as
-    { windowKey?: string; windowName?: string; index?: number; number?: number; minimized?: boolean; focused?: boolean; active?: boolean } | null;
-  if (!done) throw new Error('This tab is no longer yours in the extension (closed, or taken by another conversation).');
+  const target = { key: s.browser, targetId: s.targetId };
+  const focusTab = async () => {
+    const tab = await relay.request('show', target, 8000) as
+      { windowKey?: string; windowName?: string; index?: number; number?: number; minimized?: boolean; focused?: boolean; active?: boolean } | null;
+    if (!tab) throw new Error('This tab is no longer yours in the extension (closed, or taken by another conversation).');
+    return tab;
+  };
+  let done = await focusTab();
   const problems: string[] = [];
+  if (platform() === 'darwin') {
+    const found = await browserProcess(s.browser, relay.find(s.browser)?.profile || '');
+    const app = 'pid' in found ? await activateProcess(found.pid) : found.why;
+    if (app) problems.push(`the app was not brought to the front: ${app}`);
+  }
+  // Activating the app can raise a different window of the same browser. Re-select only this owned target.
+  if (platform() === 'darwin' || !done.focused || !done.active || done.minimized) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    done = await focusTab();
+  }
   if (!done.active) problems.push('the browser did not make it the active tab');
   if (done.minimized) problems.push('its window is still in the Dock');
-  const found = await browserProcess(s.browser, relay.find(s.browser)?.profile || '');
-  const app = 'pid' in found ? await activateProcess(found.pid) : found.why;
-  if (app) problems.push(`the app was not brought to the front: ${app}`);
+  if (!done.focused) problems.push('its window did not take focus');
   if (done.windowKey) {
     s.window = done.windowKey;
     s.windowName = done.windowName || done.windowKey;
   }
   const where = `${s.browser}, ${done.windowKey ? windowWords(done.windowKey, done.windowName) : 'its window'}, ${tabWords(Number(done.index), Number(done.number) || undefined)}`;
-  return problems.length
+  const message = problems.length
     ? `Shown to the user, in part: ${where}. Not done: ${problems.join('; ')}. Tell the user where the tab is.`
     : `Shown to the user: ${where} is in front of them.`;
+  return { message, confirmed: problems.length === 0 };
 }
 
 /**
@@ -627,12 +647,12 @@ function dedicatedProcess(): { pid: number; headless: boolean } | null {
  * front" while the window stayed behind other apps, or did not exist at all (headless): the user saw nothing. Says
  * what is true afterwards, and what was not done.
  */
-async function showDedicated(page: Page): Promise<string> {
+async function showDedicated(page: Page): Promise<Presentation> {
   const problems: string[] = [];
   await page.bringToFront().catch((e: Error) => problems.push(`the tab could not be made active (${e.message.split('\n')[0]})`));
   const proc = dedicatedProcess();
   if (proc?.headless) {
-    return 'Not shown: the dedicated browser runs without a window (headless), so the user cannot see this tab. Open the page in one of their browsers instead (fl_open with browser, show:true).';
+    return { confirmed: false, message: 'Not shown: the dedicated browser runs without a window (headless), so the user cannot see this tab. Open the page in one of their browsers instead (fl_open with browser, show:true).' };
   }
   try {
     const cdp = await page.context().newCDPSession(page);
@@ -652,9 +672,16 @@ async function showDedicated(page: Page): Promise<string> {
     const app = await activateProcess(proc.pid);
     if (app) problems.push(`the app was not brought to the front: ${app}`);
   }
-  return problems.length
-    ? `Shown to the user, in part: the tab is the active one of the dedicated browser. Not done: ${problems.join('; ')}. Tell the user which app to look at (the dedicated browser, Chrome for Testing), or open the page in one of their browsers with fl_open {browser, show:true}.`
+  // The app may have raised another of its windows, even though the tab was active before activation.
+  const focused = await withDeadline((async () => {
+    await page.bringToFront();
+    return page.evaluate(() => document.visibilityState === 'visible' && document.hasFocus());
+  })(), 1500).catch(() => false);
+  if (!focused) problems.push('the dedicated browser tab did not take focus');
+  const message = problems.length
+    ? `Shown to the user, in part: the dedicated browser (Chrome for Testing). Not done: ${problems.join('; ')}. Tell the user which app to look at (the dedicated browser, Chrome for Testing), or open the page in one of their browsers with fl_open {browser, show:true}.`
     : 'Shown to the user: the dedicated browser (Chrome for Testing) is in front of them, on this tab.';
+  return { message, confirmed: problems.length === 0 };
 }
 
 /** The step only a person can take that this page shows right now, or null: a CAPTCHA or bank check really on screen. */
@@ -691,9 +718,11 @@ async function waitingNotes(page: Page): Promise<string[]> {
   try { const u = new URL(at); at = u.origin + u.pathname; } catch { /* kept whole */ }
   const key = `${step.kind} ${at}`;
   if (s.shownFor === key) return [`Waiting for the user: ${step.what}, already put in front of them. Wait with fl_show {tab, wait:<seconds>} rather than asking them to look for it.`];
-  s.shownFor = key;
-  const shown = await showPage(page).catch((e) => `Could not show the tab: ${(e as Error).message}`);
-  return [`Waiting for the user: ${step.what}, only a person can complete it. ${shown} Tell the user in one line what to do there, then wait with fl_show {tab, wait:<seconds>}.`];
+  const shown = await presentPage(page).catch((e) => ({
+    message: `Could not show the tab: ${(e as Error).message}`, confirmed: false,
+  }));
+  if (shown.confirmed) s.shownFor = key;
+  return [`Waiting for the user: ${step.what}, only a person can complete it. ${shown.message} Tell the user in one line what to do there, then wait with fl_show {tab, wait:<seconds>}.`];
 }
 
 /** Waits, up to some seconds, for the step only a person can take to be gone from the page. true: gone. */
