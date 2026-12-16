@@ -1,3 +1,4 @@
+import { sharedAnchor, sharedWindows } from './shared-windows.js';
 import { observeStep } from './handoff.js';
 // Live driving: tabs, compact snapshots, batched actions, smart waits, network capture.
 import { execFileSync } from 'node:child_process';
@@ -845,6 +846,27 @@ export async function openTab(url?: string, browserName?: string, placement: Pla
     throw new Error('window and newWindow apply to the user\'s browsers only (set browser, see fl_extension).');
   }
   const wanted = url && where.viaExtension ? siteOf(url) : '';
+  const anchor = where.viaExtension && placement.window === undefined ? sharedAnchor(where.name) : undefined;
+  if (anchor !== undefined) {
+    const own = reuse && wanted && !placement.evenIfSiteOpen ? ownTabOn(where, wanted) : null;
+    if (own && url) {
+      assertAllowed(url);
+      reusedFrom.set(own.id, own.page.url());
+      await gotoFast(own.page, url);
+      recorder.onOpen(url);
+      return own.id;
+    }
+    const list = async () => {
+      const relay = getRelayClient();
+      if (!relay) throw new Error('Cannot verify the shared browser window.');
+      return await relay.request('tabs', { key: where.name }, 5000) as ListedTab[];
+    };
+    return sharedWindows.open(where.name, anchor, list, async windowId => {
+      const at = windowId === undefined ? { newWindow: true } : { window: windowId };
+      const id = await openIn(where, url, { ...placement, newWindow: false, ...at, evenIfSiteOpen: true }, false, wanted, undefined);
+      return { id, key: stateOf(getTab(id)).window };
+    });
+  }
   // A new window is asked for, but this conversation already works in one, or the site is open in one: that
   // window is used, so one task never ends up spread over several windows the user has to tell apart.
   let said = '';
