@@ -19,7 +19,7 @@ import { conversationById, conversationLine, currentConversation, LOCAL, runAs, 
 import type { DesktopStep } from './desktop.js';
 import { holdsState } from './hub.js';
 import { BOOK_KEEP_MS, bookable, readBook, writeBook, type BookedTab } from './tab-book.js';
-import { activateProcess, browserProcess, profileOf, stepOfFrameUrl, type HumanStep } from './human-step.js';
+import { activateProcess, browserProcess, inlinePrompt, profileOf, stepOfFrameUrl, type HumanStep } from './human-step.js';
 import { lockPid } from './profiles.js';
 import { browserDownloads, CANCELLED, checkFilename, downloadFolder, freePath, mimeOf, placeFile, removeBrowserDownload, savedWords, waitForBrowserDownload, type BrowserDownload, type SavedFile } from './downloads.js';
 
@@ -670,9 +670,9 @@ export async function humanStepIn(page: Page): Promise<HumanStep | null> {
     const box = el && await withDeadline(el.isVisible(), 1000).catch(() => false) ? await el.boundingBox().catch(() => null) : null;
     if (box && box.width >= 40 && box.height >= 40 && box.y + box.height > 0 && box.x + box.width > 0) return step;
   }
-  const code = await withDeadline(page.mainFrame().evaluate(() => [...document.querySelectorAll('input[autocomplete="one-time-code"]')]
-    .some((i) => { const r = (i as HTMLElement).getBoundingClientRect(); return r.width > 0 && r.height > 0 && !(i as HTMLInputElement).value; })), 1000).catch(() => false);
-  return code ? { kind: 'code', what: 'a field for a one-time code' } : null;
+  const prompt = await withDeadline(page.mainFrame().evaluate(inlinePrompt), 1000).catch(() => null);
+  if (prompt === 'captcha') return { kind: 'captcha', what: 'a CAPTCHA in the form' };
+  return prompt === 'code' ? { kind: 'code', what: 'a field for a one-time code' } : null;
 }
 
 /**
@@ -683,10 +683,8 @@ export async function humanStepIn(page: Page): Promise<HumanStep | null> {
 async function waitingNotes(page: Page): Promise<string[]> {
   const s = stateOf(page);
   const step = await humanStepIn(page).catch(() => null);
-  if (!step) {
-    s.shownFor = undefined;
-    return [];
-  }
+  if (step?.kind !== 'captcha' && step?.kind !== '3ds') s.shownFor = undefined;
+  if (!step) return [];
   if (step.kind === 'code') return [`Waiting for a code: this page asks for ${step.what}. Fill it with fl_mail_code or fl_login if you can; if only the user can, call fl_show {tab} first, then tell them in one line.`];
   // The page, not its query or hash: a page that only changes those while the step waits is not shown again.
   let at = page.url();

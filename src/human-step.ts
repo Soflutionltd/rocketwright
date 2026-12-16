@@ -8,6 +8,26 @@ import { slug } from './relay-protocol.js';
 export type HumanStepKind = 'captcha' | '3ds' | 'code';
 export interface HumanStep { kind: HumanStepKind; what: string }
 
+/** Runs in the page. Return only the kind of prompt, never a challenge, answer or code. */
+export function inlinePrompt(): 'captcha' | 'code' | null {
+  let code = false;
+  for (const field of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')) {
+    if (!['text', 'search', 'tel', 'number', 'textarea'].includes(field.type) ||
+        field.readOnly || field.matches(':disabled') || field.closest('[hidden], [inert], [aria-hidden="true"]')) continue;
+    if (/^(g-recaptcha|h-captcha|cf-turnstile)-response/i.test(field.name)) continue;
+    const rect = field.getBoundingClientRect();
+    if (!rect.width || !rect.height || rect.right <= 0 || rect.bottom <= 0 ||
+        !field.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+    const labels = [...(field.labels ?? [])].map((label) => label.textContent);
+    const labelledBy = (field.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+      .map((id) => document.getElementById(id)?.textContent);
+    if ([field.name, field.id, field.placeholder, field.title, field.getAttribute('aria-label'), ...labels, ...labelledBy]
+      .some((hint) => hint && /captcha/i.test(hint))) return 'captcha';
+    if (field.autocomplete === 'one-time-code' && !field.value) code = true;
+  }
+  return code ? 'code' : null;
+}
+
 const hostOf = (u: URL) => u.hostname.toLowerCase();
 const isHost = (host: string, domain: string) => host === domain || host.endsWith(`.${domain}`);
 

@@ -343,3 +343,32 @@ test('a field for a one-time code only reminds the agent, without taking the scr
   assert.doesNotMatch(out, /Shown to the user/);
   await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(out)[1] });
 });
+
+test('a visible inline CAPTCHA brings the right tab forward once, even alongside a code field', async () => {
+  const url = site.url + '/search?inline=1';
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url, browser: 'chromium', text: 0 }))[1];
+  const page = ctx.pages().find((p) => p.url() === url);
+  const other = await ctx.newPage();
+  const read = () => mcp.call('fl_snapshot', { tab, text: 0 });
+  try {
+    await page.setContent('<p>Protected by CAPTCHA</p><textarea name="g-recaptcha-response"></textarea>' +
+      '<input type="hidden" name="captcha"><input type="password" id="captchaPassword">' +
+      '<input name="captcha" disabled><input name="captcha" readonly><input name="captcha" style="visibility:hidden">' +
+      '<div style="opacity:0"><input placeholder="captcha"></div><input name="captcha" style="position:absolute;left:-9000px">');
+    assert.doesNotMatch(await read(), /Waiting for the user/);
+    await page.setContent('<input autocomplete="one-time-code"><label for="answer">Reproduire la suite de caractères : Saisir le captcha</label><input id="answer">');
+    await other.bringToFront();
+    assert.match(await read(), /Waiting for the user: a CAPTCHA.*Shown to the user/);
+    assert.equal(await page.evaluate(() => document.visibilityState), 'visible');
+    await other.bringToFront();
+    assert.match(await read(), /already put in front/);
+    assert.equal(await other.evaluate(() => document.visibilityState), 'visible');
+    await page.setContent('<input autocomplete="one-time-code">');
+    assert.match(await read(), /Waiting for a code/);
+    await page.setContent('<span id="prompt">Enter CAPTCHA</span><input aria-labelledby="prompt">');
+    assert.match(await read(), /Waiting for the user: a CAPTCHA.*Shown to the user/);
+  } finally {
+    await other.close();
+    await mcp.call('fl_close', { tab });
+  }
+});
