@@ -1,3 +1,4 @@
+import { observeStep } from './handoff.js';
 // Live driving: tabs, compact snapshots, batched actions, smart waits, network capture.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, realpathSync } from 'node:fs';
@@ -735,7 +736,13 @@ async function formPrompt(frame: Frame): Promise<'captcha' | 'code' | null> {
  */
 async function waitingNotes(page: Page): Promise<string[]> {
   const s = stateOf(page);
-  const step = await humanStepIn(page).catch(() => null);
+  const tab = idOf(page);
+  const step = await humanStepIn(page).catch(() => undefined);
+  if (step === undefined) {
+    observeStep(tab, page.url(), 'unknown', 'none');
+    return [];
+  }
+  if (!step || step.kind === 'code') observeStep(tab, page.url(), step?.kind ?? 'clear', 'none');
   if (step?.kind !== 'captcha' && step?.kind !== '3ds') s.shownFor = undefined;
   if (!step) return [];
   if (step.kind === 'code') return [`Waiting for a code: this page asks for ${step.what}. Fill it with fl_mail_code or fl_login if you can; if only the user can, call fl_show {tab} first, then tell them in one line.`];
@@ -744,12 +751,14 @@ async function waitingNotes(page: Page): Promise<string[]> {
   try { const u = new URL(at); at = u.origin + u.pathname; } catch { /* kept whole */ }
   const key = `${step.kind} ${at}`;
   if (s.shownFor === key) {
+    observeStep(tab, page.url(), step.kind, s.viaExtension ? 'confirmed' : 'requested');
     const status = s.viaExtension ? 'already put in front of them' : 'focus already requested, window not verified';
     return [`Waiting for the user: ${step.what}, ${status}. Wait with fl_show {tab, wait:<seconds>} rather than asking them to look for it.`];
   }
   const shown = await presentPage(page).catch((e) => ({
     message: `Could not show the tab: ${(e as Error).message}`, accepted: false,
   }));
+  observeStep(tab, page.url(), step.kind, !shown.accepted ? 'failed' : s.viaExtension ? 'confirmed' : 'requested');
   if (shown.accepted) s.shownFor = key;
   return [`Waiting for the user: ${step.what}, only a person can complete it. ${shown.message} Tell the user in one line what to do there, then wait with fl_show {tab, wait:<seconds>}.`];
 }

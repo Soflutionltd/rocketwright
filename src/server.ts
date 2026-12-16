@@ -1,3 +1,4 @@
+import { withHandoff } from './handoff.js';
 import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
@@ -194,7 +195,7 @@ export function buildServer(): McpServer {
       // A hub names the conversation itself: the connected client is then the hub, and is asked nothing (a hub may
       // take a roots/list request for a server that depends on the project, and start one process per project).
       const byHub = !!extra?._meta && (SESSION_META in extra._meta || ROOTS_META in extra._meta);
-      return runAs(conversationFrom(extra?._meta, extra?.sessionId, byHub ? {} : await (self ??= identity())), () => handler(...a));
+      return runAs(conversationFrom(extra?._meta, extra?.sessionId, byHub ? {} : await (self ??= identity())), () => withHandoff(extra?._meta, () => handler(...a)));
     });
   // Who the connected client is, asked once, by the protocol alone: its name, and its project folders when it
   // offers them (a client that says it does and never answers is not waited for).

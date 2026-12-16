@@ -134,6 +134,29 @@ test('failed requests and relay diagnostics do not copy private response text', 
   }
 });
 
+test('negotiated navigation metadata is tab-scoped and excludes page text and URLs', async () => {
+  const key = 'com.soflution.mcphub/navigation';
+  const inspect = async (id, suffix) => client.callTool({ name: 'fl_open', arguments: {
+    url: site.url + '/search?private=' + suffix,
+    actions: [{ do: 'eval', js: suffix === 'a' ? 'document.body.innerHTML = "<input name=captcha>"' : 'document.body.textContent = "Waiting for the user: a CAPTCHA"' }],
+  }, _meta: { 'com.soflution.mcphub/session': { id }, [key]: 1 } });
+  const [first, second] = await Promise.all([inspect('one', 'a'), inspect('two', 'b')]);
+  const a = first._meta[key], b = second._meta[key];
+  try {
+    assert.equal(a.kind, 'captcha');
+    assert.equal(b.kind, 'clear');
+    assert.equal(a.tab, tabOf(first.content[0].text));
+    assert.notEqual(a.tab, b.tab);
+    assert.equal(a.origin, b.origin);
+    assert.doesNotMatch(JSON.stringify(first._meta), /private|127\.0\.0\.1|Waiting/);
+    const plain = await client.callTool({ name: 'fl_snapshot', arguments: { tab: a.tab }, _meta: { 'com.soflution.mcphub/session': { id: 'one' } } });
+    assert.equal(plain._meta?.[key], undefined);
+  } finally {
+    await call('fl_close', { tab: a.tab });
+    await call('fl_close', { tab: b.tab }, 'two');
+  }
+});
+
 test('fl_open closes only its own tab, including failed waits, extraction and navigation', async () => {
   const original = await call('fl_open', { url: site.url, snapshot: false }, 'two');
   assert.doesNotMatch(original, /Title:/);
