@@ -637,7 +637,8 @@ export function buildServer(): McpServer {
     const page = getTab(tab);
     const shown = await showPage(page);
     if (!wait) return shown;
-    const before = await humanStepIn(page).catch(() => null);
+    const before = await humanStepIn(page).catch(() => undefined);
+    if (before === undefined) throw new Error('Could not verify the human step. Read this tab again before continuing.');
     if (!before) return `${shown}\nNothing on this page waits for the user (no CAPTCHA, bank check or code field): nothing to wait for.`;
     const done = await waitForPerson(page, wait);
     if (page.isClosed()) return `${shown}\nThe tab was closed while waiting.`;

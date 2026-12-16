@@ -690,19 +690,22 @@ async function showDedicated(page: Page): Promise<Presentation> {
 export async function humanStepIn(page: Page): Promise<HumanStep | null> {
   const top = stepOfFrameUrl(page.url());
   if (top?.kind === '3ds') return top;
+  let incomplete = false;
   for (const frame of page.frames()) {
     if (frame === page.mainFrame() || frame.isDetached()) continue;
     const step = stepOfFrameUrl(frame.url());
     if (!step) continue;
     // Widgets parked off screen or hidden until needed ask nothing yet.
-    const el = await withDeadline(frame.frameElement(), 1000).catch(() => null);
-    const box = el && await withDeadline(el.isVisible(), 1000).catch(() => false) ? await el.boundingBox().catch(() => null) : null;
+    const el = await withDeadline(frame.frameElement(), 1000).catch(() => { incomplete = true; return null; });
+    const box = el && await withDeadline(el.isVisible(), 1000).catch(() => { incomplete = true; return false; })
+      ? await withDeadline(el.boundingBox(), 1000).catch(() => { incomplete = true; return null; }) : null;
     if (box && box.width >= 40 && box.height >= 40 && box.y + box.height > 0 && box.x + box.width > 0) return step;
   }
   // Inspect no more frames than the snapshot itself. A hidden outer frame hides its whole subtree.
   const readable = page.frames().filter((frame) => !frame.isDetached() && (frame === page.mainFrame() || readableFrame(frame))).slice(0, 6);
-  const prompts = await Promise.all(readable.map((frame) => withDeadline(formPrompt(frame), 1000).catch(() => null)));
+  const prompts = await Promise.all(readable.map((frame) => withDeadline(formPrompt(frame), 1000).catch(() => undefined)));
   if (prompts.includes('captcha')) return { kind: 'captcha', what: 'a CAPTCHA in the form' };
+  if (incomplete || !readable.length || prompts.includes(undefined)) throw new Error('Human step check incomplete');
   return prompts.includes('code') ? { kind: 'code', what: 'a field for a one-time code' } : null;
 }
 
@@ -734,11 +737,11 @@ async function formPrompt(frame: Frame): Promise<'captcha' | 'code' | null> {
  * once, a single time for each step (reading the page again does not take the screen again); a code field only
  * reminds the agent, which can often fill it itself (fl_mail_code, fl_login).
  */
-async function waitingNotes(page: Page): Promise<string[]> {
+async function waitingNotes(page: Page, complete = true): Promise<string[]> {
   const s = stateOf(page);
   const tab = idOf(page);
   const step = await humanStepIn(page).catch(() => undefined);
-  if (step === undefined) {
+  if (step === undefined || (!complete && (!step || step.kind === 'code'))) {
     observeStep(tab, page.url(), 'unknown', 'none');
     return [];
   }
@@ -768,7 +771,7 @@ export async function waitForPerson(page: Page, seconds: number): Promise<boolea
   const end = Date.now() + seconds * 1000;
   for (;;) {
     if (page.isClosed()) return true;
-    if (!(await humanStepIn(page).catch(() => null))) return true;
+    if ((await humanStepIn(page).catch(() => undefined)) === null) return true;
     if (Date.now() >= end) return false;
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -1646,7 +1649,7 @@ export async function snapshot(page: Page, opts: { max?: number; text?: number; 
     const { frame, index } = frames[i]!;
     if (i > 0 && s?.lines.length && readableFrame(frame)) extra.push(`-- frame ${index} (${frame.url().slice(0, 80)})`, ...s.lines);
   });
-  const notes = [...await waitingNotes(page), ...pageNotes(page)];
+  const notes = [...await waitingNotes(page, !!head && head.url === page.url() && reads.every(Boolean)), ...pageNotes(page)];
   for (const what of silent) notes.push(`Not read: ${what} did not answer within ${FRAME_READ_MS / 1000} s, skipped.`);
   if (!head) {
     lastSeen.delete(page);

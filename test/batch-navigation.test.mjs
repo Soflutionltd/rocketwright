@@ -296,3 +296,11 @@ test('read concurrency is bounded, isolated from signed-in cookies, and invisibl
   assert.deepEqual(cookies, Array(4).fill(undefined));
   assert.equal(ctx.browser().contexts().length, 1);
 });
+
+test('a failed form reader cannot discharge a pending human step', async () => {
+  const { humanStepIn, waitForPerson } = await import('../dist/engine.js');
+  const frame = { isDetached: () => false, evaluate: async () => { throw new Error('unreadable'); } };
+  const page = { url: () => site.url, frames: () => [frame], mainFrame: () => frame, isClosed: () => false };
+  await assert.rejects(humanStepIn(page), /check incomplete/);
+  assert.equal(await waitForPerson(page, 0), false);
+});
