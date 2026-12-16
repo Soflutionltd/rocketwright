@@ -14,10 +14,13 @@ import { domainProblem } from './domains.js';
 import { hubStoresSecrets, storeViaHub } from './hub.js';
 import { sealSite } from './engine.js';
 import { getRelayClient } from './relay-client.js';
+import { prepareVault, providers } from './oauth-vault.js';
 import { remember } from './secrets.js';
 
 /** Each kind: the sites that issue it, its public prefix (shown to the agent) and its exact form. */
 export const SECRET_KINDS = {
+  'google-oauth': { sites: [providers['google-oauth'].host], prefix: /^(?!)/, form: providers['google-oauth'].form },
+  'entra-oauth': { sites: [providers['entra-oauth'].host], prefix: /^(?!)/, form: providers['entra-oauth'].form },
   github: { sites: ['github.com'], prefix: /^(?:github_pat_|gh[pousr]_)/, form: '(?:github_pat_[A-Za-z0-9_]{60,}|gh[pousr]_[A-Za-z0-9]{36,})' },
   // The 40-character form must hold a letter past f or a _ or -: never a commit hash.
   cloudflare: { sites: ['cloudflare.com'], prefix: /^cfut_/, form: '(?:cfut_[A-Za-z0-9_-]{20,}|(?=[A-Za-z0-9_-]{0,39}[G-Zg-z_-])[A-Za-z0-9_-]{40})' },
@@ -144,12 +147,18 @@ const RATE = { max: 10, perMs: 60_000 };
  * Finds the secret in the user's open tab whose address (site and path) contains match, and stores it. Returns
  * what the agent may know: the kind, the length, the kind's public prefix and where it went.
  */
-export async function captureSecret(o: { browser: string; match: string; kind: SecretKind; prefix?: string; to: string }): Promise<string> {
+export async function captureSecret(o: { browser: string; match: string; kind: SecretKind; prefix?: string; to: string; preflight?: boolean }): Promise<string> {
   const relay = getRelayClient();
   if (!relay) throw new Error('fl_capture_secret reads a tab of the user\'s browser: the extension relay is off.');
   const match = o.match.trim().replace(/[?#].*$/, '');
   if (match.length < 3) throw new Error('url: at least 3 characters of the tab address (site and path).');
-  const destination = parseDestination(o.to);
+  const vault = o.kind === 'google-oauth' || o.kind === 'entra-oauth' ? await prepareVault(o.kind, o.to) : null;
+  const destination = vault ? null : parseDestination(o.to);
+  const label = vault ? vault.label : describe(destination!);
+  if (o.preflight) {
+    if (!vault) throw new Error('Preflight requires an OAuth client destination.');
+    return 'Destination verified, no capture or write: ' + label;
+  }
   const form = secretForm(o.kind, o.prefix);
   const sites = o.kind === 'prefix' ? [] : [...SECRET_KINDS[o.kind].sites];
   // Only the reads of a page count, not a call refused for its arguments.
@@ -159,12 +168,12 @@ export async function captureSecret(o: { browser: string; match: string; kind: S
   recent.push(now);
   // The user clicks for an unknown kind, a 1Password vault, or a name the McpHub vault already holds.
   // Through the hub, a name already there is refused rather than replaced: nothing for the user to confirm.
-  const replaces = destination.kind === 'mcphub' && !hubStoresSecrets() && await mcphubHas(destination);
-  const confirm = o.kind === 'prefix' || destination.kind === '1password' || replaces;
+  const replaces = destination?.kind === 'mcphub' && !hubStoresSecrets() && await mcphubHas(destination);
+  const confirm = !!vault || o.kind === 'prefix' || destination?.kind === '1password' || replaces;
   const found = await relay.request('captureSecret', {
     key: o.browser, match, source: whole(form), sites, confirm,
     what: `${o.kind === 'prefix' ? `secret starting with ${o.prefix}` : `${o.kind} secret`}`,
-    to: `${replaces ? 'replacing ' : ''}${describe(destination)}`,
+    to: `${replaces ? 'replacing ' : ''}${label}`,
   }, 130_000) as { refused?: string; value?: string; host?: string; asked?: boolean };
   if (found.refused) throw new Error(`Refused by the Rocketwright extension in ${o.browser}: ${found.refused}.`);
   const value = String(found.value || '');
@@ -176,8 +185,9 @@ export async function captureSecret(o: { browser: string; match: string; kind: S
   // scripts and screenshots until they change page.
   remember(value, Infinity);
   sealSite(host);
-  await store(value, destination);
-  const entry = { at: new Date().toISOString(), browser: o.browser, domain: host, captured: o.kind, to: describe(destination), approval: found.asked ? 'confirmed by the user' : 'silent' };
+  if (vault) await vault.save(value, host);
+  else await store(value, destination!);
+  const entry = { at: new Date().toISOString(), browser: o.browser, domain: host, captured: o.kind, to: label, approval: found.asked ? 'confirmed by the user' : 'silent' };
   try {
     mkdirSync(config.home, { recursive: true });
     appendFileSync(join(config.home, 'fill-audit.log'), JSON.stringify(entry) + '\n', { mode: 0o600 });
@@ -185,5 +195,5 @@ export async function captureSecret(o: { browser: string; match: string; kind: S
     console.error(`rocketwright: could not write the audit log: ${(e as Error).message}`);
   }
   const shown = o.kind === 'prefix' ? String(o.prefix) : SECRET_KINDS[o.kind].prefix.exec(value)?.[0] || '';
-  return `Captured a ${o.kind === 'prefix' ? 'secret' : `${o.kind} secret`} from ${host} (${value.length} characters${shown ? `, starts with ${shown}` : ''}) into ${describe(destination)}. Its value is never shown to you.`;
+  return `Captured a ${o.kind === 'prefix' ? 'secret' : `${o.kind} secret`} from ${host} (${value.length} characters${shown ? `, starts with ${shown}` : ''}) into ${label}. Its value is never shown to you.`;
 }

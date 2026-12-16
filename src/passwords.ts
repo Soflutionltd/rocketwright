@@ -320,7 +320,7 @@ function keepassxc(bin: string, db: string): CliSource {
  * Calls one tool of a stdio MCP server (LocalVault's vault-mcp) and returns the JSON its text content holds. The
  * server is started for the call and stopped after: LocalVault itself checks that this client was approved.
  */
-function mcpTool<T>(bin: string, tool: string, args: Record<string, unknown>): Promise<T> {
+export function mcpTool<T>(bin: string, tool: string, args: Record<string, unknown>): Promise<T> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, [], { stdio: ['pipe', 'pipe', 'ignore'] });
     const timer = setTimeout(() => { child.kill(); reject(new Error(`${bin}: no answer within 60 s (is LocalVault open and unlocked?).`)); }, 60_000);

@@ -587,11 +587,12 @@ export function buildServer(): McpServer {
     inputSchema: {
       browser: z.string().describe('The user\'s browser holding the tab (a name from fl_extension).'),
       url: z.string().min(3).describe('Part of the address of the tab showing the secret, e.g. "github.com/settings/personal-access-tokens".'),
-      kind: z.enum(['github', 'cloudflare', 'stripe', 'npm', 'openai', 'anthropic', 'resend', 'prefix']).describe('The kind of secret; "prefix" with prefix for any other (the user confirms).'),
+      kind: z.enum(['github', 'cloudflare', 'stripe', 'npm', 'openai', 'anthropic', 'resend', 'google-oauth', 'entra-oauth', 'prefix']).describe('The kind of secret; "prefix" with prefix for any other (the user confirms).'),
       prefix: z.string().optional().describe('With kind "prefix": the literal start of the secret, ending in "_" or "-", e.g. "pk_live_".'),
-      to: z.string().describe('"mcphub:NAME", "mcphub:tenant/NAME" or "1password:Vault/Item title".'),
+      preflight: z.boolean().optional().describe('For OAuth clients, verify the LocalVault destination without capturing or storing anything.'),
+      to: z.string().describe('For google-oauth and entra-oauth only: localvault:vault-uuid/Item title. Other secrets: "mcphub:NAME", "mcphub:tenant/NAME" or "1password:Vault/Item title".'),
     },
-  }, guard(async ({ browser, url, kind, prefix, to }) => captureSecret({ browser, match: url, kind, prefix, to })));
+  }, guard(async ({ browser, url, kind, prefix, to, preflight }) => captureSecret({ browser, match: url, kind, prefix, to, preflight })));
 
   s.registerTool('fl_paste_secret', {
     description: 'Type a secret from the user\'s vault (a token stored with fl_capture_secret, an API key) into one field of a tab, without the value ever reaching you. The user clicks to allow each paste in the Rocketwright extension, which shows the site and the secret\'s name, unless they turned these questions off there: a refusal is final, do not try another way. Only in the user\'s own browsers, over HTTPS, in a visible text or password field of the page itself, and not in a tab where you ran JavaScript. Afterwards the page refuses scripts and screenshots until it loads another page.',
