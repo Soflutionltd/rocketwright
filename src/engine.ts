@@ -762,7 +762,10 @@ async function waitingNotes(page: Page, complete = true): Promise<string[]> {
     message: `Could not show the tab: ${(e as Error).message}`, accepted: false,
   }));
   observeStep(tab, page.url(), step.kind, !shown.accepted ? 'failed' : s.viaExtension ? 'confirmed' : 'requested');
-  if (shown.accepted) s.shownFor = key;
+  if (!shown.accepted) {
+    return [`Waiting for the user: ${step.what}, only a person can complete it. ${shown.message} Call fl_show {tab} before notifying the user. If it fails, explain that the tab could not be brought to the front.`];
+  }
+  s.shownFor = key;
   return [`Waiting for the user: ${step.what}, only a person can complete it. ${shown.message} Tell the user in one line what to do there, then wait with fl_show {tab, wait:<seconds>}.`];
 }
 
