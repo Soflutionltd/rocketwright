@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { after, before, test } from 'node:test';
@@ -108,6 +110,25 @@ test('failed extraction masks known secrets and never triggers tab recovery from
       return true;
     });
     assert.match(await call('fl_extract', { tab, js: 'return window.count' }), /eval -> 1\b/);
+  } finally {
+    await call('fl_close', { tab });
+  }
+});
+
+test('failed requests and relay diagnostics do not copy private response text', async () => {
+  const tab = tabOf(await call('fl_open', { url: site.url }));
+  try {
+    await assert.rejects(call('fl_act', { tab, actions: [
+      { do: 'request', method: 'POST', url: '/api/order', body: JSON.stringify({ plate: 'BOOM' }) },
+    ] }), (error) => {
+      assert.match(error.message, /#0 FAILED request: HTTP 500/);
+      assert.doesNotMatch(error.message, /server error/);
+      return true;
+    });
+    await assert.rejects(call('fl_extract', { tab, js: 'throw new Error("Target closed private-page-marker")' }), /#0 FAILED eval: Tab t\d+ stopped being driven/);
+    const log = readFileSync(join(process.env.ROCKETWRIGHT_HOME, 'relay.log'), 'utf8');
+    assert.match(log, new RegExp(`tab ${tab} lost during an action`));
+    assert.doesNotMatch(log, /private-page-marker/);
   } finally {
     await call('fl_close', { tab });
   }

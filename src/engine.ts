@@ -1055,7 +1055,9 @@ export async function explainCutOff(id: string | undefined, message: string): Pr
     return `${tab} was cut off while the action ran (${why}): it is driven again, on the same page. The action may or may not have taken effect: read the page (fl_snapshot) before doing it again.`;
   }
   try {
-    appendFileSync(join(config.home, 'relay.log'), `${new Date().toISOString()} ${tab.toLowerCase()} lost during an action of ${conversationLine(currentConversation())} (${why ?? 'no reason from the browser'}): ${message.split('\n')[0]}\n`);
+    // A page script can throw an arbitrary message containing "Target closed". Only log the relay's reason.
+    const note = `${tab.toLowerCase()} lost during an action of ${conversationLine(currentConversation())} (${why ?? 'no reason from the browser'})`;
+    appendFileSync(join(config.home, 'relay.log'), `${new Date().toISOString()} ${redact(note).replace(/[\r\n]/g, ' ')}\n`);
   } catch { /* the note is a help, the answer still says it */ }
   return `${tab} stopped being driven while the action ran: ${why ?? 'the browser let it go without saying why'}. The action may or may not have taken effect: look at the page (fl_tabs all:true, then fl_adopt) before doing it again.`;
 }
@@ -2109,11 +2111,8 @@ async function clickOrToggle(loc: Locator, kind: 'click' | 'check' | 'uncheck'):
 
 async function whyNotUsable(loc: Locator): Promise<string> {
   return loc.evaluate((el) => {
-    const describe = (n: Element) => {
-      const cls = typeof n.className === 'string' ? n.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
-      const words = ((n as HTMLElement).innerText || '').trim().replace(/\s+/g, ' ').slice(0, 40);
-      return `<${n.tagName.toLowerCase()}${cls ? '.' + cls : ''}>${words ? ` "${words}"` : ''}`;
-    };
+    // Diagnostics can be logged. The blocking element's text and classes are page data.
+    const describe = (node: Element) => `<${node.tagName.toLowerCase()}>`;
     const style = getComputedStyle(el);
     const box = el.getBoundingClientRect();
     if (style.display === 'none' || style.visibility === 'hidden' || box.width === 0 || box.height === 0) return 'it is hidden, not shown on the page';
@@ -2322,7 +2321,7 @@ export async function performPage(page: Page, a: Step, vars?: Record<string, str
       if (r.redirectedTo !== undefined && config.allowedDomains.length) {
         throw new Error('Blocked: the site answered with a redirect, which is not followed while ROCKETWRIGHT_ALLOWED_DOMAINS is set. Request the final address directly.');
       }
-      if (r.status >= 400) throw new Error(`HTTP ${r.status}: ${r.body.slice(0, 200)}`);
+      if (r.status >= 400) throw new Error(`HTTP ${r.status}`);
       return r.contentType.includes('json') ? safeJson(r.body) : r.body;
     }
     default: throw new Error(`Unknown page action: ${a.do}`);
