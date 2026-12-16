@@ -585,7 +585,7 @@ export async function showPage(page: Page): Promise<string> {
   return (await presentPage(page)).message;
 }
 
-interface Presentation { message: string; confirmed: boolean }
+interface Presentation { message: string; accepted: boolean }
 
 async function presentPage(page: Page): Promise<Presentation> {
   const s = stateOf(page);
@@ -622,7 +622,7 @@ async function presentPage(page: Page): Promise<Presentation> {
   const message = problems.length
     ? `Shown to the user, in part: ${where}. Not done: ${problems.join('; ')}. Tell the user where the tab is.`
     : `Shown to the user: ${where} is in front of them.`;
-  return { message, confirmed: problems.length === 0 };
+  return { message, accepted: problems.length === 0 };
 }
 
 /**
@@ -652,7 +652,7 @@ async function showDedicated(page: Page): Promise<Presentation> {
   await page.bringToFront().catch((e: Error) => problems.push(`the tab could not be made active (${e.message.split('\n')[0]})`));
   const proc = dedicatedProcess();
   if (proc?.headless) {
-    return { confirmed: false, message: 'Not shown: the dedicated browser runs without a window (headless), so the user cannot see this tab. Open the page in one of their browsers instead (fl_open with browser, show:true).' };
+    return { accepted: false, message: 'Not shown: the dedicated browser runs without a window (headless), so the user cannot see this tab. Open the page in one of their browsers instead (fl_open with browser, show:true).' };
   }
   try {
     const cdp = await page.context().newCDPSession(page);
@@ -672,16 +672,17 @@ async function showDedicated(page: Page): Promise<Presentation> {
     const app = await activateProcess(proc.pid);
     if (app) problems.push(`the app was not brought to the front: ${app}`);
   }
-  // The app may have raised another of its windows, even though the tab was active before activation.
+  // Re-select the target after activation. Playwright can emulate document focus in this browser,
+  // so a positive DOM check cannot confirm which OS window is in front.
   const focused = await withDeadline((async () => {
     await page.bringToFront();
     return page.evaluate(() => document.visibilityState === 'visible' && document.hasFocus());
   })(), 1500).catch(() => false);
   if (!focused) problems.push('the dedicated browser tab did not take focus');
   const message = problems.length
-    ? `Shown to the user, in part: the dedicated browser (Chrome for Testing). Not done: ${problems.join('; ')}. Tell the user which app to look at (the dedicated browser, Chrome for Testing), or open the page in one of their browsers with fl_open {browser, show:true}.`
-    : 'Shown to the user: the dedicated browser (Chrome for Testing) is in front of them, on this tab.';
-  return { message, confirmed: problems.length === 0 };
+    ? `Could not confirm focus in the dedicated browser (Chrome for Testing). Not done: ${problems.join('; ')}. Tell the user which app to look at (the dedicated browser, Chrome for Testing), or open the page in one of their browsers with fl_open {browser, show:true}.`
+    : 'Requested focus for this tab in the dedicated browser (Chrome for Testing). The frontmost window cannot be verified.';
+  return { message, accepted: problems.length === 0 };
 }
 
 /** The step only a person can take that this page shows right now, or null: a CAPTCHA or bank check really on screen. */
@@ -742,11 +743,14 @@ async function waitingNotes(page: Page): Promise<string[]> {
   let at = page.url();
   try { const u = new URL(at); at = u.origin + u.pathname; } catch { /* kept whole */ }
   const key = `${step.kind} ${at}`;
-  if (s.shownFor === key) return [`Waiting for the user: ${step.what}, already put in front of them. Wait with fl_show {tab, wait:<seconds>} rather than asking them to look for it.`];
+  if (s.shownFor === key) {
+    const status = s.viaExtension ? 'already put in front of them' : 'focus already requested, window not verified';
+    return [`Waiting for the user: ${step.what}, ${status}. Wait with fl_show {tab, wait:<seconds>} rather than asking them to look for it.`];
+  }
   const shown = await presentPage(page).catch((e) => ({
-    message: `Could not show the tab: ${(e as Error).message}`, confirmed: false,
+    message: `Could not show the tab: ${(e as Error).message}`, accepted: false,
   }));
-  if (shown.confirmed) s.shownFor = key;
+  if (shown.accepted) s.shownFor = key;
   return [`Waiting for the user: ${step.what}, only a person can complete it. ${shown.message} Tell the user in one line what to do there, then wait with fl_show {tab, wait:<seconds>}.`];
 }
 

@@ -63,6 +63,9 @@ test('pairing host is registered only for the Rocketwright extension', () => {
 test('the dedicated browser and a user browser are driven side by side', async () => {
   const agent = await mcp.call('fl_open', { url: site.url, text: 0 });
   assert.match(agent, /^Tab t\d+ \[agent\]/);
+  const shown = await mcp.call('fl_show', { tab: /Tab (t\d+)/.exec(agent)[1] });
+  assert.match(shown, /Could not confirm focus|cannot be verified|without a window/);
+  assert.doesNotMatch(shown, /is in front of them/);
   const user = await mcp.call('fl_open', { url: site.url + '/search', browser: 'chromium', text: 0 });
   assert.match(user, /^Tab t\d+ \[chromium\]/);
   // The second tab really lives in the user's browser, the first one does not.
