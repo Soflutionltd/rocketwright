@@ -140,6 +140,77 @@ test('a tab the user gives from the popup is listed first, taken with fl_adopt o
   }
 });
 
+test('one click reaches a waiting profile, once, without a second agent request', async (t) => {
+  const sw = ctx.serviceWorkers()[0];
+  const mine = await ctx.newPage();
+  const url = site.url + '/search?live=1';
+  await mine.goto(url);
+  const id = await sw.evaluate(async u => (await chrome.tabs.query({})).find(tab => tab.url === u).id, url);
+  const waiting = () => sw.evaluate(async () => (await chrome.storage.session.get('offerTarget')).offerTarget);
+  const args = { browser: 'chromium', offered: true, waitMs: 8000, text: 0 };
+  try {
+    await assert.rejects(mcp.call('fl_adopt', { offered: true, waitMs: 20 }), /named browser/);
+    await assert.rejects(mcp.call('fl_adopt', { ...args, waitMs: 40 }), /wait ended/);
+    await waitFor(async () => !(await waiting()));
+    const controller = new AbortController();
+    const cancelled = mcp.client.callTool({ name: 'fl_adopt', arguments: args }, undefined, { signal: controller.signal });
+    await waitFor(waiting);
+    controller.abort();
+    await assert.rejects(cancelled, /abort|cancel/i);
+    await waitFor(async () => !(await waiting()));
+    const inFlight = new AbortController();
+    const attaching = mcp.client.callTool({ name: 'fl_adopt', arguments: args }, undefined, { signal: inFlight.signal });
+    await waitFor(waiting);
+    await sw.evaluate(() => {
+      const original = targetInfoFor;
+      targetInfoFor = async tabId => {
+        targetInfoFor = original;
+        await new Promise(resolve => { globalThis.finishOffer = resolve; });
+        return original(tabId);
+      };
+    });
+    try {
+      await sw.evaluate(i => offerTab(i, false), id);
+      await waitFor(() => sw.evaluate(() => !!globalThis.finishOffer));
+      inFlight.abort();
+      await assert.rejects(attaching, /abort|cancel/i);
+    } finally {
+      await sw.evaluate(() => { globalThis.finishOffer?.(); delete globalThis.finishOffer; });
+    }
+    await waitFor(async () => !(await waiting()));
+    await waitFor(() => sw.evaluate(i => !attached.has(i), id));
+    const pending = mcp.call('fl_adopt', args);
+    await waitFor(waiting);
+    await assert.rejects(mcp.call('fl_adopt', args, { 'com.soflution.mcphub/session': 'other-agent' }), /already waiting/);
+    const start = performance.now();
+    await sw.evaluate(i => offerTab(i, false), id);
+    const snapshot = await pending;
+    t.diagnostic('Popup offer to MCP snapshot (ms): ' + Math.round(performance.now() - start));
+    assert.ok(snapshot.includes(url));
+    await mcp.call('fl_release', { tab: /Tab (t[0-9]+)/.exec(snapshot)[1] });
+    await assert.rejects(mcp.call('fl_adopt', { ...args, waitMs: 60 }), /wait ended/);
+    await sw.evaluate(i => offerTab(i, false), id);
+    assert.deepEqual(await sw.evaluate(() => handle('listTabs', { offersOnly: true }).then(rows => rows.map(row => Object.keys(row).sort()))), [['id', 'offered', 'offeredAt']]);
+    const already = await mcp.call('fl_adopt', args);
+    assert.ok(already.includes(url));
+    await mcp.call('fl_release', { tab: /Tab (t[0-9]+)/.exec(already)[1] });
+    const refused = await sw.evaluate(async i => {
+      await offerTab(i, false);
+      const offer = await currentOffer();
+      await withdrawOffer();
+      return adoptOpenTab({ tabId: i, offerAt: offer.at });
+    }, id);
+    assert.match(refused.refused, /withdrawn/);
+    await sw.evaluate(i => offerTab(i, false), id);
+    await mine.goto(url.replace('127.0.0.1', 'localhost'));
+    await assert.rejects(mcp.call('fl_adopt', args), /changed site/);
+    assert.equal(await sw.evaluate(i => attached.has(i), id), false);
+  } finally {
+    await sw.evaluate(() => withdrawOffer());
+    await mine.close();
+  }
+});
+
 test('each tab has a name of its own in its browser, the user can change it, and fl_adopt takes a tab by its name', async () => {
   const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
   // A browser with neither a name typed by the user nor a profile name is told so: the popup asks for one.

@@ -829,6 +829,10 @@ async function handle(method, p) {
     case 'fillAudit':
       return fillAudit(p);
     case 'listTabs': {
+      if (p?.offersOnly) {
+        const offer = await currentOffer();
+        return offer ? [{ id: offer.tabId, offered: true, offeredAt: offer.at }] : [];
+      }
       // Site and title only (no path, no query string): enough to find the window where an account is open.
       const all = await chrome.tabs.query({});
       const named = new Map((await windowNames()).map((w) => [w.id, w]));
@@ -1058,10 +1062,10 @@ async function offerTab(tabId, confirmed) {
   const host = new URL(tab.url).hostname.toLowerCase();
   const blocked = hostAllowed(host, (await adoptSettings()).neverAdopt);
   if (blocked && !confirmed) return { confirm: host };
-  await chrome.storage.session.set({ offeredTab: { tabId, at: Date.now(), host, blockedOk: blocked } });
-  // The relay wakes the conversation the user wrote to last, if one waits for a tab (rocketwright wait-offer).
+  const at = Date.now();
+  await chrome.storage.session.set({ offeredTab: { tabId, at, host, blockedOk: blocked } });
+  send({ type: 'offered', tabId, host, at });
   const { offerTarget = '' } = await chrome.storage.session.get('offerTarget');
-  send({ type: 'offered', tabId, host });
   return { offered: true, until: Date.now() + OFFER_MS, host, wokeUp: offerTarget };
 }
 
@@ -1076,15 +1080,25 @@ async function adoptOpenTab(p) {
   // A site of the never list only with the user's confirmation, and only while the tab is still on that site.
   if (typeof p.tabId === 'number') {
     const offer = await currentOffer();
+    if (p.offerAt !== undefined && (!offer || offer.tabId !== p.tabId || offer.at !== p.offerAt)) {
+      return { refused: 'this offer expired, was withdrawn or was replaced' };
+    }
     if (offer && offer.tabId === p.tabId) {
+      if (p.reserved) return { refused: 'another request is waiting for this offer' };
       const tab = await chrome.tabs.get(p.tabId).catch(() => null);
       if (!tab || !tab.url || !webUrl(tab.url) || tab.url === 'about:blank' || attached.has(tab.id)) return { tabId: null };
       const host = hostOf(tab);
       if (hostAllowed(host, settings.neverAdopt) && !(offer.blockedOk && host === offer.host)) {
         return { refused: `${host} is in the Rocketwright extension's list of sites agents never take over, and the user did not confirm giving it to an agent` };
       }
+      if (p.offerAt !== undefined && host !== offer.host) return { refused: 'the offered tab changed site' };
       const targetInfo = await attach(tab.id);
-      await withdrawOffer();
+      const active = await currentOffer();
+      if (p.offerAt !== undefined && (active?.tabId !== tab.id || active.at !== offer.at || hostOf(targetInfo) !== offer.host)) {
+        await detach(tab.id, 'offer withdrawn');
+        return { refused: 'this offer was withdrawn or replaced, or the tab changed site' };
+      }
+      if (active?.tabId === tab.id && active.at === offer.at) await withdrawOffer();
       return { tabId: tab.id, targetInfo, offered: true, window: windowInfo((await windowNames()).find((w) => w.id === tab.windowId)) };
     }
   }
@@ -1108,8 +1122,9 @@ async function adoptOpenTab(p) {
     if (p.mode === 'origin') { try { return new URL(url).origin === match; } catch { return false; } }
     return url.includes(match);
   };
+  const reservedId = p.reserved ? (await currentOffer())?.tabId : undefined;
   const candidates = (await chrome.tabs.query({}))
-    .filter((t) => t.url && matches(t.url) && webUrl(t.url) && t.url !== 'about:blank' && !attached.has(t.id));
+    .filter((t) => t.id !== reservedId && t.url && matches(t.url) && webUrl(t.url) && t.url !== 'about:blank' && !attached.has(t.id));
   const open = candidates.filter((t) => !hostAllowed(hostOf(t), settings.neverAdopt));
   if (!open.length) {
     return candidates.length ? { refused: `${hostOf(candidates[0])} is in the Rocketwright extension's list of sites agents never take over` } : { tabId: null };

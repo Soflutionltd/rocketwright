@@ -184,6 +184,8 @@ class ExtensionBridge {
   private pending = new Map<number, Pending>();
   private nextId = 1;
   private nextTab = 1;
+  private waiting?: { client: ClientConn; token: string; label: string; cancelled?: boolean; finish: (offer?: { id: number; at: number }) => void };
+
   private tabsBySession = new Map<string, Tab>();
   private tabsById = new Map<number, Tab>();
   private childSessions = new Map<string, number>();
@@ -215,6 +217,41 @@ class ExtensionBridge {
 
   constructor(readonly key: string, readonly instance: string, readonly info: Hello, private ext: WebSocket, readonly legacy: boolean,
     private readonly relay: ExtensionRelay) {}
+
+  get waitingLabel() { return this.waiting?.label; }
+
+  cancelOffer(client: ClientConn, token?: string) {
+    if (this.waiting?.client === client && (!token || this.waiting.token === token)) {
+      this.waiting.cancelled = true;
+      this.waiting.finish();
+    }
+  }
+
+  // Register before checking storage. A click during the check must not fall through to a background hook.
+  async waitAndClaim(client: ClientConn, token: string, label: string, ms: number) {
+    if (!token || !Number.isInteger(ms) || ms < 1 || ms > 30000) throw new Error('Invalid offer wait.');
+    if (this.waiting) throw new Error('Another request is already waiting for this browser.');
+    if (!this.connected || this.legacy) throw new Error('A connected extension supporting offers is required.');
+    this.viewOf(client);
+    let finish!: (offer?: { id: number; at: number }) => void;
+    const event = new Promise<{ id: number; at: number } | undefined>((resolve) => { finish = resolve; });
+    this.waiting = { client, token, label: label.slice(0, 80) || 'Rocketwright', finish };
+    const timeout = setTimeout(() => finish(), ms);
+    this.relay.broadcastOfferTarget();
+    try {
+      const current = this.request('listTabs', { offersOnly: true }, 5000).then((rows) => {
+        const tab = rows.find((row: { offered?: boolean }) => row.offered);
+        return tab ? { id: Number(tab.id), at: Number(tab.offeredAt) } : event;
+      });
+      const offer = await Promise.race([event, current]);
+      if (!offer || this.waiting.cancelled) throw new Error('No tab was received before the wait ended.');
+      return await this.claim(client, '', 'contains', offer.id, offer.at, token);
+    } finally {
+      clearTimeout(timeout);
+      this.waiting = undefined;
+      this.relay.broadcastOfferTarget();
+    }
+  }
 
   get connected() { return this.ext.readyState === WebSocket.OPEN; }
 
@@ -251,6 +288,7 @@ class ExtensionBridge {
   /** The extension's socket closed. True when the browser is gone for good (extension 1.3 has no reconnection). */
   closed(ws: WebSocket, code: number, reason: string): boolean {
     if (this.ext !== ws) return false;
+    this.waiting?.finish();
     for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error('extension disconnected')); }
     this.pending.clear();
     if (this.legacy) { this.expire(`disconnected (${code})`); return true; }
@@ -381,7 +419,19 @@ class ExtensionBridge {
         return;
       }
       case 'shared': { this.addTab(m.tabId, m.targetInfo, null); return; }
-      case 'offered': { this.relay.deliverOffer(this, Number(m.tabId), String(m.host || '')); return; }
+      case 'offered': {
+        if (this.waiting) {
+          if (Number.isSafeInteger(m.at)) this.waiting.finish({ id: Number(m.tabId), at: m.at });
+          else {
+            const waiting = this.waiting;
+            void this.request('listTabs', { offersOnly: true }, 5000).then((rows) => {
+              const tab = rows.find((row: { offered?: boolean }) => row.offered);
+              waiting.finish(tab && { id: tab.id, at: tab.offeredAt });
+            }, () => waiting.finish());
+          }
+        } else this.relay.deliverOffer(this, Number(m.tabId), String(m.host || ''));
+        return;
+      }
       case 'opened': {
         // A tab opened from a driven tab: driven by the same conversation. Nobody drives the opener any more: let it go.
         const opener = this.tabsById.get(Number(m.openerTabId));
@@ -644,10 +694,13 @@ class ExtensionBridge {
   }
 
   /** Gives a tab the user shared (URL containing match) to this client. */
-  async claim(client: ClientConn, match: string, mode: MatchMode = 'contains', tabId?: number): Promise<{ url: string; targetId?: string; rocketwrightWindow?: string; rocketwrightWindowName?: string } | null> {
+  async claim(client: ClientConn, match: string, mode: MatchMode = 'contains', tabId?: number, offerAt?: number, token?: string): Promise<{ url: string; targetId?: string; rocketwrightWindow?: string; rocketwrightWindowName?: string } | null> {
     const view = this.viewOf(client);
+    const reserved = this.waiting && (this.waiting.client !== client || this.waiting.token !== token);
+    if (reserved && offerAt !== undefined) throw new Error('Another request is already waiting for this browser.');
+    if (offerAt !== undefined && (!Number.isSafeInteger(offerAt) || !Number.isSafeInteger(tabId))) throw new Error('Invalid offered tab.');
     const fits = (t: Tab) => (tabId !== undefined ? t.tabId === tabId : urlMatches(String(t.targetInfo.url || ''), match, mode));
-    const shared = [...this.tabsById.values()].filter((t) => !t.owner && fits(t)).at(-1);
+    const shared = offerAt === undefined && [...this.tabsById.values()].filter((t) => !t.owner && fits(t)).at(-1);
     if (shared) {
       shared.owner = view;
       if (view.autoAttach) this.announce(shared);
@@ -657,13 +710,17 @@ class ExtensionBridge {
     if (this.legacy) return null;
     let found: { tabId?: number | null; targetInfo?: Tab['targetInfo']; refused?: string; window?: unknown };
     try {
-      found = await this.request('adoptTab', tabId !== undefined ? { tabId } : { match, mode }, 10000);
+      found = await this.request('adoptTab', tabId !== undefined ? { tabId, offerAt, reserved } : { match, mode, reserved }, 10000);
     } catch (e) {
       if (/Unknown method adoptTab/.test((e as Error).message)) return null;
       throw e;
     }
     if (found.refused) throw new Error(`Refused by the Rocketwright extension settings in ${this.key}: ${found.refused}.`);
     if (typeof found.tabId !== 'number' || !found.targetInfo) return null;
+    if (!this.views.has(view) || (token && this.waiting?.cancelled)) {
+      await this.request('release', { tabIds: [found.tabId] }, 5000);
+      throw new Error('The receiving conversation left or cancelled the request.');
+    }
     const tab = this.addTab(found.tabId, found.targetInfo, view);
     log(`${this.key}: tab ${found.tabId} taken over by a conversation`);
     return { url: String(tab.targetInfo.url || ''), targetId: tab.targetInfo.targetId, ...windowFields(found.window) };
@@ -766,7 +823,7 @@ class ExtensionBridge {
     const tabsAt = async (): Promise<Tab[]> => {
       const mine = own();
       const named = typeof params.targetId === 'string' ? mine.filter((t) => t.targetInfo.targetId === params.targetId) : [];
-      if (named.length === 1) return named;
+      if (named.length === 1 || params.exactTarget === true) return named;
       const found = this.legacy ? null : await this.request('tabAt', { tabIds: mine.map((t) => t.tabId), url: String(params.url || '') }, 5000) as { tabIds?: number[] };
       return mine.filter((t) => found?.tabIds?.includes(t.tabId));
     };
@@ -933,14 +990,14 @@ export class ExtensionRelay {
   /** Tells every extension where a tab given now would go, for the popup ("Goes to: ..."). */
   broadcastOfferTarget() {
     const label = this.offerTarget()?.label || '';
-    for (const b of this.bridges.values()) if (b.connected) b.send({ type: 'offerTarget', label });
+    for (const b of this.bridges.values()) if (b.connected) b.send({ type: 'offerTarget', label: b.waitingLabel || label });
   }
 
-  /** The user gave a tab from the popup: only the conversation the user wrote to last is woken, the others keep waiting. */
   broadcastGuardrails() {
     for (const c of this.clients) c.send({ type: 'guardrailsChanged' });
   }
 
+  /** Background wake hooks are used only when no direct call is waiting on this profile. */
   deliverOffer(bridge: ExtensionBridge, tabId: number, host: string) {
     const target = this.offerTarget();
     if (!target) return;
@@ -1025,6 +1082,7 @@ export class ExtensionRelay {
       }
       this.clients.delete(client);
       for (const bridge of this.bridges.values()) {
+        bridge.cancelOffer(client);
         for (const view of [...bridge.views]) if (view.client === client) bridge.closeView(view);
       }
       this.armIdle();
@@ -1043,8 +1101,13 @@ export class ExtensionRelay {
         const bridge = this.bridgeFor(p.key);
         return { key: bridge.key, cdpUrl: `ws://127.0.0.1:${this.port}${bridge.openView(client).path}` };
       }
+      case 'waitAndClaim':
+        return this.bridgeFor(p.key).waitAndClaim(client, String(p.token || ''), String(p.label || ''), Number(p.ms));
+      case 'cancelOffer':
+        if (typeof p.token === 'string' && p.token) this.bridgeFor(p.key).cancelOffer(client, p.token);
+        return {};
       case 'claim':
-        return this.bridgeFor(p.key).claim(client, String(p.match || ''), p.mode === 'prefix' || p.mode === 'origin' ? p.mode : 'contains', typeof p.tabId === 'number' ? p.tabId : undefined);
+        return this.bridgeFor(p.key).claim(client, String(p.match || ''), p.mode === 'prefix' || p.mode === 'origin' ? p.mode : 'contains', typeof p.tabId === 'number' ? p.tabId : undefined, typeof p.offerAt === 'number' ? p.offerAt : undefined);
       case 'label':
         return this.bridgeFor(p.key).label(client, String(p.targetId || ''), String(p.label || ''));
       case 'targetOf':
@@ -1086,7 +1149,7 @@ export class ExtensionRelay {
       case 'tabs': {
         const bridge = this.bridgeFor(p.key);
         if (bridge.legacy) throw new Error(`${bridge.key}: extension ${bridge.info.version} cannot list its tabs, reload it to update.`);
-        return bridge.request('listTabs', {}, 5000);
+        return bridge.request('listTabs', { offersOnly: p.offersOnly === true }, 5000);
       }
       case 'captureSecret': {
         const bridge = this.bridgeFor(p.key);
@@ -1177,7 +1240,7 @@ export class ExtensionRelay {
           // An extension loaded from this Rocketwright's folder reloads itself when it is older (see background.js).
           version: this.version,
           // Where a tab given from the popup goes now (a conversation waiting for one), "" when none waits.
-          offerTarget: this.offerTarget()?.label || '',
+          offerTarget: bridge.waitingLabel || this.offerTarget()?.label || '',
           ...(legacy ? {} : { mac: macFor(this.token, 'relay:' + String(hello.cnonce || '')) }),
         }));
         this.broadcastBrowsers();

@@ -41,9 +41,9 @@ export { VERSION };
 
 type ToolResult = { content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; isError?: boolean };
 const text = (t: string): ToolResult => ({ content: [{ type: 'text', text: t }] });
-const guard = <A>(fn: (a: A) => Promise<string | ActionFailure>) => async (a: A): Promise<ToolResult> => {
+const guard = <A>(fn: (a: A, signal?: AbortSignal) => Promise<string | ActionFailure>) => async (a: A, extra?: { signal: AbortSignal }): Promise<ToolResult> => {
   const run = async (prefix: string): Promise<ToolResult> => {
-    const reply = await fn(a);
+    const reply = await fn(a, extra?.signal);
     return typeof reply === 'string'
       ? text(redact(prefix + reply))
       : { ...text(redact(prefix + reply.failure)), isError: true };
@@ -165,7 +165,7 @@ export const SERVER_INSTRUCTIONS = [
   '- Each conversation sees and drives its own tabs only: a tab of another conversation is refused, and the user sees who drives which tab in the extension popup. Name your task with fl_open task:"..." (a few words, in the user\'s language) at your first fl_open, so the user knows which conversation is yours.',
   '- fl_open with a browser profile of this computer that is not open opens it by itself, in the background (the user\'s current app stays in front), with the Rocketwright extension loaded. A browser that is open but whose extension does not connect is never restarted: the error says why (extension off, site access "On click", extension folder moved); pass that on to the user.',
   'Verification codes and links sent by e-mail: when the user\'s mailbox (Gmail, Outlook on the web) is open in the same browser, use fl_mail_code (types the code into the form) or fl_mail_link (opens the link in a new tab) instead of asking the user to copy them. You never see the code. Ask the user only when the tool says no mailbox is open, or refuses.',
-  'When the user asks you to look at or take "my tab" or "this tab" (or says just "tab") without naming it, call fl_adopt {offered:true} at once, as your first call, and answer from the snapshot it returns (it holds the page\'s text) without reading the page again: it takes the tab they offered with "Give this tab to my agent" in the extension popup. If none is offered, ask them to click that button on the tab they mean; a line they paste ("Rocketwright tab: brave-antoine #2033319586 (example.com)") is fl_adopt {browser:"brave-antoine", id:2033319586}.',
+  'When the user asks you to look at or take "my tab" or "this tab" (or says just "tab") without naming it, call fl_adopt {offered:true} at once, as your first call, and answer from the snapshot it returns (it holds the page\'s text) without reading the page again: it takes the tab they offered with "Give this tab to my agent" in the extension popup. If none is offered, ask them to click that button and, when the profile is known, immediately wait with fl_adopt {offered:true,browser:"profile-name",waitMs:30000}; a line they paste ("Rocketwright tab: brave-antoine #2033319586 (example.com)") is fl_adopt {browser:"brave-antoine", id:2033319586}.',
   'Prefer fl_adopt on a tab the user already opened (fl_tabs all:true lists them with an id: fl_adopt {browser, id}), then fl_open; batch steps in fl_act; read with fl_snapshot rather than screenshots. A tab your click opens is driven at once and named in the answer. Files: {do:"download", ref, dir, filename} clicks once and answers the file\'s path, size and type once it is whole (a button in a frame of another site included); never click a download button again to retry, read fl_downloads first. A file a plain click downloaded is named in the answer.',
   'Putting a page in front of the user: you work in the background, silently, and nothing takes the user\'s screen, except when they have to see or do something in a page. Then, BEFORE any message that sends them to a tab (look at it, check it, sign in, solve a CAPTCHA, type a code, approve a payment), call fl_show {tab}: the tab becomes active, its window comes out of the Dock and to the front, and the browser\'s app comes in front of the app they are in. Never write "go to tab N" or "the window is behind" without having called it, and never ask them to look for a window. fl_open, fl_adopt and fl_release take show:true to do it in the same call. A CAPTCHA or a bank\'s 3-D Secure check is put in front of them by itself, and the answer says "Waiting for the user": tell them in one line what to do, then wait with fl_show {tab, wait:<seconds>}.',
   'A tab cut off by another extension (a password manager\'s frame) or where you ran JavaScript: fl_reopen opens its page in a fresh tab (fl_login does it by itself); if it gets cut off again, ask the user to set that extension\'s "Site access" to "On click".',
@@ -275,13 +275,15 @@ export function buildServer(): McpServer {
       url: z.string().min(3).optional().describe('Substring of the tab URL (at least 3 characters), e.g. "github.com/settings"'),
       id: z.number().int().optional().describe('Instead of url: the tab\'s #id listed by fl_tabs all:true, with its browser.'),
       name: z.string().min(1).optional().describe('Instead of url: the tab\'s name, as fl_tabs all:true lists it or as the user calls it ("Github 2", "Invoices"), with its browser.'),
+      waitMs: z.number().int().min(1).max(30000).optional().describe('With offered:true and a named browser only. To receive a forthcoming popup click, start this call before the user clicks. Returns immediately for a pending offer. Omit for an immediate check.'),
       offered: z.literal(true).optional().describe('Instead of url: the tab the user offered from the extension popup ("Give this tab to my agent"), the most recent offer across their browsers (or in browser only). Use it when the user asks you to look at or take "my tab" without naming it.'),
       browser: browserOpt, show: showOpt, ...snapOpts,
     },
-  }, guard(async ({ number, window, url, id: tabId, name, offered, browser, show, text: t, max, within }) => {
+  }, guard(async ({ number, window, url, id: tabId, name, offered, waitMs, browser, show, text: t, max, within }, signal) => {
+    if (waitMs && (!offered || !browser?.trim())) throw new Error('waitMs requires offered:true and a named browser.');
     if ([number, url, tabId, name, offered].filter((x) => x !== undefined).length !== 1) throw new Error('Give number, url, id or name (from fl_tabs all:true), or offered:true, only one of them.');
     if (window !== undefined && number === undefined) throw new Error('window goes with number only.');
-    const id = offered ? await adoptOfferedTab(browser) : number !== undefined ? await adoptTabByNumber(number, browser, window)
+    const id = offered ? await adoptOfferedTab(browser, waitMs, signal) : number !== undefined ? await adoptTabByNumber(number, browser, window)
       : tabId !== undefined ? await adoptTabById(tabId, browser) : name !== undefined ? await adoptTabByName(name, browser) : await adoptTab(url!, browser);
     const shown = show ? `${await showPage(getTab(id))}\n` : '';
     return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}${shown}` + (await snapshot(getTab(id), { text: t ?? (offered ? OFFERED_TEXT : undefined), max, within }));

@@ -1,6 +1,7 @@
 import { sharedAnchor, sharedWindows } from './shared-windows.js';
 import { observeStep } from './handoff.js';
 // Live driving: tabs, compact snapshots, batched actions, smart waits, network capture.
+import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, realpathSync } from 'node:fs';
 import { stat, unlink } from 'node:fs/promises';
@@ -1157,14 +1158,15 @@ async function resumeBooked(t: BookedTab): Promise<boolean> {
 }
 
 /** Take over a tab of a user browser by the id fl_tabs all:true listed (the browser's own tab id). */
-export async function adoptTabById(tabId: number, browserName?: string): Promise<string> {
+export async function adoptTabById(tabId: number, browserName?: string, offerAt?: number): Promise<string> {
   const where = await getDriven(browserName);
   if (!where.viaExtension) throw new Error('id names a tab of one of the user\'s browsers (from fl_tabs all:true). In the dedicated browser, use url.');
-  const mineAlready = await takeFromQuiet(where, tabId);
+  const mineAlready = offerAt === undefined && await takeFromQuiet(where, tabId);
   if (mineAlready) return mineAlready;
   const owned = new Set(tabs.values());
-  const claimed = await getRelayClient()?.request('claim', { key: where.name, tabId }) as ({ url?: string } & WindowFields) | null | undefined;
+  const claimed = await getRelayClient()?.request('claim', { key: where.name, tabId, offerAt }) as ({ url?: string } & WindowFields) | null | undefined;
   if (!claimed) throw new Error(`No tab #${tabId} in ${where.name} that this conversation may take: closed, driven by another conversation, or a browser page. List them again with fl_tabs all:true.`);
+  if (offerAt !== undefined) return registerOffer(where, owned, claimed);
   const page = await handedOver(where.ctx, owned, claimed.url);
   if (!page) throw new Error(`Tab #${tabId} of ${where.name} was handed over but did not show up: try fl_adopt again.`);
   assertAllowed(page.url());
@@ -1214,27 +1216,75 @@ export async function adoptTabByNumber(n: number, browserName?: string, windowWa
   return adoptTabById(found[0]!.tabId, found[0]!.key);
 }
 
+async function registerOffer(where: Driven, owned: Set<Page>, claimed: { url?: string } & WindowFields, signal?: AbortSignal) {
+  try {
+    signal?.throwIfAborted();
+    const matches = (p: Page) => !owned.has(p) && !p.isClosed() && !idOf(p) && p.url() === claimed.url;
+    const page = await handedOver(where.ctx, owned, undefined, matches);
+    signal?.throwIfAborted();
+    if (!page || !matches(page) || where.ctx.pages().filter(matches).length !== 1) {
+      throw new Error('Could not identify a unique offered tab at the expected address.');
+    }
+    assertAllowed(page.url());
+    setWindow(page, claimed);
+    return register(page, where);
+  } catch (error) {
+    // Never close the user’s tab or release a different page that happens to have the same URL.
+    if (where.browser && claimed.targetId) {
+      const session = await where.browser.newBrowserCDPSession();
+      try {
+        const send = session.send.bind(session) as (method: string, params: Record<string, unknown>) => Promise<unknown>;
+        await send('Rocketwright.releaseTarget', { targetId: claimed.targetId, exactTarget: true });
+      } finally {
+        await session.detach().catch(() => {});
+      }
+    }
+    throw error;
+  }
+}
+
 /**
  * The tab the user offered from the extension popup ("Give this tab to my agent"), the most recent one across the
  * connected browsers (or in browserName only). The extension decides whether it may be taken: the offer itself is
  * the user's permission, a site of their never-taken-over list needs their confirmation in the popup.
  */
-export async function adoptOfferedTab(browserName?: string): Promise<string> {
+export async function adoptOfferedTab(browserName?: string, waitMs?: number, signal?: AbortSignal): Promise<string> {
   const relay = getRelayClient();
   if (!relay) throw new Error('An offered tab is a tab of the user\'s browsers, and the extension relay is turned off (ROCKETWRIGHT_RELAY=off).');
   await relay.ensure();
   const asked = browserName ? relay.find(browserName) : undefined;
   if (browserName && !asked) throw new Error(`Browser "${browserName}" is not connected (see fl_extension).`);
-  const offers: { key: string; tab: ListedTab }[] = [];
-  for (const b of asked ? [asked] : relay.browsers) {
-    const all = await relay.request('tabs', { key: b.key }, 5000).catch(() => null) as ListedTab[] | null;
-    for (const t of Array.isArray(all) ? all : []) if (t.offered && typeof t.id === 'number') offers.push({ key: b.key, tab: t });
+  if (waitMs && asked) {
+    const where = await getDriven(asked.key);
+    if (!where.viaExtension || asked.away) throw new Error('The requested browser must be connected.');
+    const owned = new Set(tabs.values());
+    const token = randomUUID();
+    const cancel = () => { void relay.request('cancelOffer', { key: asked.key, token }).catch(() => {}); };
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const claimed = await relay.request('waitAndClaim', {
+        key: asked.key, token, ms: waitMs, label: conversationLine(currentConversation()),
+      }, waitMs + 12000) as ({ url?: string } & WindowFields) | null;
+      if (!claimed) throw new Error('The offered tab is no longer available.');
+      return await registerOffer(where, owned, claimed, signal);
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
   }
+  const responses = await Promise.allSettled((asked ? [asked] : relay.browsers).map(async (b) => {
+    if (b.away || b.legacy) return [];
+    const all = await relay.request('tabs', { key: b.key, offersOnly: true }, 5000) as ListedTab[];
+    return all.filter((t) => t.offered && typeof t.id === 'number').map((tab) => ({ key: b.key, tab }));
+  }));
+  const offers = responses.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+  const error = responses.find(r => r.status === 'rejected');
+  if (!offers.length && error?.status === 'rejected') throw error.reason;
   const latest = offers.sort((a, b) => (b.tab.offeredAt || 0) - (a.tab.offeredAt || 0))[0];
   if (!latest) {
     throw new Error(`No tab is offered${browserName ? ` in ${browserName}` : ''}. Ask the user to click "Give this tab to my agent" in the Rocketwright extension popup, on the tab they mean (an offer lasts 10 minutes and needs extension 2.15.0 or later), or to give its number from the popup.`);
   }
-  return adoptTabById(latest.tab.id!, latest.key);
+  return adoptTabById(latest.tab.id!, latest.key, latest.tab.offeredAt);
 }
 
 /**
