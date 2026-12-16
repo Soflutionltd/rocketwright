@@ -12,18 +12,21 @@ export interface HumanStep { kind: HumanStepKind; what: string }
 export function inlinePrompt(): 'captcha' | 'code' | null {
   let code = false;
   for (const field of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')) {
-    if (!['text', 'search', 'tel', 'number', 'textarea'].includes(field.type) ||
-        field.readOnly || field.matches(':disabled') || field.closest('[hidden], [inert], [aria-hidden="true"]')) continue;
+    const canAnswer = ['text', 'search', 'tel', 'number', 'textarea'].includes(field.type);
+    const isCode = field.autocomplete === 'one-time-code';
+    if ((!canAnswer && !isCode) || field.readOnly || field.matches(':disabled') ||
+        field.closest('[hidden], [inert], [aria-hidden="true"]')) continue;
     if (/^(g-recaptcha|h-captcha|cf-turnstile)-response/i.test(field.name)) continue;
     const rect = field.getBoundingClientRect();
     if (!rect.width || !rect.height || rect.right <= 0 || rect.bottom <= 0 ||
         !field.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+    if (isCode && !field.value) code = true;
+    if (!canAnswer) continue;
     const labels = [...(field.labels ?? [])].map((label) => label.textContent);
     const labelledBy = (field.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
       .map((id) => document.getElementById(id)?.textContent);
     if ([field.name, field.id, field.placeholder, field.title, field.getAttribute('aria-label'), ...labels, ...labelledBy]
       .some((hint) => hint && /captcha/i.test(hint))) return 'captcha';
-    if (field.autocomplete === 'one-time-code' && !field.value) code = true;
   }
   return code ? 'code' : null;
 }

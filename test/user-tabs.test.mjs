@@ -399,3 +399,22 @@ test('an unfocused window is reported and the next snapshot can retry the same c
     await mcp.call('fl_close', { tab });
   }
 });
+
+test('a masked code is still an agent reminder; only a visible CAPTCHA frame takes focus', async () => {
+  const url = site.url + '/search?inlineFrame=1';
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url, browser: 'chromium', text: 0 }))[1];
+  const page = ctx.pages().find((p) => p.url() === url);
+  const read = () => mcp.call('fl_snapshot', { tab, text: 0 });
+  try {
+    await page.setContent('<input type="password" autocomplete="one-time-code" name="captcha">' +
+      '<iframe style="opacity:0" srcdoc="<input aria-label=CAPTCHA>"></iframe>');
+    assert.match(await read(), /Waiting for a code/);
+    await page.locator('iframe').evaluate((frame) => { frame.style.opacity = '1'; });
+    assert.match(await read(), /Waiting for the user: a CAPTCHA.*Shown to the user/);
+    await page.locator('iframe').evaluate((frame) => { frame.hidden = true; });
+    await page.locator('input').fill('123456');
+    assert.doesNotMatch(await read(), /Waiting for/);
+  } finally {
+    await mcp.call('fl_close', { tab });
+  }
+});

@@ -697,9 +697,34 @@ export async function humanStepIn(page: Page): Promise<HumanStep | null> {
     const box = el && await withDeadline(el.isVisible(), 1000).catch(() => false) ? await el.boundingBox().catch(() => null) : null;
     if (box && box.width >= 40 && box.height >= 40 && box.y + box.height > 0 && box.x + box.width > 0) return step;
   }
-  const prompt = await withDeadline(page.mainFrame().evaluate(inlinePrompt), 1000).catch(() => null);
-  if (prompt === 'captcha') return { kind: 'captcha', what: 'a CAPTCHA in the form' };
-  return prompt === 'code' ? { kind: 'code', what: 'a field for a one-time code' } : null;
+  // Inspect no more frames than the snapshot itself. A hidden outer frame hides its whole subtree.
+  const readable = page.frames().filter((frame) => !frame.isDetached() && (frame === page.mainFrame() || readableFrame(frame))).slice(0, 6);
+  const prompts = await Promise.all(readable.map((frame) => withDeadline(formPrompt(frame), 1000).catch(() => null)));
+  if (prompts.includes('captcha')) return { kind: 'captcha', what: 'a CAPTCHA in the form' };
+  return prompts.includes('code') ? { kind: 'code', what: 'a field for a one-time code' } : null;
+}
+
+async function formPrompt(frame: Frame): Promise<'captcha' | 'code' | null> {
+  const prompt = await frame.evaluate(inlinePrompt);
+  if (!prompt) return null;
+  for (let child = frame; child.parentFrame();) {
+    const parent = child.parentFrame();
+    if (!parent || !readableFrame(parent)) return null;
+    const element = await child.frameElement();
+    try {
+      const visible = await element.evaluate((node) => {
+        if (!(node instanceof Element)) return false;
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
+          node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+      });
+      if (!visible) return null;
+    } finally {
+      await element.dispose();
+    }
+    child = parent;
+  }
+  return prompt;
 }
 
 /**
