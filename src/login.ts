@@ -201,7 +201,7 @@ async function useBrowserFill(page: Page, token: string, expected?: string, skip
     // The browser chose the login by itself. Its values are readable now that a real click confirmed them:
     // unless they are shown to be the account the user asked for, this source is left aside and nothing is submitted.
     const typed = m.user ? (await field(frame, token, 'user').inputValue({ timeout: TIMEOUT })).trim().toLowerCase() : '';
-    const id = typed ? null : await identityOnPage(page, new Set([siteOf(hostOf(frame.url()))]));
+    const id = typed ? null : await identityOnPage(page, new Set([siteOf(hostOf(frame.url()))]), false);
     const onlyExpected = !!id && !id.partial && namedOnPage(expected, id) && accountsOn(id).length === 1;
     if (typed ? typed !== expected : !onlyExpected) {
       skipped?.push(typed ? `the browser's own saved login (${typed.slice(0, 80)})` : "the browser's own saved login (the page does not show whose it is)");
@@ -270,11 +270,11 @@ function readIdentity(): { text: string; values: string[]; partial: boolean } {
 }
 
 /** Reads what the visible sign-in step says about the account, in the frames of the given websites only. */
-async function identityOnPage(page: Page, sites: Set<string>): Promise<Identity> {
+async function identityOnPage(page: Page, sites: Set<string>, inspectUsername = true): Promise<Identity> {
   // An embedded frame of another website (advert, chat widget) says nothing about the account of this sign-in.
   const frames = liveFrames(page).filter((f) => fits(sites, f.url()));
-  // Its own token: only tells whether a username field is shown (the fill marks its fields again afterwards).
-  const marks = await markAll(frames, randomBytes(8).toString('hex'));
+  // A browser-filled form already has a live marker. Replacing it would lose the verified field.
+  const marks = inspectUsername ? await markAll(frames, randomBytes(8).toString('hex')) : [];
   const read = await Promise.all(frames.map((f) => f.evaluate(readIdentity).catch(() => ({ text: '', values: [] as string[], partial: true }))));
   const id: Identity = { emails: new Set(), masked: [], unclear: new Set(), values: new Set(), asksUsername: marks.some((m) => !!m?.user), partial: read.some((r) => r.partial) };
   for (const r of read) {
@@ -587,7 +587,9 @@ async function fillAndSubmit(page: Page, opts: { item?: string; submit?: boolean
   const byGet = await done.last.evaluate((el) => {
     const form = (el as HTMLInputElement).form;
     return !!form && (form.getAttribute('method') || '').trim().toLowerCase() === 'get';
-  }, undefined, { timeout: TIMEOUT }).catch(() => false);
+  }, undefined, { timeout: TIMEOUT }).catch(() => {
+    throw new Error('The sign-in field changed. The form method could not be verified. No submission attempted.');
+  });
   if (byGet) {
     return { text: `${done.text}, NOT submitted: this form sends what it holds in the page address (GET), the password included. Ask the user before sending it.`, source, item };
   }
