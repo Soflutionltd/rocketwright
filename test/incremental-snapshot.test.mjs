@@ -154,3 +154,13 @@ test('a large list uses bounded storage and never consults page-provided caches'
   assert.deepEqual(await page.evaluate(snapshotScript, { ...options, text: 0, prefix: '' }), first);
   assert.deepEqual(await read(options), first);
 });
+
+test('one scoped control is complete even if the rest of the catalog is long', async (t) => {
+  const { read } = await fixture(t, Array.from({ length: 200 }, (_, i) =>
+    '<section><h2>Row ' + i + '</h2><button>Pick ' + i + '</button></section>').join(''));
+  const scoped = await read({ within: 'Row 199', max: 1 });
+  assert.equal(scoped.more, false);
+  assert.equal(scoped.lines.length, 1);
+  assert.match(scoped.lines[0], /Pick 199/);
+  assert.equal((await read({ max: 1 })).more, true);
+});

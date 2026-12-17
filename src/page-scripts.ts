@@ -99,7 +99,6 @@ export function snapshotScript(opts: SnapshotOptions): SnapshotResult {
       if (e.shadowRoot) walk(e.shadowRoot);
     });
   };
-  walk(document);
   // The part of the page to list. An open modal dialog by itself (the page behind it cannot be used anyway),
   // unless the agent asks for the whole page; or the part around a text the agent names.
   const DIALOGS = 'dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]';
@@ -130,13 +129,29 @@ export function snapshotScript(opts: SnapshotOptions): SnapshotResult {
       scope = found.length ? `Only the part of the page around "${opts.within}" is listed (${found.length} place${found.length > 1 ? 's' : ''}).` : `"${opts.within}" is not on the page: nothing listed.`;
     }
   }
-  const inScope = (el: Element) => !roots || roots.some((r) => r.contains(el));
+  if (!roots) {
+    walk(document);
+  } else {
+    // A scoped read needs only descendants of its matching roots. A nested
+    // match can precede its ancestor, so restore document order and deduplicate.
+    const scoped = new Set<HTMLElement>();
+    for (const root of roots) {
+      if (root.matches(sel)) scoped.add(root as HTMLElement);
+      for (const item of root.querySelectorAll<HTMLElement>(sel)) scoped.add(item);
+    }
+    for (const item of scoped) all.push(item);
+    if (roots.length > 1) all.sort((left, right) =>
+      left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_PRECEDING ? 1 : -1);
+  }
   const w = window as unknown as { __flN?: number };
   let n = w.__flN || 0;
   const lines: string[] = [];
+  let more = false;
   for (const el of all) {
-    if (lines.length >= opts.max) break;
-    if (!inScope(el) || !visible(el)) continue;
+    // Keep the conservative truncation guard for an unscoped page. Elements
+    // outside a requested row or dialog cannot truncate the scoped result.
+    if (lines.length >= opts.max) { more = true; break; }
+    if (!visible(el)) continue;
     const knownRef = el.dataset.fl;
     if (!knownRef) el.dataset.fl = 'e' + ++n;
     const input = el as HTMLInputElement;
@@ -173,14 +188,16 @@ export function snapshotScript(opts: SnapshotOptions): SnapshotResult {
   }
   w.__flN = n;
   if (index && recipes !== previous) Object.defineProperty(index, 'recipes', { value: recipes, configurable: true });
-  const heads = [...document.querySelectorAll<HTMLElement>('h1,h2,h3')]
-    .filter(visible)
-    .slice(0, 8)
-    .map((h) => '# ' + clean(h.innerText).slice(0, 80));
+  const heads: string[] = [];
+  for (const heading of document.querySelectorAll<HTMLElement>('h1,h2,h3')) {
+    if (!visible(heading)) continue;
+    heads.push('# ' + clean(heading.innerText).slice(0, 80));
+    if (heads.length === 8) break;
+  }
   const body = opts.text > 0
     ? clean(roots ? roots.map((r) => (r as HTMLElement).innerText || '').join(' / ') : document.body?.innerText).slice(0, opts.text)
     : '';
-  return { title: document.title, url: location.href, heads, lines, body, more: lines.length >= opts.max && all.length > opts.max, ...(scope ? { scope } : {}) };
+  return { title: document.title, url: location.href, heads, lines, body, more, ...(scope ? { scope } : {}) };
 }
 
 export interface TargetDescriptor {
