@@ -16,7 +16,7 @@
   },
   "homepage": "https://github.com/Soflutionltd/rocketwright",
   "support": "https://github.com/Soflutionltd/rocketwright/issues",
-  "license": "MIT",
+  "license": "LicenseRef-Soflution-1.1 AND MIT",
   "keywords": [
     "browser",
     "chrome",

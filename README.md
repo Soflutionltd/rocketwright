@@ -20,7 +20,7 @@
   <a href="https://www.npmjs.com/package/rocketwright"><img src="https://img.shields.io/npm/v/rocketwright?label=npm&color=CB3837" alt="npm"></a>
   <a href="https://chromewebstore.google.com/detail/rocketwright/amgonogobcfmneginonbkfjlbbnecchp"><img src="https://img.shields.io/chrome-web-store/v/amgonogobcfmneginonbkfjlbbnecchp?label=Chrome%20Web%20Store&color=4285F4" alt="Chrome Web Store"></a>
   <img src="https://img.shields.io/badge/node-%E2%89%A520-3FB950" alt="Node 20+">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8B95A7" alt="MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-source%20available-8B95A7" alt="License"></a>
   <a href="https://glama.ai/mcp/servers/Soflutionltd/rocketwright"><img src="https://glama.ai/mcp/servers/Soflutionltd/rocketwright/badges/score.svg" alt="Soflutionltd/rocketwright MCP server on Glama"/></a>
 </p>
 
@@ -63,7 +63,7 @@ Rocketwright treats the browser like a JIT compiler treats code:
 
 ## Before you install
 
-- **License.** MIT ([LICENSE](LICENSE)).
+- **License.** Source available ([LICENSE](LICENSE)).
 - **What an agent can do with it.** In a browser where the extension is installed, the agent acts as you. It opens pages with your signed-in sessions, reads them, clicks and types, runs JavaScript in them (`eval`, `fl_extract`), sees the site's API calls with their bodies (`fl_network`), downloads files, and can upload a file of your computer to a site (any file your account can read, except Rocketwright's own). By default it may also take over a tab you already have open: password manager sites are excluded from the start, and you add your bank or turn this off in the extension settings ([Browser extension](#browser-extension)). Rocketwright does not judge whether an action is wise, and a web page can contain text written to mislead an agent. `ROCKETWRIGHT_ALLOWED_DOMAINS` keeps the agent on the sites you list ([Allowed sites](#allowed-sites)).
 - **Passwords.** `fl_login` fills the passwords saved in your browser or your password manager, by default without asking you each time (*Ask me before each fill* is off until you turn it on in the extension settings). The agent is not given the password, but it ends up signed in to the account. `ROCKETWRIGHT_PASSWORDS=off` removes the tool ([Sign in](#sign-in)).
 - **What it installs and changes on your computer** ([Uninstall](#uninstall) removes each of them):
@@ -701,4 +701,8 @@ Ideas, not commitments:
 
 ## License
 
-MIT © 2026 Soflution
+Source available. See [LICENSE](LICENSE).
+
+## License and contributions
+
+New Soflution work is [source-available](LICENSE). You may read it, learn from it, run it and propose changes here. Reusing the covered code in another project or redistributing it requires permission. The [previous terms](LICENSE-MIT.txt) remain in effect for earlier material. Third-party rights are unchanged.
