@@ -78,8 +78,11 @@ function removeTraceWork(name: string) {
   for (const dir of workDirs()) {
     let files: string[];
     try { files = readdirSync(dir); } catch { continue; }
-    if (!files.includes(`${name}.trace`)) continue;
-    for (const f of files) if (f.startsWith(name)) removeFile(join(dir, f));
+    // Playwright may discard the main trace first or retain numbered network copies.
+    // Only this recording owns the random prefix, including its "-pwnetcopy-" files.
+    const owned = files.filter((file) => file.startsWith(name));
+    if (!owned.length) continue;
+    for (const file of owned) removeFile(join(dir, file));
     // One trace at a time per browser, and one browser per folder: its pictures are this trace's own.
     for (const sub of ['resources', 'screencast']) rmSync(join(dir, sub), { recursive: true, force: true });
   }
