@@ -56,7 +56,19 @@ async function readOne(browser: Browser, { url, wait, extract }: z.infer<typeof 
         ? route.continue() : route.abort('blockedbyclient');
     });
     const page = await context.newPage();
-    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    // Chromium rejects goto for an empty HTTP error page after reporting its status.
+    let navigationStatus: number | undefined;
+    page.on('response', (reply) => {
+      if (reply.request().isNavigationRequest() && reply.frame() === page.mainFrame()) {
+        navigationStatus = reply.status();
+      }
+    });
+    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch((failure: unknown) => {
+      if (navigationStatus && navigationStatus >= 400 && failure instanceof Error && failure.message.includes('ERR_HTTP_RESPONSE_CODE_FAILURE')) {
+        throw new Error(`HTTP ${navigationStatus}`);
+      }
+      throw failure;
+    });
     checkPage(page);
     if (response && response.status() >= 400) throw new Error(`HTTP ${response.status()}`);
     if (wait) {
