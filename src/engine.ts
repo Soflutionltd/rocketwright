@@ -156,7 +156,7 @@ interface PageState {
   /** Two requests may finish in the same millisecond. Never miss a new wave while checking the DOM. */
   activity?: number;
   /** The step only a person can take that this tab was last shown to the user for (its kind and address). */
-  shownFor?: string;
+  shownFor?: { key: string; focus: 'failed' | 'requested' | 'confirmed' };
 }
 const states = new WeakMap<Page, PageState>();
 /** The agent's JavaScript could read a filled secret in a form no masking recognizes (base64, sent to another site). */
@@ -585,10 +585,17 @@ export async function tabWhere(id: string): Promise<string> {
  * the tab is and what did not work, read back from the browser, never what was only asked.
  */
 export async function showPage(page: Page): Promise<string> {
-  return (await presentPage(page)).message;
+  const shown = await presentPage(page);
+  const state = stateOf(page);
+  if (state.shownFor) {
+    if (shown.accepted) state.shownFor.focus = state.viaExtension ? 'confirmed' : 'requested';
+    else if (shown.activeInBrowser) state.shownFor.focus = 'failed';
+    else state.shownFor = undefined;
+  }
+  return shown.message;
 }
 
-interface Presentation { message: string; accepted: boolean }
+interface Presentation { message: string; accepted: boolean; activeInBrowser?: boolean }
 
 async function presentPage(page: Page): Promise<Presentation> {
   const s = stateOf(page);
@@ -625,7 +632,8 @@ async function presentPage(page: Page): Promise<Presentation> {
   const message = problems.length
     ? `Shown to the user, in part: ${where}. Not done: ${problems.join('; ')}. Tell the user where the tab is.`
     : `Shown to the user: ${where} is in front of them.`;
-  return { message, accepted: problems.length === 0 };
+  return { message, accepted: problems.length === 0,
+    activeInBrowser: !!done.active && !!done.focused && !done.minimized };
 }
 
 /**
@@ -689,7 +697,7 @@ async function showDedicated(page: Page): Promise<Presentation> {
 }
 
 /** The step only a person can take that this page shows right now, or null: a CAPTCHA or bank check really on screen. */
-export async function humanStepIn(page: Page): Promise<HumanStep | null> {
+export async function humanStepIn(page: Page, unread?: ReadonlySet<Frame>): Promise<HumanStep | null> {
   const top = stepOfFrameUrl(page.url());
   if (top?.kind === '3ds') return top;
   let incomplete = false;
@@ -699,13 +707,21 @@ export async function humanStepIn(page: Page): Promise<HumanStep | null> {
     if (!step) continue;
     // Widgets parked off screen or hidden until needed ask nothing yet.
     const el = await withDeadline(frame.frameElement(), 1000).catch(() => { incomplete = true; return null; });
-    const box = el && await withDeadline(el.isVisible(), 1000).catch(() => { incomplete = true; return false; })
-      ? await withDeadline(el.boundingBox(), 1000).catch(() => { incomplete = true; return null; }) : null;
-    if (box && box.width >= 40 && box.height >= 40 && box.y + box.height > 0 && box.x + box.width > 0) return step;
+    if (!el) continue;
+    try {
+      const box = await withDeadline(el.isVisible(), 1000).catch(() => { incomplete = true; return false; })
+        ? await withDeadline(el.boundingBox(), 1000).catch(() => { incomplete = true; return null; }) : null;
+      if (box && box.width >= 40 && box.height >= 40 && box.y + box.height > 0 && box.x + box.width > 0) return step;
+    } finally {
+      await el.dispose().catch(() => {});
+    }
   }
   // Inspect no more frames than the snapshot itself. A hidden outer frame hides its whole subtree.
   const readable = page.frames().filter((frame) => !frame.isDetached() && (frame === page.mainFrame() || readableFrame(frame))).slice(0, 6);
-  const prompts = await Promise.all(readable.map((frame) => withDeadline(formPrompt(frame), 1000).catch(() => undefined)));
+  // Never send a second evaluation into a frame that already timed out.
+  // An unread frame cannot be evidence that a human step has cleared.
+  const prompts = await Promise.all(readable.map((frame) => unread?.has(frame)
+    ? undefined : withDeadline(formPrompt(frame), 1000).catch(() => undefined)));
   if (prompts.includes('captcha')) return { kind: 'captcha', what: 'a CAPTCHA in the form' };
   if (incomplete || !readable.length || prompts.includes(undefined)) throw new Error('Human step check incomplete');
   return prompts.includes('code') ? { kind: 'code', what: 'a field for a one-time code' } : null;
@@ -739,35 +755,56 @@ async function formPrompt(frame: Frame): Promise<'captcha' | 'code' | null> {
  * once, a single time for each step (reading the page again does not take the screen again); a code field only
  * reminds the agent, which can often fill it itself (fl_mail_code, fl_login).
  */
-async function waitingNotes(page: Page, complete = true): Promise<string[]> {
+async function waitingNotes(page: Page, complete = true, unread?: ReadonlySet<Frame>, onClear?: () => void): Promise<string[]> {
   const s = stateOf(page);
   const tab = idOf(page);
-  const step = await humanStepIn(page).catch(() => undefined);
+  let step = await humanStepIn(page, unread).catch(() => undefined);
+  if (step?.kind === 'captcha' && !s.shownFor && complete) {
+    // A site may complete its own check during page load. Never interact with
+    // the challenge or use a pre-transition snapshot to confirm success.
+    const url = page.url();
+    await sleep(250);
+    step = !page.isClosed() && page.url() === url && idOf(page) === tab
+      ? await humanStepIn(page).catch(() => undefined) : undefined;
+    if (step === null || step === undefined || page.url() !== url || idOf(page) !== tab) {
+      observeStep(tab, page.url(), 'unknown', 'none');
+      return ['Verification changed or could not be confirmed. Read this tab again with fl_snapshot before continuing. Never repeat the submission.'];
+    }
+  }
   if (step === undefined || (!complete && (!step || step.kind === 'code'))) {
     observeStep(tab, page.url(), 'unknown', 'none');
     return [];
   }
   if (!step || step.kind === 'code') observeStep(tab, page.url(), step?.kind ?? 'clear', 'none');
   if (step?.kind !== 'captcha' && step?.kind !== '3ds') s.shownFor = undefined;
-  if (!step) return [];
+  if (!step) {
+    onClear?.();
+    return [];
+  }
   if (step.kind === 'code') return [`Waiting for a code: this page asks for ${step.what}. Fill it with fl_mail_code or fl_login if you can; if only the user can, call fl_show {tab} first, then tell them in one line.`];
   // The page, not its query or hash: a page that only changes those while the step waits is not shown again.
   let at = page.url();
   try { const u = new URL(at); at = u.origin + u.pathname; } catch { /* kept whole */ }
   const key = `${step.kind} ${at}`;
-  if (s.shownFor === key) {
-    observeStep(tab, page.url(), step.kind, s.viaExtension ? 'confirmed' : 'requested');
-    const status = s.viaExtension ? 'already put in front of them' : 'focus already requested, window not verified';
+  if (s.shownFor?.key === key) {
+    observeStep(tab, page.url(), step.kind, s.shownFor.focus);
+    if (s.shownFor.focus === 'failed') {
+      return [`Waiting for the user: ${step.what}. Inside the browser the tab was already put in front of them, but macOS foreground focus is unverified. Call fl_show {tab} before notifying the user.`];
+    }
+    const status = s.shownFor.focus === 'confirmed' ? 'already put in front of them' : 'focus already requested, window not verified';
     return [`Waiting for the user: ${step.what}, ${status}. Wait with fl_show {tab, wait:<seconds>} rather than asking them to look for it.`];
   }
-  const shown = await presentPage(page).catch((e) => ({
+  const shown: Presentation = await presentPage(page).catch((e) => ({
     message: `Could not show the tab: ${(e as Error).message}`, accepted: false,
   }));
-  observeStep(tab, page.url(), step.kind, !shown.accepted ? 'failed' : s.viaExtension ? 'confirmed' : 'requested');
+  const focus = !shown.accepted ? 'failed' : s.viaExtension ? 'confirmed' : 'requested';
+  observeStep(tab, page.url(), step.kind, focus);
+  // Don't steal another tab on each read when only the OS activation failed.
+  // An unfocused browser window, however, must still be retried.
+  if (shown.accepted || shown.activeInBrowser) s.shownFor = { key, focus };
   if (!shown.accepted) {
     return [`Waiting for the user: ${step.what}, only a person can complete it. ${shown.message} Call fl_show {tab} before notifying the user. If it fails, explain that the tab could not be brought to the front.`];
   }
-  s.shownFor = key;
   return [`Waiting for the user: ${step.what}, only a person can complete it. ${shown.message} Tell the user in one line what to do there, then wait with fl_show {tab, wait:<seconds>}.`];
 }
 
@@ -775,10 +812,18 @@ async function waitingNotes(page: Page, complete = true): Promise<string[]> {
 export async function waitForPerson(page: Page, seconds: number): Promise<boolean> {
   const end = Date.now() + seconds * 1000;
   for (;;) {
-    if (page.isClosed()) return true;
-    if ((await humanStepIn(page).catch(() => undefined)) === null) return true;
-    if (Date.now() >= end) return false;
-    await new Promise((r) => setTimeout(r, 1000));
+    if (page.isClosed()) return false;
+    const url = page.url();
+    const clear = await humanStepIn(page).catch(() => undefined) === null;
+    if (clear && page.url() === url && !domainProblem(url) && end - Date.now() >= 200) {
+      // A replacement challenge can briefly leave the document empty.
+      await sleep(200);
+      if (!page.isClosed() && page.url() === url && await humanStepIn(page).catch(() => undefined) === null
+        && page.url() === url && !page.isClosed()) return true;
+    }
+    const remaining = end - Date.now();
+    if (remaining <= 0) return false;
+    await sleep(Math.min(remaining, 500));
   }
 }
 
@@ -1686,7 +1731,7 @@ const SNAP_MAX = 100;
 const SNAP_AFTER_NAV = 40;
 const SNAP_TEXT = 400;
 
-export async function snapshot(page: Page, opts: { max?: number; text?: number; diff?: boolean; within?: string } = {}): Promise<string> {
+export async function snapshot(page: Page, opts: { max?: number; text?: number; diff?: boolean; within?: string; onVerifiedClear?: () => void } = {}): Promise<string> {
   const away = domainProblem(page.url());
   if (away) return `Blocked: nothing was read from this tab. ${away} Close it with fl_close.`;
   // An embedded frame of a site outside the user's list is not read either.
@@ -1695,6 +1740,7 @@ export async function snapshot(page: Page, opts: { max?: number; text?: number; 
     .filter(({ frame, index }) => !frame.isDetached() && (index === 0 || readableFrame(frame))).slice(0, 6);
   // Frames are read in parallel: one round trip instead of one per frame.
   const silent: string[] = [];
+  const unread = new Set<Frame>();
   const last = lastSeen.get(page);
   // The first snapshot and small pages don't pay for an extra handle.
   const reuse = last?.url === page.url() && last.lines.length >= 40;
@@ -1706,7 +1752,10 @@ export async function snapshot(page: Page, opts: { max?: number; text?: number; 
     // A secret Rocketwright put in this page: no field shows its value, even one the site re-rendered.
     hideValues: !!stateOf(page).secretFilled,
   }, reuse && index === 0), index === 0 ? PAGE_READ_MS : FRAME_READ_MS).catch((e) => {
-    if (e instanceof DeadlineError) silent.push(index === 0 ? 'page' : `frame ${index} (${maskUrl(frame.url()).slice(0, 80)})`);
+    if (e instanceof DeadlineError) {
+      unread.add(frame);
+      silent.push(index === 0 ? 'page' : `frame ${index} (${maskUrl(frame.url()).slice(0, 80)})`);
+    }
     return null;
   })));
   if (silent.includes('page')) {
@@ -1724,19 +1773,30 @@ export async function snapshot(page: Page, opts: { max?: number; text?: number; 
     const { frame, index } = frames[i]!;
     if (i > 0 && s?.lines.length && readableFrame(frame)) extra.push(`-- frame ${index} (${frame.url().slice(0, 80)})`, ...s.lines);
   });
-  const notes = [...await waitingNotes(page, !!head && head.url === page.url() && reads.every(Boolean)), ...pageNotes(page)];
+  const complete = !!head && head.url === page.url() && reads.every((read, i) => read && read.url === frames[i]!.frame.url());
+  let clear = false;
+  const notes = [...await waitingNotes(page, complete, unread, () => { clear = true; }), ...pageNotes(page)];
   for (const what of silent) notes.push(`Not read: ${what} did not answer within ${FRAME_READ_MS / 1000} s, skipped.`);
-  if (!head) {
+  const blocked = domainProblem(page.url());
+  if (blocked || !head || head.url !== page.url()) {
     lastSeen.delete(page);
+    if (blocked) return `Blocked: nothing was read from this tab. ${blocked} Close it with fl_close.`;
     return [...notes, `URL: ${page.url()} (page not readable yet)`].join('\n');
+  }
+  if (opts.onVerifiedClear && clear && complete && !page.isClosed()) {
+    const current = page.frames().filter((frame) => !frame.isDetached() && (frame === page.mainFrame() || readableFrame(frame))).slice(0, 6);
+    if (current.length === frames.length && current.every((frame, i) => frame === frames[i]!.frame && frame.url() === reads[i]?.url)) {
+      opts.onVerifiedClear();
+    }
   }
   const seen: Seen = {
     url: head.url, title: head.title, max: opts.max ?? SNAP_MAX, text: opts.text ?? SNAP_TEXT, more: head.more, scope: head.scope || '',
     heads: head.heads, lines: [...head.lines, ...extra], body: head.body,
   };
   const before = lastSeen.get(page);
-  lastSeen.set(page, seen);
-  const delta = opts.diff && before ? changesSince(before, seen) : null;
+  if (complete) lastSeen.set(page, seen);
+  else lastSeen.delete(page);
+  const delta = complete && opts.diff && before ? changesSince(before, seen) : null;
   if (delta) return [...notes, ...delta].join('\n');
   const out = [...notes, `URL: ${head.url}`, `Title: ${head.title}`, ...(head.scope ? [head.scope] : []), ...head.heads, '', ...seen.lines];
   if (head.more) out.push(`(list truncated at ${seen.max} elements: raise max, or narrow with within: "some text" or "dialog")`);

@@ -304,3 +304,34 @@ test('a failed form reader cannot discharge a pending human step', async () => {
   await assert.rejects(humanStepIn(page), /check incomplete/);
   assert.equal(await waitForPerson(page, 0), false);
 });
+
+test('a timed-out subframe is not sent a second request or reported as a complete diff', async () => {
+  const { snapshot } = await import('../dist/engine.js');
+  const calls = [];
+  const main = {
+    isDetached: () => false, url: () => site.url,
+    evaluate: async (fn) => fn.name === 'inlinePrompt' ? null :
+      { url: site.url, lines: ['[e1] button "Read"'], heads: [], title: 'Ready', body: 'Ready' },
+  };
+  const child = {
+    isDetached: () => false, url: () => site.url + '/child',
+    evaluate: (fn) => { calls.push(fn.name); return new Promise(() => {}); },
+  };
+  const page = { url: main.url, mainFrame: () => main, frames: () => [main, child] };
+  const read = await snapshot(page, { diff: true });
+  assert.match(read, /Text: Ready/);
+  assert.match(read, /Not read: frame 1/);
+  assert.deepEqual(calls, ['snapshotScript']);
+  page.frames = () => [main];
+  assert.match(await snapshot(page, { diff: true }), /Text: Ready/);
+});
+
+test('a transient gap or a closed tab cannot confirm a completed human check', async () => {
+  const { waitForPerson } = await import('../dist/engine.js');
+  let reads = 0;
+  const frame = { isDetached: () => false, evaluate: async () => ++reads === 1 ? null : 'captcha' };
+  const page = { url: () => site.url, frames: () => [frame], mainFrame: () => frame, isClosed: () => false };
+  assert.equal(await waitForPerson(page, 0.35), false);
+  assert.ok(reads >= 2);
+  assert.equal(await waitForPerson({ ...page, isClosed: () => true }, 1), false);
+});

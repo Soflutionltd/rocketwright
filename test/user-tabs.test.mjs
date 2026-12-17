@@ -537,3 +537,32 @@ test('a known tab position avoids a full browser listing and returns no other ta
     await ctx.pages().find((page) => page.url() === url)?.close();
   }
 });
+
+test('a site that clears its own challenge does not steal focus or submit anything', async () => {
+  const url = site.url + '/search?transient=1';
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url, browser: 'chromium' }))[1];
+  const page = ctx.pages().find((candidate) => candidate.url() === url);
+  const other = await ctx.newPage();
+  try {
+    await page.setContent('<form><input name="captcha"></form>');
+    await page.evaluate(() => {
+      window.submitted = false;
+      document.querySelector('form').onsubmit = () => { window.submitted = true; return false; };
+      const field = document.querySelector('input');
+      const original = field.checkVisibility.bind(field);
+      field.checkVisibility = (options) => {
+        setTimeout(() => field.remove(), 30);
+        return original(options);
+      };
+    });
+    const read = await mcp.call('fl_snapshot', { tab });
+    assert.match(read, /Verification changed/);
+    assert.doesNotMatch(read, /Shown to the user/);
+    assert.equal(await other.evaluate(() => document.visibilityState), 'visible');
+    assert.equal(await page.evaluate(() => window.submitted), false);
+    assert.doesNotMatch(await mcp.call('fl_snapshot', { tab }), /Waiting for the user/);
+  } finally {
+    await other.close();
+    await mcp.call('fl_close', { tab });
+  }
+});

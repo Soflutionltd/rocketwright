@@ -3,7 +3,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, bookTabs, explainCutOff, recoverTab, resumeMine, closeOpenTabById, endConversation, adoptTab, adoptOfferedTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type ActionFailure, type Step } from './engine.js';
+import { act, idOf, bookTabs, explainCutOff, recoverTab, resumeMine, closeOpenTabById, endConversation, adoptTab, adoptOfferedTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type ActionFailure, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { AGENT, getDriven, TEST } from './browser.js';
 import { evaluateInExtension } from './test-browser.js';
@@ -650,8 +650,10 @@ export function buildServer(): McpServer {
     if (!before) return `${shown}\nNothing on this page waits for the user (no CAPTCHA, bank check or code field): nothing to wait for.`;
     const done = await waitForPerson(page, wait);
     if (page.isClosed()) return `${shown}\nThe tab was closed while waiting.`;
-    const now = await snapshot(page, { text: t, max, within });
-    return `${shown}\n${done ? `Done: ${before.what} is no longer on the page.` : `Still waiting after ${wait} s: ${before.what} is still on the page.`}\n${now}`;
+    let verified = false;
+    const now = await snapshot(page, { text: t, max, within, onVerifiedClear: () => { verified = true; } });
+    const cleared = done && verified && idOf(page) === tab;
+    return `${shown}\n${cleared ? `Done: ${before.what} is no longer on the page.` : 'Verification not confirmed. Check this tab again with fl_snapshot before continuing.'}\n${now}`;
   }));
 
   s.registerTool('fl_release', {
