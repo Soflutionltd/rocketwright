@@ -1,24 +1,11 @@
-# Ships a new version as soon as the version in package.json changes on main:
-#   1. builds and publishes the package to npm (with provenance), unless that version is already there;
-#   2. creates the vX.Y.Z tag and GitHub release;
-#   3. starts the MCP Registry workflow (when the repository has one), which builds the .mcpb bundle.
-# Everyone installed with `npx -y <package>@latest` or with the .mcpb extension then updates on their own.
-#
-# npm authenticates by trusted publishing (OIDC, no stored token): on npmjs.com, package settings >
-# Trusted publisher > GitHub Actions, repository Soflutionltd/rocketwright, workflow release.yml.
-# An NPM_TOKEN secret, if present, is used as a fallback. If npm refuses, step 1 ends with a warning
-# and the rest still runs; run this workflow by hand (Actions > Release > Run workflow) once npm is set up.
 name: Release
 
-on:
-  push:
-    branches: [main]
-    paths: [package.json]
-  workflow_dispatch:
+# Distribution only. Build on the Soflution VPS and attach the verified
+# archives to the draft for the current version before dispatching on main.
+on: workflow_dispatch
 
 permissions:
   contents: write
-  actions: write
   id-token: write
 
 concurrency:
@@ -27,51 +14,50 @@ concurrency:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Read the version
-        run: |
-          echo "NAME=$(node -p "require('./package.json').name")" >> "$GITHUB_ENV"
-          echo "V=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
-
-      - name: Build
-        run: |
-          npm ci
-          npm run build --if-present
-
-      - name: Publish to npm
+      - name: Verify the tag and all prebuilt assets
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if npm view "$NAME@$V" version >/dev/null 2>&1; then
-            echo "$NAME@$V is already on npm"
-          elif ! npm publish --provenance --access public; then
-            echo "::warning::npm refused $NAME@$V: add the trusted publisher on npmjs.com (or an NPM_TOKEN secret), then run this workflow by hand"
-          fi
+          set -euo pipefail
+          V=$(jq -er '.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' package.json)
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v$V" --jq .sha)" = "$GITHUB_SHA"
+          gh release download "v$V" -p "rocketwright-$V.tgz" -p "rocketwright-extension-$V.zip" -p rocketwright.mcpb
+          sha256sum --strict -c .github/release.sha256
+          tar -xOzf "rocketwright-$V.tgz" package/package.json | jq -e --arg v "$V" '.name=="rocketwright" and .version==$v'
+          echo "V=$V" >> "$GITHUB_ENV"
 
-      - name: Tag and GitHub release
+      - name: Publish the verified tarball with npm provenance
         run: |
-          if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
-            echo "v$V already exists"
-            echo "NEW_TAG=false" >> "$GITHUB_ENV"
-          else
-            git tag "v$V"
-            git push origin "v$V"
-            gh release create "v$V" --title "$NAME v$V" --generate-notes
-            echo "NEW_TAG=true" >> "$GITHUB_ENV"
+          set -euo pipefail
+          if ! npm view "rocketwright@$V" version >/dev/null 2>&1; then
+            npm publish "./rocketwright-$V.tgz" --ignore-scripts --provenance --access public
           fi
+          expected="sha512-$(openssl dgst -sha512 -binary "rocketwright-$V.tgz" | openssl base64 -A)"
+          for _ in 1 2 3 4 5 6; do
+            actual=$(npm view "rocketwright@$V" dist.integrity --prefer-online || true)
+            if [ "$actual" = "$expected" ]; then exit 0; fi
+            sleep 10
+          done
+          echo "Cannot confirm the published npm archive" >&2
+          exit 1
 
-      - name: Build the .mcpb bundle and publish to the MCP Registry
-        if: env.NEW_TAG == 'true' && hashFiles('.github/workflows/mcp-registry.yml') != ''
-        run: gh workflow run mcp-registry.yml -f tag="v$V"
+      - name: Publish the verified GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh release view "v$V" --json isDraft --jq .isDraft)" = true ]; then
+            gh release edit "v$V" --draft=false --latest
+          fi
+          test "$(gh release view "v$V" --json isDraft --jq .isDraft)" = false

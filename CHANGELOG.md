@@ -4,6 +4,15 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.13 (2026-12-17)
+
+- Clicks can wait for a new, exact confirmation with `readyText`. Recordings preserve that check. Existing confirmation text stops the click before submission.
+- Scoped snapshots scan fewer controls. The extension can locate one controlled tab without listing the entire profile.
+- Human checks that clear on their own no longer take focus unnecessarily. A closed tab or an incomplete check cannot confirm success.
+- Multiple conversations share one browser work window. An offered tab can be picked up from the extension, and toolbar tab numbers can be hidden.
+- Temporary trace cleanup now handles a leftover network file when the main trace has already been removed.
+- New Soflution contributions are covered by the Soflution Source Available License. Existing MIT rights and third-party notices are preserved.
+
 ## 2.16.12 (2026-12-14)
 
 - **Every agent is told that browser work goes through Rocketwright.** Rocketwright's instructions, read by any client with or without a hub, now say not to drive a browser with a shell command (`open`, AppleScript, Playwright or Puppeteer, a script on port 9222), another browser tool (Claude in Chrome, a built-in browser on a signed-in page) or clicks on the screen, and name the tool to use instead. Only a hub such as McpHub can block those calls; without one, this is advice the agent reads.

@@ -1,25 +1,10 @@
-# Builds the .mcpb bundle, attaches it to the GitHub release and publishes the server
-# to the official MCP Registry (registry.modelcontextprotocol.io) as com.soflution/rocketwright (domain soflution.com, verified by DNS).
-# Runs on every v* tag, or by hand for an existing tag.
 name: MCP Registry
 
-on:
-  push:
-    tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Release tag to bundle and publish (for example v1.2.0)
-        required: true
-        type: string
-      version:
-        description: Registry version, only to republish a tag under a new version (for example 1.2.0-1)
-        required: false
-        type: string
+# The bundle is already built, validated and published by the release process.
+on: workflow_dispatch
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: mcp-registry
@@ -27,74 +12,55 @@ concurrency:
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ inputs.tag || github.ref_name }}
-      VERSION_OVERRIDE: ${{ inputs.version }}
+    timeout-minutes: 8
     steps:
-      - name: Skip a version the registry already has
-        id: check
-        run: |
-          V="${VERSION_OVERRIDE:-${TAG#v}}"
-          echo "V=$V" >> "$GITHUB_ENV"
-          code=$(curl -s -m 120 -o /dev/null -w '%{http_code}' "https://registry.modelcontextprotocol.io/v0.1/servers/com.soflution%2Frocketwright/versions/$V" || true)
-          # Published versions are immutable: never rebuild their bundle (its SHA-256 would change).
-          if [ "$code" = "200" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "$V is already in the registry"; fi
-
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
-          fetch-depth: 0
-
-      - name: Use the packaging files of the default branch
-        if: steps.check.outputs.skip != 'true'
-        run: git checkout ${{ github.sha }} -- .mcp scripts/build-mcpb.mjs
-
-      - uses: actions/setup-node@v4
-        if: steps.check.outputs.skip != 'true'
-        with:
-          node-version: '22'
-
-      - name: Build
-        if: steps.check.outputs.skip != 'true'
-        run: |
-          npm ci
-          npm run build --if-present
-
-      - name: Bundle
-        if: steps.check.outputs.skip != 'true'
-        run: |
-          node scripts/build-mcpb.mjs "$TAG"
-          mv rocketwright-*.mcpb rocketwright.mcpb
-          echo "SHA=$(sha256sum rocketwright.mcpb | cut -d' ' -f1)" >> "$GITHUB_ENV"
-
-      - name: Attach to the release
-        if: steps.check.outputs.skip != 'true'
-        run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "rocketwright $TAG" --generate-notes
-          gh release upload "$TAG" rocketwright.mcpb --clobber
-
-      - name: Write server.json
-        if: steps.check.outputs.skip != 'true'
-        run: |
-          jq --arg v "$V" --arg u "https://github.com/${{ github.repository }}/releases/download/$TAG/rocketwright.mcpb" --arg s "$SHA" \
-            '.version=$v | .packages[0].identifier=$u | .packages[0].fileSha256=$s' .mcp/server.json > server.json
-          cat server.json
-
-      - name: Publish to the MCP Registry
-        if: steps.check.outputs.skip != 'true'
-        run: |
-          curl -fsSL https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz | tar xz mcp-publisher
-          ./mcp-publisher login dns --domain soflution.com --private-key "$MCP_DNS_PRIVATE_KEY"
-          ./mcp-publisher publish
+          persist-credentials: false
+      - name: Verify the public release and prepare the registry entry
         env:
-          MCP_DNS_PRIVATE_KEY: ${{ secrets.MCP_DNS_PRIVATE_KEY }}
-
-      - name: Retire the old io.github.Soflutionltd name
-        continue-on-error: true
+          GH_TOKEN: ${{ github.token }}
         run: |
-          [ -x ./mcp-publisher ] || curl -fsSL https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz | tar xz mcp-publisher
-          ./mcp-publisher logout || true
-          ./mcp-publisher login github-oidc
-          yes | ./mcp-publisher status --status deprecated --all-versions --message "Moved to com.soflution/rocketwright" io.github.Soflutionltd/rocketwright || true
+          set -euo pipefail
+          V=$(jq -er '.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' package.json)
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v$V" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh release view "v$V" --json isDraft --jq .isDraft)" = false
+          gh release download "v$V" -p rocketwright.mcpb
+          grep '  rocketwright\.mcpb$' .github/release.sha256 | sha256sum --strict -c -
+          SHA=$(sha256sum rocketwright.mcpb | cut -d' ' -f1)
+          unzip -p rocketwright.mcpb manifest.json | jq -e --arg v "$V" '.name=="rocketwright" and .version==$v'
+          jq --arg v "$V" --arg s "$SHA" --arg u "https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/rocketwright.mcpb" \
+            '.version=$v | .packages[0].identifier=$u | .packages[0].fileSha256=$s' .mcp/server.json > server.json
+          code=$(curl -sS -m 60 -o current.json -w '%{http_code}' "https://registry.modelcontextprotocol.io/v0.1/servers/com.soflution%2Frocketwright/versions/$V")
+          case "$code" in
+            200) jq -e --arg sha "$SHA" '.server.packages[0].fileSha256==$sha' current.json ;;
+            404) echo "SUBMIT=yes" >> "$GITHUB_ENV" ;;
+            *) echo "Unexpected registry status $code" >&2; exit 1 ;;
+          esac
+
+      - name: Verify the publisher binary
+        if: env.SUBMIT == 'yes'
+        run: |
+          curl -fsSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.34/mcp-publisher_linux_amd64.tar.gz -o publisher.tar.gz
+          echo '30151c42b54148b753b35822aad96b3c408455adbd253a88a41acf94b00a8692  publisher.tar.gz' | sha256sum -c -
+          tar xzf publisher.tar.gz mcp-publisher
+
+      - name: Publish the prebuilt bundle
+        if: env.SUBMIT == 'yes'
+        env:
+          MCP_PRIVATE_KEY: ${{ secrets.MCP_DNS_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          HOME="$(mktemp -d)"
+          export HOME
+          mkdir -p "$HOME/.config/mcp-publisher"
+          # Pass the session through a pipe instead of saving it to disk.
+          mkfifo "$HOME/.config/mcp-publisher/token.json"
+          timeout 90 ./mcp-publisher login dns --domain soflution.com &
+          login_pid=$!
+          unset MCP_PRIVATE_KEY
+          timeout 150 ./mcp-publisher publish
+          wait "$login_pid"
