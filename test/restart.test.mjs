@@ -34,6 +34,9 @@ before(async () => {
   site = await startFixture();
   const userDataDir = mkdtempSync(join(tmpdir(), 'rocketwright-restart-'));
   env = testEnv({
+    // This test restarts the server while the relay stays up. The general 1.5 s
+    // test teardown timer can otherwise expire during process startup on a busy Mac.
+    ROCKETWRIGHT_RELAY_IDLE_MS: '30000',
     ROCKETWRIGHT_MODE: 'extension', ROCKETWRIGHT_RELAY_PORT: String(await freePort()), ROCKETWRIGHT_TOKEN: 'restart-' + Math.random().toString(36).slice(2),
     ROCKETWRIGHT_RELAY: 'on', ROCKETWRIGHT_PAIRING: 'on', ROCKETWRIGHT_PAIRING_DIRS: userDataDir,
   });

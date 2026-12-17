@@ -110,8 +110,10 @@ test('a tab opens in the window the agent names, or in a new window', async () =
 });
 
 test('a profile that is not open is listed, opened by fl_open unless launch:false, and fl_open says why its extension is not there', async () => {
+  nameProfiles();
   assert.match(await mcp.call('fl_extension'), /Not connected \(fl_open with browser "<profile name>" opens one that is not open, in the background\): chromium "Compta"/);
   // With launch:false, nothing is opened: the agent is told how, and what to check.
+  nameProfiles();
   await assert.rejects(mcp.call('fl_open', { url: site.url, browser: 'Compta', launch: false }), /chromium profile "Compta" is not open, and this call does not open browsers \(launch:false\)\. fl_open without launch:false opens it in the background/);
   // Its extension was loaded unpacked from a folder that moved (a repository renamed): the agent learns where it was, and where it is now.
   writeFileSync(join(userDataDir, 'Profile 7', 'Secure Preferences'), JSON.stringify({ extensions: { settings: { hgkglidmccenjlhdcplcpkgbadonplnb: { location: 4, path: '/nowhere/flintrail/extension' } } } }));
