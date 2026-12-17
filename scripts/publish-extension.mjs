@@ -2,7 +2,7 @@
 //   node scripts/publish-extension.mjs status
 //   node scripts/publish-extension.mjs release [zip]   (default: the store zip of the manifest's version)
 // The service account key (JSON) comes on standard input with --key -, or in CWS_SERVICE_ACCOUNT_KEY; the publisher
-// ID in CWS_PUBLISHER_ID (Soflution's by default). The key is never written to disk or printed. Release cancels a submission still under
+// ID in CWS_PUBLISHER_ID (Soflution's by default). The key is never written to disk or printed. Release preserves a submission still under
 // review (the store accepts only one at a time), uploads the zip, waits for it, then submits it for review.
 // Doc: https://developer.chrome.com/docs/webstore/using-api and .../service-accounts
 import { createSign } from 'node:crypto';
@@ -86,10 +86,12 @@ const version = JSON.parse(readFileSync(join(root, 'extension/manifest.json'), '
 const zip = args[1] && args[1] !== '--key' ? args[1] : join(root, `rocketwright-extension-${version}-store.zip`);
 if (!existsSync(zip)) throw new Error(`No package at ${zip}: run npm run pack:extension first.`);
 
-// One submission at a time: an older one still under review is withdrawn first.
-if (status.submittedItemRevisionStatus?.state === 'PENDING_REVIEW') {
-  await call(token, 'POST', `${item}:cancelSubmission`);
-  console.log('Cancelled the submission still under review.');
+// A concurrent submission belongs to its publisher. Never withdraw or repeat it.
+if (status.submittedItemRevisionStatus || status.lastAsyncUploadState === 'IN_PROGRESS') {
+  throw new Error('Pending Chrome Web Store submission or upload. No changes were made.');
+}
+if (status.publishedItemRevisionStatus?.distributionChannels?.some((channel) => channel.crxVersion === version)) {
+  throw new Error('This version is already published. No changes were made.');
 }
 const uploaded = await call(token, 'POST', `/upload${item}:upload`, readFileSync(zip), { 'content-type': 'application/zip' });
 let state = uploaded.uploadState;
@@ -97,6 +99,7 @@ for (let i = 0; state === 'IN_PROGRESS' && i < 60; i++) {
   await new Promise((r) => setTimeout(r, 5000));
   state = (await call(token, 'GET', `${item}:fetchStatus`)).lastAsyncUploadState;
 }
+if (uploaded.crxVersion && uploaded.crxVersion !== version) throw new Error('Uploaded version differs from the manifest. Not submitted.');
 if (state !== 'SUCCEEDED') throw new Error(`Upload of ${zip} ended as ${state}.`);
 console.log(`Uploaded ${zip} (version ${uploaded.crxVersion || version}).`);
 try {

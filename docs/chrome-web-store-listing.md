@@ -13,7 +13,7 @@ Each justification stays under the dashboard's 1000 characters.
 ### Description
 
 ```text
-Rocketwright is the browser companion of the Rocketwright MCP server, the open source browser automation server for AI agents (Claude, Cursor, any MCP client).
+Rocketwright is the browser companion of the Rocketwright MCP server, the source-available browser automation server for AI agents (Claude, Cursor, any MCP client).
 
 Install the extension, run Rocketwright on your computer and click Connect: the extension pairs with Rocketwright by itself (or paste the token Rocketwright created). Your agent can now open and drive tabs in this browser, with your existing sessions, through the same fast engine that powers Rocketwright: one call can fill a form, click through several pages and read the result.
 
@@ -26,7 +26,7 @@ You stay in control
 - Each window has a short number and a name, so you can tell your agent which window to work in, or keep it to one window.
 - The extension talks only to the Rocketwright server running on your own computer (127.0.0.1), protected by a secret token. Nothing is sent to any other server.
 - Chrome shows its standard "started debugging this browser" bar whenever a tab is being driven.
-- Open source, MIT license: https://github.com/Soflutionltd/rocketwright
+- Source and license terms, including the MIT notice for earlier code: https://github.com/Soflutionltd/rocketwright
 
 Works in Chrome, Edge, Brave, Arc and other Chromium browsers (version 125 or later).
 ```
