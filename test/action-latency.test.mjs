@@ -111,3 +111,91 @@ test('wait js with an unresolved promise respects the server deadline', async ()
     await mcp.call('fl_close', { tab });
   }
 });
+
+test('a newly created control can be used while a separate request is pending', async (t) => {
+  const answer = await run(t, `
+    document.body.innerHTML = '<button id="start">Start</button>';
+    window.events = [];
+    document.querySelector('#start').onclick = () => {
+      fetch('/api/slow').then(() => events.push('background'));
+      const field = document.createElement('input');
+      field.id = 'created';
+      field.oninput = () => events.push('input');
+      document.body.append(field);
+      const confirmation = document.createElement('span');
+      confirmation.textContent = 'New form ready';
+      document.body.append(confirmation);
+    };
+  `, [
+    { do: 'click', selector: '#start', readyText: 'New form ready' },
+    { do: 'fill', selector: '#created', value: 'ready' },
+    { do: 'eval', js: 'events[0]' },
+  ]);
+  assert.match(answer, /eval -> "input"/);
+});
+
+test('a provisional field created after the click is not used before replacement', async (t) => {
+  const answer = await run(t, `
+    document.body.innerHTML = '<button id="prepare">Prepare</button>';
+    window.events = [];
+    document.querySelector('#prepare').onclick = async () => {
+      const field = document.createElement('input');
+      field.id = 'created';
+      document.body.append(field);
+      field.oninput = () => events.push('temporary');
+      await fetch('/api/slow');
+      const final = field.cloneNode();
+      final.oninput = () => events.push('finished');
+      field.replaceWith(final);
+    };
+  `, [
+    { do: 'click', selector: '#prepare' },
+    { do: 'fill', selector: '#created', value: 'ready' },
+    { do: 'eval', js: 'events' },
+  ]);
+  assert.match(answer, /eval -> \["finished"\]/);
+});
+
+test('a prior confirmation stops a click before any submission', async (t) => {
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url }))[1];
+  t.after(() => mcp.call('fl_close', { tab }));
+  await mcp.call('fl_act', { tab, actions: [{ do: 'eval',
+    js: `document.body.innerHTML='<button>Prepare</button><span>Already ready</span>';
+      window.clicks = 0; document.querySelector('button').onclick = () => clicks++;` }] });
+  const reply = await mcp.expectError('fl_act', { tab, actions: [
+    { do: 'click', selector: 'button', readyText: 'Already ready' }] });
+  assert.match(reply, /already present.*No click sent/);
+  assert.match(await mcp.call('fl_act', { tab, actions: [{ do: 'eval', js: 'window.clicks' }] }), /eval -> 0/);
+});
+
+test('recorded clicks keep the new result condition on replay and export', async () => {
+  const name = 'new-result';
+  await mcp.call('fl_record_start', { name });
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + '/slow-load' }))[1];
+  try {
+    const reply = await mcp.call('fl_act', { tab, diff: false, actions: [
+      { do: 'click', selector: '#load', readyText: 'Result ready' }] });
+    assert.match(reply, /Text: .*Result ready/);
+  } finally {
+    await mcp.call('fl_record_stop');
+    await mcp.call('fl_close', { tab });
+  }
+  const spec = await mcp.call('fl_flow_export', { name });
+  assert.match(spec, /getByText\("Result ready", \{ exact: true \}\).count\(\)/);
+  assert.match(spec, /getByText\("Result ready", \{ exact: true \}\).waitFor/);
+  const replay = await mcp.call('fl_run', { name });
+  assert.doesNotMatch(replay, /FAILED/);
+  assert.match(replay, /Result ready/);
+});
+
+test('a variable cannot become a recorded confirmation or leave a partial flow', async (t) => {
+  const name = 'invalid-confirmation';
+  await mcp.call('fl_record_start', { name });
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + '/slow-load' }))[1];
+  t.after(() => mcp.call('fl_close', { tab }));
+  const failure = await mcp.expectError('fl_act', { tab, actions: [
+    { do: 'click', selector: '#load', readyText: 'Ready {{code}}' }] });
+  assert.match(failure, /No click sent/);
+  assert.match(await mcp.expectError('fl_record_stop'), /Recording discarded/);
+  assert.match(await mcp.call('fl_snapshot', { tab }), /Nothing yet/);
+});

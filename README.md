@@ -576,6 +576,14 @@ Each recorded desktop step stores the app and a fingerprint of the element: nati
 
 macOS asks for the Accessibility permission on first use, for the app that runs Rocketwright (Claude, Cursor, a terminal). On Linux it needs `at-spi2-core` in the graphical session. To use your own build, set `ROCKETWRIGHT_AGENT_DESKTOP` to its path. Flows with desktop steps run one at a time in `fl_run_many`, since they share the app.
 
+## Waiting for results
+
+When a result is predictable, put the action and its confirmation in the same `fl_act` call. For example, on a page where the receipt is not yet visible, use `[{ "do": "click", "selector": "#prepare", "readyText": "Receipt ready" }]`. Choose a public, fixed message unique to the current operation. Never use a secret or a variable. Recording stores that message with the click, and replay checks it in the browser even when direct API replay was requested. If the outcome is uncertain, check it before taking another action. Never repeat a submission just because the page was slow.
+
+The optional `readyText` on a click checks for an exact message in the same tab. If that text is present before the click, Rocketwright stops without clicking. Otherwise it waits for the message to become visible, even if a background request is still in progress. Omit this option when you cannot identify a reliable confirmation. The normal network and page checks will apply.
+
+Use `within` with a distinct row label or `"dialog"` to limit the returned controls. Use `text: 0` if you only need their references. An incomplete frame read cannot confirm that a human check is over. When a site clears a challenge during load, re-read the same tab. If it persists, let the user complete it, then check the result without repeating the action.
+
 ## Snapshots that only say what changed
 
 After `fl_act`, when the tab is still on the same page, the snapshot lists only what changed since the last one the agent received: `+` a new element, `~` one whose label, value or state changed, `-` one that is gone, and the new words of the page text. Everything else is still there with the same ref, since an element keeps its ref for as long as it lives on the page. On a page of a few hundred elements, a click that changes one of them costs a few lines instead of the whole page.

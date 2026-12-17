@@ -222,3 +222,16 @@ test('a variable in the start URL rules the direct call out', async () => {
   assert.match(await mcp.call('fl_record_stop'), /No direct API call kept: the start URL holds a variable/);
   await mcp.call('fl_close', { tab });
 });
+
+test('direct API replay cannot substitute an HTTP status for a visible result', async () => {
+  const { findShortcut } = await import('../dist/api-shortcut.js');
+  const recorded = {
+    steps: [{ do: 'click', readyText: 'Receipt ready' }],
+    vars: [], literals: new Map(), startUrl: site.url,
+    calls: [{ method: 'POST', url: site.url + '/api/order', status: 200, afterStep: 0 }],
+    tabs: 1, formPosts: 0, sensitive: false,
+  };
+  const found = findShortcut(recorded);
+  assert.equal(found.shortcut, undefined);
+  assert.match(found.reason, /readyText/);
+});

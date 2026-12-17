@@ -109,6 +109,7 @@ const actionSchema = z.strictObject({
   match: z.string().optional().describe('downloadAll: only the rows whose text matches this regex (case ignored), e.g. "2025" for a year, "FA-0012|FA-0013" for numbers, "149,00" for an amount.'),
   max: z.number().int().optional().describe('downloadAll: at most this many files (default 100, up to 500).'),
   filename: z.string().optional().describe('download: the name to give the file (a name only, no folder; default the name the site gave). An existing file is never replaced: "name (2).ext".'),
+  readyText: z.string().trim().min(1).max(512).optional().describe('Click only. Exact new public confirmation in the same tab. No secrets or variables. Refuses the click if that text already exists. Omit settle.'),
   settle: z.boolean().optional().describe('After click, press, select, check, drag, upload, goto or back, the next step waits by itself until the page has loaded what the action asked for (at most 10 s): no pause to add. false: go on at once.'),
   frame: z.string().optional().describe('eval and wait js: run in this embedded frame, "f1" as refs name it or part of its address, e.g. an image shown in a frame of another site.'),
 }, onlyKnownKeys('an action', 'eval takes its code in "js"; a target is ref, selector, role and name, text, label or placeholder.'));
@@ -156,7 +157,7 @@ export const SERVER_INSTRUCTIONS = [
   'Rocketwright drives a dedicated browser ("agent") or the user\'s own browsers through the Rocketwright extension.',
   'Browser work goes through Rocketwright only: never drive a browser with a shell command (open, osascript, playwright or puppeteer, a script connecting over CDP or to port 9222), with another browser tool (Claude in Chrome, a built-in browser for a page the user is signed in to) or by clicking on the screen (computer use). Use fl_open to open a page, fl_act to act on it, fl_show to put it in front of the user.',
   'For several independent public pages, fl_parallel reads up to 20 URLs without any signed-in session. When the first steps are known, include actions in fl_open and optionally extract the final result there. Use snapshot:false when you need only the action results, close:true only for a disposable dedicated tab.',
-  'Never add a fixed pause after a click (wait ms): after click, press, select, check, drag, upload, goto and back, fl_act waits by itself until the page has loaded what the action asked for (at most 10 s). To wait for something slower, wait for its text, its element or a condition ({do:"wait", js:"..."}): the wait ends the moment it is there, so a slow page costs only its own time. Never use wait ms to let a page load, and never chain several fixed pauses in one fl_act.',
+  'For a known new confirmation, use readyText on the click. Otherwise put an explicit wait for a new result in the same fl_act when possible. With no signal, let fl_act settle automatically. Never add fixed pauses or replay a submission. For a known row or dialog, request within and text:0 when only controls matter.',
   'Before the first browser task of a conversation, call fl_extension to see which user browsers are connected and which profiles are installed but not open.',
   '- Several user browsers connected: ask the user which one to work in (each is named after its profile or the name set in the extension, e.g. "brave-soflution"), unless they already named it. Remember the answer for the rest of the conversation.',
   '- Exactly one connected: use it, and say which one in one line.',
@@ -291,7 +292,7 @@ export function buildServer(): McpServer {
   }));
 
   s.registerTool('fl_act', {
-    description: 'Run SEVERAL actions in one call (fill a whole form, click, submit, wait, extract) and get one fresh snapshot back. A failed step stops the batch and returns an error instead of a snapshot. Check effects before continuing. When the tab stays on the same page, the snapshot only lists what changed since the last one you received (+ new, ~ changed, - gone): every other element is still there with the same ref. Pass diff=false, or call fl_snapshot, for the whole page.',
+    description: 'Run SEVERAL actions in one call (fill a whole form, click, submit, wait, extract) and get one fresh snapshot back. Wait for a new result in the same call when known. Use within to restrict a long list. A failed step stops the batch and returns an error instead of a snapshot. Check effects before continuing. When the tab stays on the same page, the snapshot only lists what changed since the last one you received (+ new, ~ changed, - gone): every other element is still there with the same ref. Pass diff=false, or call fl_snapshot, for the whole page.',
     inputSchema: { tab: z.string(), actions: z.array(actionSchema).min(1), snapshot: z.boolean().optional(), diff: z.boolean().optional().describe('false: always the whole page (default: only the changes when the page is the same).'), ...snapOpts },
   }, guard(async ({ tab, actions, snapshot: snap, diff, text: t, max, within }) => act(getTab(tab), actions as Action[], { snapshot: snap, diff, text: t, max, within })));
 

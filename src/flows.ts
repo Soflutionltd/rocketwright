@@ -37,7 +37,9 @@ export async function runFlow(name: string, vars: Record<string, string> = {}, t
   // The request is sent from the page: if the start URL led elsewhere (sign-in, consent), it would go to that site.
   const landed = (p: Page) => { try { return new URL(p.url()).origin; } catch { return ''; } };
   const wanted = flow.startUrl ? new URL(fillVars(flow.startUrl, vars)!).origin : '';
-  if (opts.direct && flow.api && landed(await web()) !== wanted) {
+  if (opts.direct && flow.api && flow.steps.some((step) => step.readyText !== undefined)) {
+    outputs.push('Direct replay disabled. The recorded confirmation must be checked in the browser.');
+  } else if (opts.direct && flow.api && landed(await web()) !== wanted) {
     outputs.push(`Direct ${describeShortcut(flow.api)} not sent: the start URL led to ${landed(await web()) || 'another page'}. Replayed through the UI instead.`);
   } else if (opts.direct && flow.api) {
     const what = describeShortcut(flow.api);
@@ -116,7 +118,8 @@ export async function runFlow(name: string, vars: Record<string, string> = {}, t
         ok: false, tab: id, ms, failedStep: i, outputs,
         text: `FAILED at step ${i}/${flow.steps.length} (${desktop ? `desktop ${s.desktop?.do}` : s.do}) after ${ms} ms: ${msg}\n` +
           (desktop ? `${lastApp ? `${lastApp} is left as it is.` : ''}` : `Tab ${id} is left open on that page.`) +
-          ` To repair: fl_record_start(name="${name}", repairFrom=${i}), redo the rest live, then fl_record_stop.\n\n` + where,
+          (s.readyText ? ' Check the result on the site before continuing. Never repeat an uncertain submission.\n\n' :
+            ` To repair: fl_record_start(name="${name}", repairFrom=${i}), redo the rest live, then fl_record_stop.\n\n`) + where,
       };
     }
   }

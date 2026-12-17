@@ -33,6 +33,8 @@ interface Recording {
   literals: Map<string, string>;
   /** A password went through this recording: its requests are never kept. */
   sensitive: boolean;
+  /** A failed confirmation must never leave a replayable partial recording. */
+  unconfirmed?: number;
   /** Write requests (POST, PUT, PATCH, DELETE) the site made during this recording. */
   writes: ApiCall[];
   /** Forms submitted by plain page navigation (POST), which no fetch/XHR capture sees. */
@@ -105,6 +107,7 @@ class Recorder {
     const r = this.rec;
     this.held = null;
     if (!save) return 'Recording discarded.';
+    if (r.unconfirmed) throw new Error('Recording discarded: a required confirmation was not recorded. Verify the outcome before continuing.');
     const steps = r.base ? [...r.base.steps.slice(0, r.repairFrom), ...r.steps] : r.steps;
     const vars = [...new Set((JSON.stringify(steps).match(/\{\{(\w+)\}\}/g) || []).map((v) => v.slice(2, -2)))];
     const now = new Date().toISOString();
@@ -147,8 +150,9 @@ class Recorder {
   }
 
   /** Called before an action runs, so the requests it triggers are tied to its step. */
-  beginAction(page: Page) {
+  beginAction(page: Page, needsConfirmation = false) {
     if (!this.rec) return;
+    if (needsConfirmation) this.rec.unconfirmed = (this.rec.unconfirmed ?? 0) + 1;
     this.current = this.rec.steps.length;
     this.acted = true;
     this.page = page;
@@ -184,6 +188,10 @@ class Recorder {
       if (a.var) this.rec.literals.set(a.var, a.value);
     }
     if (a.key) step.key = a.key;
+    if (a.readyText) {
+      step.readyText = a.readyText;
+      if (this.rec.unconfirmed) this.rec.unconfirmed--;
+    }
     this.rec.steps.push(step);
     return warning;
   }

@@ -48,7 +48,12 @@ function stepCode(s: Step, i: number): string[] {
   if (s.target) {
     const el = locator(s.target);
     switch (s.do) {
-      case 'click': return [at, `await ${el}.click();`];
+      case 'click': {
+        if (!s.readyText) return [at, `await ${el}.click();`];
+        const ready = `page.getByText(${q(s.readyText)}, { exact: true })`;
+        return [at, `if (await ${ready}.count()) throw new Error('Confirmation already present before click');`,
+          `await ${el}.click();`, `await ${ready}.waitFor({ state: 'visible', timeout: 10000 });`];
+      }
       case 'dblclick': return [at, `await ${el}.dblclick();`];
       case 'hover': return [at, `await ${el}.hover();`];
       case 'fill': return [at, `await ${el}.fill(${val(s.value ?? '')});`];

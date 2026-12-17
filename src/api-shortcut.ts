@@ -127,6 +127,9 @@ export function findShortcut(input: {
 }): { shortcut?: ApiShortcut; reason?: string } {
   const { steps, vars, literals, startUrl, calls, formPosts, sensitive, tabs } = input;
   if (!calls.length) return {};
+  if (steps.some((step) => step.readyText !== undefined)) {
+    return { reason: 'readyText requires checking the result in the browser' };
+  }
   if (sensitive || steps.some((s) => s.do === 'login')) return { reason: 'the flow handles a password' };
   if (steps.some((s) => s.do === 'request')) return {};
   if (steps.some((s) => s.do === 'desktop')) return { reason: 'the flow also drives a desktop app' };

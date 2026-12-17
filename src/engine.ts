@@ -71,6 +71,8 @@ export interface Action {
   frame?: string;
   /** false: the next step goes on at once after this action, without waiting for what it loads. */
   settle?: boolean;
+  /** A click can wait for an exact new business result instead of network idle. */
+  readyText?: string;
   /** Element actions: the target closest to this text (a table row, a card), or "dialog" for the open dialog. */
   within?: string;
   /** drag: where to drop, by ref, selector or text. */
@@ -2335,6 +2337,13 @@ export async function performOn(page: Page, loc: Locator, a: Step, vars?: Record
     }
     return {};
   }
+  if (a.readyText && (redact(a.readyText) !== a.readyText || a.readyText.includes('{{'))) {
+    throw new Error('readyText must be a public, fixed message without secrets or variables. No click sent.');
+  }
+  const ready = a.do === 'click' && a.readyText ? page.getByText(a.readyText, { exact: true }) : undefined;
+  if (ready && await ready.count()) {
+    throw new Error('readyText already present. No click sent. Choose a result unique to this action.');
+  }
   let note: string | undefined;
   await withNavigation(page, async () => {
     switch (a.do) {
@@ -2353,6 +2362,10 @@ export async function performOn(page: Page, loc: Locator, a: Step, vars?: Record
       default: throw new Error(`Unknown element action: ${a.do}`);
     }
   });
+  if (ready) {
+    await waitForState(page, ready, 'visible', SETTLE_MAX_MS);
+    assertAllowed(page.url());
+  }
   return note ? { note } : {};
 }
 
@@ -2631,7 +2644,7 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
   for (let i = 0; i < actions.length; i++) {
     const a = actions[i]!;
     settled = false;
-    recorder.beginAction(page);
+    recorder.beginAction(page, a.readyText !== undefined);
     let acted: Locator | undefined;
     try {
       // A click may have led to a site outside the user's list: stop there, read nothing.
@@ -2646,7 +2659,10 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
       }
       const since = Date.now();
       // An explicit wait right after does the waiting itself.
-      const settleAfter = changesPage(a) && actions[i + 1]?.do !== 'wait';
+      if (a.readyText !== undefined && (a.do !== 'click' || a.settle !== undefined || !a.readyText.trim())) {
+        throw new Error('readyText requires a click, a nonempty result and no settle option.');
+      }
+      const settleAfter = !a.readyText && changesPage(a) && actions[i + 1]?.do !== 'wait';
       if (!needsElement(a)) {
         const v = await performPage(page, a);
         if (settleAfter) {
@@ -2706,6 +2722,7 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
       const popup = opensTab ? page.waitForEvent('popup', { timeout: 5000 }).catch(() => null) : null;
       const activity = stateOf(page).activity;
       const r = await performOn(page, loc, a, undefined, dest);
+      if (a.readyText) settled = true;
       const opened = popup ? await popup : null;
       if (opened) await opened.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
       // Plain fills need no idle window. A field that actually starts loading data is different:
