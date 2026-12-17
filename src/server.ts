@@ -19,6 +19,7 @@ import { endTraceIfIdle, stopVideo, trace, video } from './evidence.js';
 import { exportFlow } from './export.js';
 import { downloadsReport } from './downloads.js';
 import { fillCode, redact, signIn } from './login.js';
+import { confirmCourlyLogin } from './courly-login.js';
 import { mailCode, mailLink } from './mail.js';
 import { recorder } from './recorder.js';
 import { config } from './config.js';
@@ -41,9 +42,9 @@ export { VERSION };
 
 type ToolResult = { content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; isError?: boolean };
 const text = (t: string): ToolResult => ({ content: [{ type: 'text', text: t }] });
-const guard = <A>(fn: (a: A, signal?: AbortSignal) => Promise<string | ActionFailure>) => async (a: A, extra?: { signal: AbortSignal }): Promise<ToolResult> => {
+const guard = <A>(fn: (a: A, signal?: AbortSignal, metadata?: Record<string, unknown>) => Promise<string | ActionFailure>) => async (a: A, extra?: { signal: AbortSignal; _meta?: Record<string, unknown> }): Promise<ToolResult> => {
   const run = async (prefix: string): Promise<ToolResult> => {
-    const reply = await fn(a, extra?.signal);
+    const reply = await fn(a, extra?.signal, extra?._meta);
     return typeof reply === 'string'
       ? text(redact(prefix + reply))
       : { ...text(redact(prefix + reply.failure)), isError: true };
@@ -351,17 +352,21 @@ export function buildServer(): McpServer {
   };
 
   s.registerTool('fl_mail_code', {
-    description: 'Type a verification code sent by e-mail into the form of a tab, when the user\'s mailbox is open in the same browser (Gmail, or Outlook on the web: outlook.cloud.microsoft, outlook.office.com, outlook.live.com). Use it instead of asking the user to copy a code. Rocketwright opens the newest e-mail from the sender received within maxAgeMinutes, reads the code (the 4 to 8 digit number shown on its own, or pattern) and types it: you get its length, the sender, the subject and the time, never the code. Refused when no such e-mail arrived, when the sender\'s organisation is not the form\'s (see site), on payment, bank and crypto sites or e-mails about a payment, and in a tab where you ran JavaScript. A mailbox tab you did not drive is taken for the search only and given back.',
+    description: 'For OpenRouter, set courlyAccount and from notifications@openrouter.ai for a user-approved local McpHub handoff without a webmail tab. Otherwise type a verification code sent by e-mail into the form of a tab, when the user\'s mailbox is open in the same browser (Gmail, or Outlook on the web: outlook.cloud.microsoft, outlook.office.com, outlook.live.com). Use it instead of asking the user to copy a code. Rocketwright opens the newest e-mail from the sender received within maxAgeMinutes, reads the code (the 4 to 8 digit number shown on its own, or pattern) and types it: you get its length, the sender, the subject and the time, never the code. Refused when no such e-mail arrived, when the sender\'s organisation is not the form\'s (see site), on payment, bank and crypto sites or e-mails about a payment, and in a tab where you ran JavaScript. A mailbox tab you did not drive is taken for the search only and given back.',
     inputSchema: {
       tab: z.string().describe('The tab of the form waiting for the code.'),
       field: z.string().optional().describe('Ref (eN) of the code field, when the page shows more than one obvious code box.'),
       ...mailOpts,
+      courlyAccount: z.string().email().optional().describe('OpenRouter only. Exact Courly account email. Requires local approval on this Mac. No site or pattern override.'),
       pattern: z.string().optional().describe('Regular expression for a code that is not 4 to 8 digits; its first capture group (or whole match) is typed.'),
       submit: z.boolean().optional().describe('Press Enter after typing (default true).'),
       ...snapOpts,
     },
-  }, guard(async ({ tab, field, from, maxAgeMinutes, waitSeconds, site, pattern, submit, text: t, max, within }) => {
+  }, guard(async ({ tab, field, from, courlyAccount, maxAgeMinutes, waitSeconds, site, pattern, submit, text: t, max, within }, _signal, metadata) => {
     const page = getTab(tab);
+    if (courlyAccount !== undefined) {
+      return confirmCourlyLogin(page, { tab, from, courlyAccount, site, pattern, field, submit }, metadata);
+    }
     const said = await mailCode(page, { from, maxAgeMinutes, waitSeconds, site, pattern, field, submit },
       (code, item) => fillCode(page, code, { field, submit, item }));
     await domQuiet(page);

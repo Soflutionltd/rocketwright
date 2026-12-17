@@ -604,7 +604,7 @@ async function fillAndSubmit(page: Page, opts: { item?: string; submit?: boolean
  * HTTPS or on this computer, not in a tab the agent ran JavaScript in, only on the form's own site, the user's
  * extension settings asked first, then the value masked everywhere and the page closed to scripts and screenshots.
  */
-export async function fillCode(page: Page, code: string, o: { field?: string; submit?: boolean; item: string }): Promise<{ text: string; submitted: boolean }> {
+export async function fillCode(page: Page, code: string, o: { field?: string; submit?: boolean; item: string; trustedForm?: { origin: string; expires: number } }): Promise<{ text: string; submitted: boolean }> {
   await checkLocalNames(page.frames().map((f) => f.url()));
   const unsafe = fillProblem(page.url());
   if (unsafe) throw new Error(`Refused: ${unsafe}. Rocketwright types codes over HTTPS only, or on this computer.`);
@@ -637,6 +637,11 @@ export async function fillCode(page: Page, code: string, o: { field?: string; su
     if (!decision.totp) throw new Error(`Refused: one-time codes are turned off in the Rocketwright extension settings of ${request.browser}. Nothing was typed.`);
     remember(code, MAIL_CODE_MASK_MS);
     await assertStillOn(target, sites);
+    if (o.trustedForm && (new URL(page.url()).origin !== o.trustedForm.origin || agentRanJs(page)
+        || !(await target.evaluate((el, origin) => location.origin === origin && window.top === window &&
+          (!(el as HTMLInputElement).form || new URL((el as HTMLInputElement).form!.action).origin === origin), o.trustedForm.origin, { timeout: TIMEOUT })) || Date.now() >= o.trustedForm.expires)) {
+      throw new Error('Refused: the original sign-in form changed.');
+    }
     if (split) {
       await target.click({ timeout: TIMEOUT });
       await page.keyboard.type(code, { delay: 40 });
