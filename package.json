@@ -19,6 +19,7 @@
     "extension",
     "README.md",
     "LICENSE",
+    "LICENSE-MIT.txt",
     "bin"
   ],
   "scripts": {
@@ -59,8 +60,8 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "playwright-core": "1.65.2",
-    "tldts": "^7.6.8",
-    "ws": "^8.23.2",
+    "tldts": "^7.6.9",
+    "ws": "^8.23.3",
     "zod": "^4.0.0"
   },
   "devDependencies": {
