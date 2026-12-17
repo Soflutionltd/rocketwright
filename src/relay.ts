@@ -573,7 +573,11 @@ class ExtensionBridge {
     if (this.legacy) return null;
     const tab = [...this.tabsById.values()].find((t) => t.targetInfo.targetId === targetId && t.owner?.client === client);
     if (!tab) return null;
-    const listed = await this.request('listTabs', {}, 5000) as { id?: number; index?: number; windowKey?: string; windowName?: string; name?: string; number?: number }[];
+    // Older extensions ignore positionOf and return the full list.
+    const owner = tab.owner;
+    const listed = await this.request('listTabs', { positionOf: tab.tabId }, 5000) as { id?: number; index?: number; windowKey?: string; windowName?: string; name?: string; number?: number }[];
+    if (this.tabsById.get(tab.tabId) !== tab || tab.owner !== owner || tab.owner?.client !== client
+      || tab.targetInfo.targetId !== targetId) return null;
     const found = Array.isArray(listed) ? listed.find((t) => t.id === tab.tabId) : undefined;
     if (!found || typeof found.index !== 'number') return null;
     return { windowKey: found.windowKey || '', windowName: found.windowName || '', index: found.index, name: found.name || '', ...(found.number ? { number: found.number } : {}) };

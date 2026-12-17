@@ -511,3 +511,29 @@ test('a masked code is still an agent reminder; only a visible CAPTCHA frame tak
     await mcp.call('fl_close', { tab });
   }
 });
+
+test('a known tab position avoids a full browser listing and returns no other tab metadata', async () => {
+  const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+  const url = site.url + '/search?position=1';
+  const opened = await mcp.call('fl_open', { url, browser: 'chromium', text: 0 });
+  const tab = /Tab (t\d+)/.exec(opened)[1];
+  try {
+    const { expected, actual, scans } = await sw.evaluate(async (url) => {
+      const [current] = await chrome.tabs.query({ url });
+      const expected = (await handle('listTabs', {})).find((entry) => entry.id === current.id);
+      const original = chrome.tabs.query;
+      let scans = 0;
+      chrome.tabs.query = (...args) => { ++scans; return original(...args); };
+      try {
+        return { expected, actual: await handle('listTabs', { positionOf: current.id }), scans };
+      } finally { chrome.tabs.query = original; }
+    }, url);
+    assert.equal(scans, 0);
+    const { id, index, name, number, windowKey, windowName } = expected;
+    assert.deepEqual(actual, [{ id, index, name, number, windowKey, windowName }]);
+    await mcp.call('fl_release', { tab });
+    assert.deepEqual(await sw.evaluate((id) => handle('listTabs', { positionOf: id }), id), []);
+  } finally {
+    await ctx.pages().find((page) => page.url() === url)?.close();
+  }
+});

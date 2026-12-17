@@ -833,6 +833,26 @@ async function handle(method, p) {
         const offer = await currentOffer();
         return offer ? [{ id: offer.tabId, offered: true, offeredAt: offer.at }] : [];
       }
+      // An owned tab's position needs neither the rest of the profile nor any page URLs.
+      if (Number.isSafeInteger(p?.positionOf)) {
+        const id = p.positionOf;
+        if (!attached.has(id)) return [];
+        const [stored, tab] = await Promise.all([
+          chrome.storage.session.get(['windowNames', 'tabNames', 'tabNumbers']),
+          chrome.tabs.get(id).catch(() => null),
+        ]);
+        if (!tab || !attached.has(id)) return [];
+        let win = stored.windowNames?.[tab.windowId];
+        let named = stored.tabNames?.[id];
+        // Use the serialized naming queues only for a new window or a changed site.
+        if (!win?.key) win = (await windowNames()).find((w) => w.id === tab.windowId);
+        if (!named || (!named.manual && named.base !== (pageLabel(tab.url) || 'New tab'))) {
+          named = (await tabNames())[id];
+        }
+        if (!win || !named || !attached.has(id)) return [];
+        return [{ id, index: tab.index + 1, windowKey: win.key, windowName: win.name,
+          name: named.name, number: stored.tabNumbers?.[id] || 0 }];
+      }
       // Site and title only (no path, no query string): enough to find the window where an account is open.
       const all = await chrome.tabs.query({});
       const named = new Map((await windowNames()).map((w) => [w.id, w]));
