@@ -17,7 +17,7 @@ const run = (cmd, cwd = root) => execSync(cmd, { cwd, stdio: 'inherit' });
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
-for (const f of ['dist', 'bin', 'README.md', 'LICENSE', 'vendor']) {
+for (const f of ['dist', 'bin', 'extension', 'README.md', 'LICENSE', 'LICENSE-MIT.txt', 'vendor']) {
   if (existsSync(join(root, f))) cpSync(join(root, f), join(out, f), { recursive: true });
 }
 if (existsSync(join(root, '.mcp/icon.png'))) {
@@ -29,7 +29,8 @@ writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\
 writeFileSync(join(out, 'package.json'), JSON.stringify({
   name: pkg.name, version, type: pkg.type || 'commonjs', private: true, dependencies: pkg.dependencies || {},
 }, null, 2));
-run('npm install --omit=dev --install-links --no-audit --no-fund --ignore-scripts=false', out);
+copyFileSync(join(root, 'package-lock.json'), join(out, 'package-lock.json'));
+run('npm ci --omit=dev --omit=optional --no-audit --no-fund --ignore-scripts', out);
 
 // One bundle for every platform: ripgrep binaries for all of them, picked at runtime.
 const rgScript = join(root, 'scripts/download-all-ripgrep.cjs');
