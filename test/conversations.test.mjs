@@ -1,4 +1,5 @@
 // One Rocketwright process serving several conversations (behind a hub): each sees and drives its own tabs only.
+import { createServer } from 'node:http';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startFixture } from './fixture.mjs';
@@ -130,4 +131,78 @@ test('fl_tabs says who shares the tabs: a conversation its hub names, a project,
   assert.match(whoShares(conversationFrom({ [SESSION]: { id: 'who-1', client: 'claude-code' } })), /^You: the conversation "Claude Code", named by its hub\. Other conversations do not see your tabs\.$/);
   assert.match(whoShares(conversationFrom({ [ROOTS]: [{ uri: 'file:///tmp/who-project' }] })), /^You: every conversation of the project "who-project".*share these tabs\.$/);
   assert.match(whoShares(conversationFrom(undefined)), /^You: every agent connected to this Rocketwright process.*share these tabs\.$/);
+});
+
+test('finishing a tab or changing task closes only completed work in that conversation', async () => {
+  const agent = from('finish', 'codex');
+  const other = from('parallel', 'claude-code');
+  const open = async (task, meta = agent, path = '/search') => tabOf(await mcp.call('fl_open', {
+    url: site.url + path, task, text: 0,
+  }, meta));
+  const first = await open('Report');
+  const second = await open('Report');
+  const prompt = await open('Report', agent, '/code');
+  const parallel = await open('Report', other);
+  await assert.rejects(mcp.call('fl_finish', { tab: parallel }, agent), /belongs to another conversation/);
+  assert.match(await mcp.call('fl_finish', { tab: first }, agent), /closed/);
+  await assert.rejects(mcp.call('fl_finish', { tab: first }, agent), /no longer driven/);
+  assert.match(await mcp.call('fl_snapshot', { tab: second }, agent), /Search/);
+  const next = await open('Review');
+  await assert.rejects(mcp.call('fl_snapshot', { tab: second }, agent), /not found/);
+  assert.match(await mcp.call('fl_snapshot', { tab: prompt }, agent), /Verification code/);
+  const done = await mcp.call('fl_finish', { tab: 'all' }, agent);
+  assert.ok(done.includes('Tab ' + next + ' closed.'), done);
+  assert.ok(done.includes('Tab ' + prompt + ' kept: waiting for the user'), done);
+  assert.match(await mcp.call('fl_snapshot', { tab: parallel }, other), /Search/);
+  await mcp.call('fl_close', { tab: prompt }, agent);
+  await mcp.call('fl_close', { tab: parallel }, other);
+});
+
+test('direct MCP clients finish popups and never sweep an ambiguous project', async () => {
+  const { call, client } = await connect();
+  try {
+    assert.match(client.getInstructions(), /fl_finish/);
+    const opened = await call('fl_open', {
+      url: site.url + '/opener', actions: [{ do: 'click', selector: '#link' }], snapshot: false,
+    });
+    const child = /New tab (t\d+)/.exec(opened)[1];
+    const done = await call('fl_finish', { tab: 'all' });
+    for (const id of [tabOf(opened), child]) assert.ok(done.includes('Tab ' + id + ' closed.'), done);
+    assert.equal(await call('fl_tabs'), 'No tabs.');
+    const project = from(null, null, '/projects/Shared');
+    const tab = tabOf(await call('fl_open', { url: site.url + '/search', task: 'First' }, project));
+    const another = tabOf(await call('fl_open', { url: site.url + '/search', task: 'Second' }, project));
+    await assert.rejects(call('fl_finish', { tab: 'all' }, project), /Shared project identity/);
+    for (const id of [tab, another]) assert.match(await call('fl_finish', { tab: id }, project), /closed/);
+  } finally {
+    await client.close();
+  }
+});
+
+test('finishing during a streaming download preserves the transfer and can be retried after completion', async () => {
+  const agent = from('stream', 'client');
+  let started;
+  const incoming = new Promise((resolve) => { started = resolve; });
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-disposition': 'attachment; filename="transfer.bin"', 'content-type': 'application/octet-stream' });
+    res.write('part 1');
+    started(res);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const file = 'http://127.0.0.1:' + server.address().port + '/transfer';
+  try {
+    const tab = tabOf(await mcp.call('fl_open', { url: site.url + '/dl?to=' + file }, agent));
+    const downloading = mcp.call('fl_act', { tab, actions: [{ do: 'download', selector: '#get' }], snapshot: false }, agent);
+    const response = await Promise.race([incoming, downloading.then(() => assert.fail('download ended early'))]);
+    try {
+      assert.match(await mcp.call('fl_finish', { tab }, agent), /another operation is running/);
+    } finally {
+      response.end('part 2');
+    }
+    assert.match(await downloading, /transfer\.bin/);
+    assert.match(await mcp.call('fl_finish', { tab }, agent), /closed/);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
 });

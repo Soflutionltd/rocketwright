@@ -18,7 +18,7 @@ import { urlMatches, type MatchMode } from './relay-protocol.js';
 import { describeScript, dialogOverrideScript, domAgeScript, domWatchScript, fetchScript, type TargetDescriptor } from './page-scripts.js';
 import { dropSnapshotIndex, readFrame } from './snapshot-index.js';
 import { recorder } from './recorder.js';
-import { conversationById, conversationLine, currentConversation, LOCAL, runAs, type Conversation } from './conversation.js';
+import { conversationById, conversationLine, currentConversation, LOCAL } from './conversation.js';
 import type { DesktopStep } from './desktop.js';
 import { holdsState } from './hub.js';
 import { BOOK_KEEP_MS, bookable, readBook, writeBook, type BookedTab } from './tab-book.js';
@@ -139,6 +139,7 @@ interface PageState {
   /** Dedicated browser: a download step waits for the next download itself; the others are saved as they come. */
   downloadWanted?: boolean;
   unaskedDownloads?: Promise<string>[];
+  pendingSaves?: number;
   /** User browser: downloads a download step took, not to be told again as started by the page. */
   takenDownloads?: Set<number>;
   /** fl_login is filling this tab, or filled a password or code in its current document. */
@@ -146,6 +147,10 @@ interface PageState {
   secretFilled?: boolean;
   /** Rocketwright opened this tab itself (not a tab of the user it took over): closing it takes nothing from the user. */
   openedByAgent?: boolean;
+  /** Automatic navigation must not overwrite an unfinished page left by the last task. */
+  reserved?: boolean;
+  /** The opener can be released before its popup is finished. */
+  openerId?: string;
   /** Tabs this page opened (a link with target=_blank, window.open), driven since, not told to the agent yet. */
   popups?: string[];
   /** Requests of the page still waiting for an answer, and when the last one started or ended (wait network). */
@@ -310,6 +315,7 @@ function register(page: Page, where: Driven, owner = currentConversation().id, w
   if (!where.viaExtension) page.on('download', (dl) => {
     const s = stateOf(page);
     if (s.downloadWanted) return;
+    s.pendingSaves = (s.pendingSaves ?? 0) + 1;
     (s.unaskedDownloads ??= []).push((async () => {
       const source = dl.url().replace(/^blob:/, '');
       const away = source.startsWith('data:') ? null : domainProblem(source);
@@ -319,7 +325,8 @@ function register(page: Page, where: Driven, owner = currentConversation().id, w
       await dl.saveAs(path);
       const { size } = await stat(path);
       return `downloaded by the page (no download step): ${savedWords({ path, size, mime: mimeOf(path) })}`;
-    })().catch((e) => `a download started by the page failed: ${(e as Error).message.split('\n')[0]}`));
+    })().catch((e) => `a download started by the page failed: ${(e as Error).message.split('\n')[0]}`)
+      .finally(() => { if (s.pendingSaves) s.pendingSaves--; }));
   });
   page.on('request', (r) => recorder.onRequest(r));
   const net = (d: number) => { const s = stateOf(page); s.inflight = Math.max(0, (s.inflight || 0) + d); s.netAt = Date.now(); };
@@ -347,7 +354,10 @@ function register(page: Page, where: Driven, owner = currentConversation().id, w
     if (popup.isClosed() || idOf(popup)) return;
     // Outside any call: the tab belongs to the conversation of the page that opened it.
     const child = register(popup, where, stateOf(page).owner ?? owner);
-    stateOf(popup).openedByAgent = true;
+    // Even on this opener, a manual click can race an agent click that the site cancelled.
+    // Only the dedicated browser guarantees that the user did not open the popup.
+    stateOf(popup).openedByAgent = !where.viaExtension;
+    if (where.viaExtension) stateOf(popup).openerId = stateOf(page).targetId;
     (stateOf(page).popups ??= []).push(child);
   });
   return id;
@@ -515,7 +525,7 @@ export function takeReusedFrom(id: string): string | undefined {
 /** The tab of this conversation showing this site in this browser, if any. */
 function ownTabOn(where: Driven, site: string): { id: string; page: Page } | null {
   for (const [id, page] of tabs) {
-    if (!page.isClosed() && mine(page) && stateOf(page).browser === where.name && siteOf(page.url()) === site) return { id, page };
+    if (!page.isClosed() && mine(page) && !stateOf(page).reserved && stateOf(page).browser === where.name && siteOf(page.url()) === site) return { id, page };
   }
   return null;
 }
@@ -587,6 +597,8 @@ export async function tabWhere(id: string): Promise<string> {
  * the tab is and what did not work, read back from the browser, never what was only asked.
  */
 export async function showPage(page: Page): Promise<string> {
+  // An explicit handoff belongs to the user from now on, including after a server restart.
+  stateOf(page).openedByAgent = false;
   const shown = await presentPage(page);
   const state = stateOf(page);
   if (state.shownFor) {
@@ -1057,12 +1069,13 @@ async function takeFromQuiet(where: Driven, tabId: number): Promise<string | nul
   const s = stateOf(page);
   const who = conversationById(s.owner ?? LOCAL.id);
   const quietMs = Date.now() - (who?.lastCall ?? 0);
-  if (quietMs < config.orphanMs) {
+  if (quietMs < config.orphanMs || who?.finishing || who?.activeCalls) {
     throw new Error(`Tab #${tabId} is driven by another conversation${who?.label ? ` (${conversationLine(who)})` : ''}, at work ${Math.round(quietMs / 1000)} s ago: it keeps the tab. ` +
       `It can be taken over once that conversation releases it (fl_release) or has been quiet for ${config.orphanMs >= 60000 ? `${Math.round(config.orphanMs / 60000)} min` : `${Math.round(config.orphanMs / 1000)} s`}.`);
   }
   assertAllowed(page.url());
   s.owner = currentConversation().id;
+  s.openedByAgent = false;
   announce(page);
   return id;
 }
@@ -1377,7 +1390,7 @@ async function takeOver(where: Driven, match: string, mode: MatchMode = 'contain
  * Stops driving a tab of the user's browser without closing it: the user keeps it, another conversation may
  * take it over, and the browser's debugging bar goes away once no tab is driven.
  */
-export async function releaseTab(id: string) {
+export async function releaseTab(id: string, exactTarget = false) {
   const page = getTab(id);
   const where = await getDriven(stateOf(page).browser);
   if (!where.viaExtension || !where.browser) throw new Error(`Tab ${id} is in the dedicated browser: close it with fl_close.`);
@@ -1385,7 +1398,9 @@ export async function releaseTab(id: string) {
   try {
     // A command of the relay only, outside the CDP protocol types: it finds the tab by its address now.
     const send = cdp.send.bind(cdp) as (method: string, params: Record<string, unknown>) => Promise<unknown>;
-    await send('Rocketwright.releaseTarget', { url: page.url(), targetId: stateOf(page).targetId });
+    const targetId = stateOf(page).targetId;
+    if (exactTarget && (!targetId || tabs.get(id) !== page || !mine(page))) throw new Error('Cannot verify tab ownership.');
+    await send('Rocketwright.releaseTarget', { url: page.url(), targetId, exactTarget });
   } finally {
     await cdp.detach().catch(() => {});
   }
@@ -1416,10 +1431,10 @@ export async function openOrigins(browserName: string): Promise<string[]> {
 }
 
 /** Stops driving a tab without closing it: released in a user browser, simply forgotten in the dedicated one. */
-export async function letGo(id: string) {
+export async function letGo(id: string, exactTarget = false) {
   const page = tabs.get(id);
   if (!page || page.isClosed() || !mine(page)) return;
-  if (stateOf(page).viaExtension) await releaseTab(id);
+  if (stateOf(page).viaExtension) await releaseTab(id, exactTarget);
   else forgetTab(id);
 }
 
@@ -1431,17 +1446,75 @@ function forgetTab(id: string) {
   bookTabs();
 }
 
-/**
- * A conversation has ended (its hub says so): its tabs are let go now, as when they are replaced. Those Rocketwright
- * opened are closed, those of the user are given back, and no one waits config.orphanMs to take them over.
- */
-export async function endConversation(conversation: Conversation): Promise<void> {
-  await runAs(conversation, async () => {
-    for (const [id, page] of [...tabs]) {
-      if (page.isClosed() || !mine(page)) continue;
-      await retireTab(id).catch((e) => console.error(`rocketwright: tab ${id} of an ended conversation was not let go: ${(e as Error).message}`));
-    }
-  });
+/** Only live handles. Finishing work must never reclaim a tab by URL or retry a lost command. */
+export function workTabs(id?: string): [string, Page][] {
+  if (id !== undefined) {
+    const page = tabs.get(id);
+    if (!page || page.isClosed()) throw new Error(`Cannot finish ${id}: no longer driven.`);
+    assertMine(id, page);
+    return [[id, page]];
+  }
+  return [...tabs].filter(([, page]) => !page.isClosed() && mine(page));
+}
+
+function busy(page: Page): boolean {
+  const s = stateOf(page);
+  return !!(s.loginRunning || s.downloadWanted || s.pendingSaves || s.awaited?.size ||
+    (s.targetId && getRelayClient()?.takenFiles(s.targetId, 0).some((file) => !file.saved && !file.error)));
+}
+
+/** Match a popup only when both the engine and the relay see one unmatched child of this opener. */
+async function identifyPopup(page: Page) {
+  const { browser, openerId } = stateOf(page);
+  if (!openerId) return;
+  const where = await getDriven(browser);
+  if (!where.viaExtension || !where.browser) return;
+  const session = await where.browser.newBrowserCDPSession();
+  try {
+    const { targetInfos } = await session.send('Target.getTargets');
+    const live = [...tabs.values()].filter((p) => !p.isClosed() && stateOf(p).browser === browser);
+    const unknown = live.filter((p) => stateOf(p).openerId === openerId && !stateOf(p).targetId);
+    if (unknown.length !== 1 || unknown[0] !== page) return;
+    const known = new Set(live.map((p) => stateOf(p).targetId));
+    const candidates = targetInfos.filter((t) => t.type === 'page' && t.openerId === openerId && !known.has(t.targetId));
+    if (candidates.length === 1) setWindow(page, candidates[0]);
+  } finally {
+    await session.detach().catch(() => {});
+  }
+}
+
+/** Recheck the page after async probes, including a navigation that started and ended during a check. */
+export async function finishPage(id: string, page: Page, prepare: () => Promise<void>): Promise<string> {
+  const state = stateOf(page);
+  state.reserved = true;
+  const url = page.url();
+  const activity = state.activity;
+  const changed = () => tabs.get(id) !== page || page.isClosed() || !mine(page) || page.url() !== url || state.activity !== activity;
+  if (changed() || busy(page) || recorder.active) return 'kept: work in progress';
+  if (state.viaExtension && !state.targetId) {
+    await identifyPopup(page);
+    if (!state.targetId) return 'kept: missing browser target';
+  }
+  if (state.openedByAgent) {
+    const step = await humanStepIn(page).catch(() => undefined);
+    if (step !== null) return step ? 'kept: waiting for the user' : 'kept: could not verify the page';
+  }
+  if (changed() || busy(page)) return 'kept: page changed';
+  await prepare();
+  if (changed() || busy(page)) return 'kept: page changed';
+  if (!state.openedByAgent) {
+    await letGo(id, true);
+    return 'released: still open';
+  }
+  if (!state.viaExtension) {
+    await page.close();
+    return 'closed';
+  }
+  const reply = await getRelayClient()?.request('finishTab', { key: state.browser, targetId: state.targetId, url }, 6000);
+  if (reply?.preserve === true) state.openedByAgent = false;
+  if (reply?.closed !== true) return `kept: ${reply?.kept ?? 'browser did not confirm closure'}`;
+  if (tabs.get(id) === page) forgetTab(id);
+  return 'closed';
 }
 
 /**

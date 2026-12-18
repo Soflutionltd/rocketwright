@@ -17,7 +17,8 @@ import { installNativeHost } from './pairing.js';
 import { runRelayDaemon } from './relay.js';
 import { separateProfile } from './separate.js';
 import { relayClient } from './relay-client.js';
-import { buildServer, VERSION } from './server.js';
+import { buildServer, endConversation, VERSION } from './server.js';
+import { LOCAL } from './conversation.js';
 import { attachUpdateNotice, startUpdateCheck } from './update-notice.js';
 
 const args = process.argv.slice(2);
@@ -173,7 +174,11 @@ if (flag('http')) {
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (id) => { sessions.set(id, t); },
         });
-        t.onclose = () => { if (t.sessionId) sessions.delete(t.sessionId); };
+        t.onclose = () => {
+          if (!t.sessionId) return;
+          sessions.delete(t.sessionId);
+          void endConversation(`http:${t.sessionId}`);
+        };
         await buildServer().connect(t);
         transport = t;
       }
@@ -189,6 +194,9 @@ if (flag('http')) {
   startUpdateCheck('rocketwright', VERSION, 'https://github.com/Soflutionltd/rocketwright');
   await buildServer().connect(attachUpdateNotice(new StdioServerTransport()));
   // An attached browser keeps the event loop alive: leave when the client goes away, or the process lingers.
-  process.stdin.on('end', stop);
-  process.stdin.on('close', stop);
+  // A hub owns its named sessions across process restarts. Only the direct stdio client ends with stdin.
+  let stopping: Promise<void> | undefined;
+  const disconnected = () => { stopping ??= endConversation(LOCAL.id).then(stop); };
+  process.stdin.on('end', disconnected);
+  process.stdin.on('close', disconnected);
 }

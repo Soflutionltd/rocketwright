@@ -555,7 +555,8 @@ class ExtensionBridge {
     if (method === 'Target.attachedToTarget' && params?.sessionId) this.childSessions.set(params.sessionId, tabId);
     if (method === 'Target.detachedFromTarget' && params?.sessionId) this.childSessions.delete(params.sessionId);
     if (method === 'Target.targetInfoChanged' && !childSession && params?.targetInfo?.targetId === tab.targetInfo.targetId) {
-      tab.targetInfo = params.targetInfo;
+      // Some target updates omit the opener originally supplied by the extension.
+      tab.targetInfo = { openerId: tab.targetInfo.openerId, ...params.targetInfo };
     }
     const event = { method, params, sessionId: childSession || tab.sessionId };
     // chrome.debugger answers commands asynchronously, so the execution contexts Runtime.enable reports can
@@ -597,6 +598,13 @@ class ExtensionBridge {
       if (/Unknown method showTab/.test((e as Error).message)) throw new Error(`${this.key}: its Rocketwright extension is too old to show a tab, reload it to update it.`);
       throw e;
     }
+  }
+
+  /** Unlike explicit close, automatic cleanup never accepts a disconnected or loosely matched target. */
+  async finishTab(client: ClientConn, targetId: string, url: string) {
+    const tab = [...this.tabsById.values()].find((t) => t.targetInfo.targetId === targetId && t.owner?.client === client);
+    if (!tab || this.legacy) return { kept: 'ownership could not be verified' };
+    return this.request('finishTab', { tabId: tab.tabId, targetId, url }, 5000);
   }
 
   /**
@@ -1120,6 +1128,8 @@ export class ExtensionRelay {
         return this.bridgeFor(p.key).where(client, String(p.targetId || ''));
       case 'show':
         return this.bridgeFor(p.key).show(client, String(p.targetId || ''));
+      case 'finishTab':
+        return this.bridgeFor(p.key).finishTab(client, String(p.targetId || ''), String(p.url || ''));
       case 'closeLost':
         return this.bridgeFor(p.key).closeLost(client, String(p.targetId || ''));
       case 'reclaim':

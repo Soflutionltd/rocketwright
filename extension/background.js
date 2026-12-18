@@ -778,6 +778,22 @@ async function handle(method, p) {
       if (!p.sessionId && p.method === 'Fetch.enable') pageFetch.add(p.tabId);
       if (!p.sessionId && p.method === 'Fetch.disable') { pageFetch.delete(p.tabId); takeFiles(p.tabId); }
       return chrome.debugger.sendCommand(p.sessionId ? { tabId: p.tabId, sessionId: p.sessionId } : { tabId: p.tabId }, p.method, p.params);
+    case 'finishTab': {
+      // Automatic cleanup must never follow a URL to a different tab or take a page back from the user.
+      if (!attached.has(p.tabId)) return { kept: 'no longer attached' };
+      // Chrome does not expose a source tab for every download. Leave the tab alone when uncertain.
+      if ((await chrome.downloads.search({ state: 'in_progress', limit: 1 })).length) {
+        return { kept: 'download in progress' };
+      }
+      const target = await targetInfoFor(p.tabId);
+      const tab = await chrome.tabs.get(p.tabId);
+      if (!attached.has(tab.id) || target.targetId !== p.targetId || tab.pendingUrl || tab.url !== p.url) {
+        return { kept: 'target changed' };
+      }
+      if (tab.active || tab.pinned || tab.audible) return { kept: 'active, pinned or playing audio', preserve: true };
+      await chrome.tabs.remove(tab.id);
+      return { closed: true };
+    }
     case 'closeTab':
       await chrome.tabs.remove(p.tabId).catch(() => {});
       if (attached.delete(p.tabId)) await saveAttached();

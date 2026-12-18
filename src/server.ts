@@ -3,7 +3,7 @@ import './legacy.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, idOf, bookTabs, explainCutOff, recoverTab, resumeMine, closeOpenTabById, endConversation, adoptTab, adoptOfferedTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type ActionFailure, type Step } from './engine.js';
+import { act, idOf, bookTabs, explainCutOff, recoverTab, resumeMine, closeOpenTabById, workTabs, finishPage, letGo, adoptTab, adoptOfferedTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type ActionFailure, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { AGENT, getDriven, TEST } from './browser.js';
 import { evaluateInExtension } from './test-browser.js';
@@ -156,6 +156,7 @@ export const EXTENSION_URL = EXTENSION_STORE_URL;
 export const SERVER_INSTRUCTIONS = [
   'Rocketwright drives a dedicated browser ("agent") or the user\'s own browsers through the Rocketwright extension.',
   'Browser work goes through Rocketwright only: never drive a browser with a shell command (open, osascript, playwright or puppeteer, a script connecting over CDP or to port 9222), with another browser tool (Claude in Chrome, a built-in browser for a page the user is signed in to) or by clicking on the screen (computer use). Use fl_open to open a page, fl_act to act on it, fl_show to put it in front of the user.',
+  'Always finish each tab as soon as its work is complete: call fl_finish {tab} before replying, or fl_finish {tab:"all"} at the end of the task. This closes only your work tabs and releases borrowed tabs. Use fl_release to deliberately leave a result open. Never force-close a tab that fl_finish kept.',
   'For several independent public pages, fl_parallel reads up to 20 URLs without any signed-in session. When the first steps are known, include actions in fl_open and optionally extract the final result there. Use snapshot:false when you need only the action results, close:true only for a disposable dedicated tab.',
   'For a known new confirmation, use readyText on the click. Otherwise put an explicit wait for a new result in the same fl_act when possible. With no signal, let fl_act settle automatically. Never add fixed pauses or replay a submission. For a known row or dialog, request within and text:0 when only controls matter.',
   'Before the first browser task of a conversation, call fl_extension to see which user browsers are connected and which profiles are installed but not open.',
@@ -179,12 +180,64 @@ const windowLine = async (id: string) => {
   return where ? `Where: ${where}\n` : '';
 };
 
+type FinishReason = 'finish' | 'switch' | 'disconnect';
+
+async function finishOwnedTabs(tab: string, reason: FinishReason): Promise<string> {
+  const lines: string[] = [];
+  for (const [id, page] of workTabs(tab === 'all' ? undefined : tab)) {
+    try {
+      const state = await finishPage(id, page, async () => {
+        const saved = await stopVideo(page);
+        if (saved) lines.push(saved);
+        await clearMocks(page);
+        await resetEmulation(page);
+      });
+      lines.push(`Tab ${id} ${state}.`);
+      const trace = await endTraceIfIdle(page.context(), drivenIn(page.context()));
+      if (trace) lines.push(trace);
+    } catch (error) {
+      const message = redact((error as Error).message.split('\n')[0] ?? 'unknown error');
+      if (reason === 'disconnect') console.error(`rocketwright: could not finish ${id}: ${message}`);
+      else lines.push(`Tab ${id} cleanup not confirmed: ${message}`);
+    } finally {
+      // Even if a previous extension cannot close safely, return the exact surviving tab to the user.
+      if (reason === 'disconnect' && idOf(page) === id) {
+        await letGo(id, true).catch((error: Error) => console.error(`rocketwright: could not release ${id}: ${redact(error.message)}`));
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
+async function finishWork(tab: string, reason: FinishReason): Promise<string> {
+  const caller = currentConversation();
+  if (tab === 'all' && caller.id.startsWith('folder:')) throw new Error('Shared project identity: finish one tab by its handle.');
+  if ((caller.activeCalls ?? 0) > 1) return 'Tabs kept: another operation is running. Call fl_finish again when it completes.';
+  caller.finishing = finishOwnedTabs(tab, reason);
+  try {
+    return await caller.finishing;
+  } finally {
+    caller.finishing = undefined;
+  }
+}
+
+/** A disconnect can arrive while a tool is still handling a download or a user prompt. */
+export async function endConversation(id: string) {
+  const caller = conversationById(id);
+  if (!caller || caller.drained) return;
+  if (caller.activeCalls) await new Promise<void>((resolve) => { caller.drained = resolve; });
+  try {
+    await runAs(caller, () => finishWork('all', 'disconnect'));
+  } finally {
+    forgetConversation(id);
+  }
+}
+
 export function buildServer(): McpServer {
   const s = new McpServer({ name: 'rocketwright', version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
   // Behind a hub: told when a conversation has ended, its tabs are let go at once (see hub.ts).
   attachHub(s, (sessionId) => {
-    const ended = conversationById(`session:${sessionId}`);
-    if (ended) void endConversation(ended).finally(() => forgetConversation(ended.id));
+    void endConversation(`session:${sessionId}`);
   });
   // Behind a hub: its guardrails follow the modes the user sets in the extension's settings (see guardrail-sync.ts).
   watchGuardrails();
@@ -197,7 +250,15 @@ export function buildServer(): McpServer {
       // A hub names the conversation itself: the connected client is then the hub, and is asked nothing (a hub may
       // take a roots/list request for a server that depends on the project, and start one process per project).
       const byHub = !!extra?._meta && (SESSION_META in extra._meta || ROOTS_META in extra._meta);
-      return runAs(conversationFrom(extra?._meta, extra?.sessionId, byHub ? {} : await (self ??= identity())), () => withHandoff(extra?._meta, () => handler(...a)));
+      const caller = conversationFrom(extra?._meta, extra?.sessionId, byHub ? {} : await (self ??= identity()));
+      while (caller.finishing) await caller.finishing.catch(() => {});
+      caller.activeCalls = (caller.activeCalls ?? 0) + 1;
+      try {
+        return await runAs(caller, () => withHandoff(extra?._meta, () => handler(...a)));
+      } finally {
+        caller.activeCalls--;
+        if (!caller.activeCalls) caller.drained?.();
+      }
     });
   // Who the connected client is, asked once, by the protocol alone: its name, and its project folders when it
   // offers them (a client that says it does and never answers is not waited for).
@@ -210,14 +271,14 @@ export function buildServer(): McpServer {
   };
 
   s.registerTool('fl_open', {
-    description: 'Open a URL in a new tab (logged-in sessions kept). In a user browser, the tab opens behind the one the user is on, so they keep working: they go to it when they want to follow. By default in the dedicated browser; set browser to drive one of the user\'s own browsers instead: a name from fl_extension ("brave-soflution"), the browser profile\'s name ("Soflution"), or a brand ("brave"). A profile of this computer that is not open is opened by itself in the background, with the Rocketwright extension loaded (launch:false prevents it); one that is open but whose extension does not connect is never restarted: the call fails and says why (extension off, site access "On click", extension folder moved). In a user browser, a tab already showing this address, or any tab of the same site, is taken over and brought to the address instead of opening another one. newTab is refused while the site is already open there, unless evenIfSiteOpen is set. newWindow opens a new window only when this conversation has none yet and the site is not open in a window: otherwise the tab goes to that window, and the answer says so. window picks one of its open windows by id ("W1", from fl_tabs all:true): a choice of yours, so the tab opens there even when the site is open elsewhere. The answer says where the tab is: browser, window number and name, and the tab\'s place in the window counted from the left. Returns a compact snapshot whose [eN] refs can be used directly in fl_act.',
+    description: 'Call fl_finish {tab} when done. Open a URL in a new tab (logged-in sessions kept). In a user browser, the tab opens behind the one the user is on, so they keep working: they go to it when they want to follow. By default in the dedicated browser; set browser to drive one of the user\'s own browsers instead: a name from fl_extension ("brave-soflution"), the browser profile\'s name ("Soflution"), or a brand ("brave"). A profile of this computer that is not open is opened by itself in the background, with the Rocketwright extension loaded (launch:false prevents it); one that is open but whose extension does not connect is never restarted: the call fails and says why (extension off, site access "On click", extension folder moved). In a user browser, a tab already showing this address, or any tab of the same site, is taken over and brought to the address instead of opening another one. newTab is refused while the site is already open there, unless evenIfSiteOpen is set. newWindow opens a new window only when this conversation has none yet and the site is not open in a window: otherwise the tab goes to that window, and the answer says so. window picks one of its open windows by id ("W1", from fl_tabs all:true): a choice of yours, so the tab opens there even when the site is open elsewhere. The answer says where the tab is: browser, window number and name, and the tab\'s place in the window counted from the left. Returns a compact snapshot whose [eN] refs can be used directly in fl_act.',
     inputSchema: {
       url: z.string(), browser: browserOpt,
       window: z.union([z.number().int(), z.string().min(1).max(40)]).optional().describe('User browser only: the window to work in, by its id ("W1": the window\'s number, kept while it is open; fl_tabs all:true lists them, the extension popup shows it) or its name ("Github"). Once named, this conversation stays in that window: its next tabs open there without saying it again.'),
       newWindow: z.boolean().optional().describe('User browser only: open the tab in a new window, which becomes this conversation\'s window. When this conversation already has a window, or the site is open in one, that window is used instead (the answer says so); when a shared window is configured, evenIfSiteOpen only allows another tab.'),
       newTab: z.boolean().optional().describe('User browser only: open a new tab instead of taking over one. Refused while the site is already open in that browser (see evenIfSiteOpen).'),
       evenIfSiteOpen: z.boolean().optional().describe('User browser only: allow one more tab of a site already open there. Only when two pages of that site have to stay open together, or when the user asked for another tab.'),
-      task: z.string().max(60).optional().describe('What this conversation is doing, in a few words of the user\'s language ("Connexion Entra", "Facture Cloudflare"). Give it with your first fl_open, and again when the task changes: the user sees it in the extension popup, next to the tabs you drive, and tells conversations apart by it.'),
+      task: z.string().max(60).optional().describe('What this conversation is doing, in a few words of the user\'s language ("Connexion Entra", "Facture Cloudflare"). Keep the same name throughout a task. Changing the name finishes the previous task and cleans up its tabs: the user sees it in the extension popup, next to the tabs you drive, and tells conversations apart by it.'),
       launch: z.boolean().optional().describe('User browser only. Default true: the browser profile named in browser is opened in the background when it is not open, with the Rocketwright extension of this installation loaded. false: never open it, fail instead.'),
       show: showOpt,
       actions: z.array(actionSchema).min(1).optional().describe('Run these fl_act steps before the first snapshot. Target by selector, role or text.'),
@@ -232,14 +293,23 @@ export function buildServer(): McpServer {
     if (close && (config.mode === 'extension' || (browser?.trim().toLowerCase() || AGENT) !== AGENT || window !== undefined || newWindow || show)) {
       throw new Error('close:true requires a new dedicated browser tab (browser:"agent"), without window, newWindow or show.');
     }
-    if (task && nameTask(task)) announceMine();
-    const id = await openTab(url, close ? AGENT : browser, { window, newWindow, evenIfSiteOpen, launch, extensions, serve }, !newTab && !close);
+    const caller = currentConversation();
+    const previous = caller.task;
+    const changedTask = task && nameTask(task);
+    const fresh = !!(changedTask && previous && !caller.id.startsWith('folder:'));
+    let finished = '';
+    if (changedTask) {
+      if (fresh) finished = await finishWork('all', 'switch');
+      announceMine();
+    }
+    // A previous task's result or verification can be on the very site the new task needs.
+    const id = await openTab(url, close ? AGENT : browser, { window, newWindow, evenIfSiteOpen: fresh || evenIfSiteOpen, launch, extensions, serve }, !newTab && !close && !fresh);
     try {
       const from = takeReusedFrom(id);
       const reused = from ? `Tab ${id} was already yours, on ${from}: it went to this address, so that page and its refs are gone. For a second tab of the site, pass evenIfSiteOpen:true.\n` : '';
       const note = takeOpenNote(id);
       const shown = show ? `${await showPage(getTab(id))}\n` : '';
-      const header = `Tab ${id} [${tabBrowser(id)}]${close ? ' (closed)' : ''}\n${await windowLine(id)}${shown}${note ? `${note}\n` : ''}${reused}`;
+      const header = `Tab ${id} [${tabBrowser(id)}]${close ? ' (closed)' : ''}\n${finished ? finished + '\n' : ''}${await windowLine(id)}${shown}${note ? `${note}\n` : ''}${reused}`;
       const steps: Action[] = [...(actions ?? [])];
       if (extract !== undefined) steps.push({ do: 'eval', ...(typeof extract === 'string' ? { js: extract } : extract) });
       const page = getTab(id);
@@ -656,6 +726,11 @@ export function buildServer(): McpServer {
     const cleared = done && verified && idOf(page) === tab;
     return `${shown}\n${cleared ? `Done: ${before.what} is no longer on the page.` : 'Verification not confirmed. Check this tab again with fl_snapshot before continuing.'}\n${now}`;
   }));
+
+  s.registerTool('fl_finish', {
+    description: 'Finish work on a tab immediately, or all your tabs when the task is done. Close only disposable tabs you created. Return borrowed or shown tabs without closing them. Keep pending work and human checks open.',
+    inputSchema: { tab: z.string().regex(/^(?:t[0-9]+|all)$/).describe('A driven tab like t3, or "all" at task end.') },
+  }, guard(async ({ tab }) => (await finishWork(tab, 'finish')) || 'No tabs.'));
 
   s.registerTool('fl_release', {
     description: 'Stop driving a tab of the user\'s browser without closing it: the user keeps it, and it can be taken over again later (fl_open or fl_adopt). Use it when done with a tab the user had open; fl_close closes it. show:true hands it to them in front of their eyes (for a page they have to look at or finish).',

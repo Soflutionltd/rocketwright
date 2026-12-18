@@ -17,6 +17,10 @@ export interface Conversation {
   task?: string;
   /** When its last tool call started: a conversation quiet for long may have ended, or changed identity. */
   lastCall?: number;
+  /** Cleanup is exclusive, but ordinary calls in the same conversation still run in parallel. */
+  activeCalls?: number;
+  finishing?: Promise<string>;
+  drained?: () => void;
 }
 
 export const LOCAL: Conversation = { id: 'local', label: '' };

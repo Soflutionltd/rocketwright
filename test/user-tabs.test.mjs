@@ -566,3 +566,132 @@ test('a site that clears its own challenge does not steal focus or submit anythi
     await mcp.call('fl_close', { tab });
   }
 });
+
+test('finish closes a background work tab, keeps pinned and shown tabs, and returns a borrowed one', async () => {
+  const worker = ctx.serviceWorkers()[0];
+  const meta = { 'com.soflution.mcphub/session': { id: 'tab-finish', client: 'codex' } };
+  const call = (name, args) => mcp.call(name, args, meta);
+  const open = async (suffix) => {
+    const url = site.url + '/search?finish=' + suffix;
+    const reply = await call('fl_open', { browser: 'chromium', url, newTab: true, evenIfSiteOpen: true, text: 0 });
+    const id = await worker.evaluate(async (url) => (await chrome.tabs.query({})).find((t) => t.url === url).id, url);
+    return { tab: /Tab (t\d+)/.exec(reply)[1], id, page: ctx.pages().find((p) => p.url() === url) };
+  };
+  const user = await ctx.newPage();
+  await user.goto(site.url + '/search?finish=user');
+  const adopted = /Tab (t\d+)/.exec(await call('fl_adopt', { url: 'finish=user', browser: 'chromium' }))[1];
+  const background = await open('temporary');
+  const pinned = await open('pinned');
+  const shown = await open('result');
+  await worker.evaluate((id) => chrome.tabs.update(id, { pinned: true }), pinned.id);
+  await call('fl_show', { tab: shown.tab });
+  await user.bringToFront();
+  const done = await call('fl_finish', { tab: 'all' });
+  assert.ok(done.includes('Tab ' + background.tab + ' closed.'), done);
+  await waitFor(async () => background.page.isClosed());
+  for (const tab of [adopted, shown.tab]) assert.ok(done.includes('Tab ' + tab + ' released'), done);
+  assert.ok(done.includes('Tab ' + pinned.tab + ' kept:'), done);
+  for (const page of [user, pinned.page, shown.page]) {
+    assert.equal(page.isClosed(), false);
+    await page.close();
+  }
+});
+
+test('switching tasks on the same site never navigates a pending challenge or a returned result', async () => {
+  const meta = { 'com.soflution.mcphub/session': { id: 'tab-switch', client: 'claude-code' } };
+  const call = (name, args) => mcp.call(name, args, meta);
+  const open = async (path, task, extra = {}) => {
+    const reply = await call('fl_open', { browser: 'chromium', url: site.url + path, task, text: 0, ...extra });
+    return /Tab (t\d+)/.exec(reply)[1];
+  };
+  const other = await ctx.newPage();
+  const code = await open('/code', 'Verify', { newTab: true, evenIfSiteOpen: true });
+  const result = await open('/search?to-keep', 'Verify', { newTab: true, evenIfSiteOpen: true });
+  await call('fl_show', { tab: result });
+  await other.bringToFront();
+  const next = await open('/board', 'Read');
+  assert.notEqual(next, code);
+  assert.notEqual(next, result);
+  assert.match(await call('fl_snapshot', { tab: code }), /Verification code/);
+  const saved = ctx.pages().find((p) => p.url() === site.url + '/search?to-keep');
+  assert.ok(saved, 'the result was not reused or navigated');
+  await call('fl_close', { tab: next });
+  await call('fl_close', { tab: code });
+  await saved.close();
+  await other.close();
+});
+
+test('a manual popup stays open while the agent is busy on another tab', async () => {
+  const meta = { 'com.soflution.mcphub/session': { id: 'tab-manual-popup', client: 'codex' } };
+  const call = (name, args) => mcp.call(name, args, meta);
+  const source = await ctx.newPage();
+  await source.goto(site.url + '/opener?manual');
+  const borrowed = /Tab (t\d+)/.exec(await call('fl_adopt', { url: '/opener?manual', browser: 'chromium' }))[1];
+  const url = site.url + '/search?working';
+  const work = /Tab (t\d+)/.exec(await call('fl_open', { browser: 'chromium', url, newTab: true, evenIfSiteOpen: true }))[1];
+  const background = ctx.pages().find((p) => p.url() === url);
+  const waiting = call('fl_act', { tab: work, actions: [{ do: 'wait', js: 'document.title === "Finished"', ms: 12000 }] });
+  const popup = source.waitForEvent('popup');
+  await source.click('#link');
+  const manual = await popup;
+  await manual.waitForLoadState('domcontentloaded');
+  await source.bringToFront();
+  const child = await waitFor(async () => /New tab (t\d+)/.exec(await call('fl_snapshot', { tab: borrowed }))?.[1]);
+  await background.evaluate(() => { document.title = 'Finished'; });
+  await waiting;
+  const done = await call('fl_finish', { tab: 'all' });
+  assert.ok(done.includes('Tab ' + child + ' released'), done);
+  assert.equal(manual.isClosed(), false);
+  await manual.close();
+  await source.close();
+});
+
+test('a manual popup on the same tab cannot be claimed after a cancelled agent click', async () => {
+  const meta = { 'com.soflution.mcphub/session': { id: 'tab-cancelled-popup', client: 'codex' } };
+  const call = (name, args) => mcp.call(name, args, meta);
+  const source = await ctx.newPage();
+  await source.goto(site.url + '/opener?cancelled');
+  const borrowed = /Tab (t\d+)/.exec(await call('fl_adopt', { url: '/opener?cancelled', browser: 'chromium' }))[1];
+  await source.evaluate(() => document.querySelector('#link').addEventListener('click', (event) => {
+    event.preventDefault();
+    document.title = 'Cancelled';
+  }, { once: true }));
+  const clicking = call('fl_act', { tab: borrowed, actions: [{ do: 'click', selector: '#link' }] });
+  await source.waitForFunction(() => document.title === 'Cancelled');
+  const popup = source.waitForEvent('popup');
+  await source.click('#link');
+  const manual = await popup;
+  await manual.waitForLoadState('domcontentloaded');
+  await source.bringToFront();
+  const child = /New tab (t\d+)/.exec(await clicking)[1];
+  const done = await call('fl_finish', { tab: 'all' });
+  assert.ok(done.includes('Tab ' + child + ' released'), done);
+  assert.equal(manual.isClosed(), false);
+  await manual.close();
+  await source.close();
+});
+
+test('two manual popups with the same opener and URL are never guessed by address', async () => {
+  const meta = { 'com.soflution.mcphub/session': { id: 'tab-ambiguous-popup', client: 'codex' } };
+  const call = (name, args) => mcp.call(name, args, meta);
+  const source = await ctx.newPage();
+  await source.goto(site.url + '/opener?ambiguous');
+  const borrowed = /Tab (t\d+)/.exec(await call('fl_adopt', { url: '/opener?ambiguous', browser: 'chromium' }))[1];
+  const children = [];
+  for (let count = 0; count < 2; count++) {
+    const popup = source.waitForEvent('popup');
+    await source.click('#link');
+    const page = await popup;
+    await page.waitForLoadState('domcontentloaded');
+    await source.bringToFront();
+    const id = await waitFor(async () => /New tab (t\d+)/.exec(await call('fl_snapshot', { tab: borrowed }))?.[1]);
+    children.push({ page, id });
+  }
+  const done = await call('fl_finish', { tab: 'all' });
+  for (const { page, id } of children) {
+    assert.ok(done.includes('Tab ' + id + ' kept: missing browser target'), done);
+    assert.equal(page.isClosed(), false);
+    await page.close();
+  }
+  await source.close();
+});
