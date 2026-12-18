@@ -424,7 +424,7 @@ test('password filling follows the extension settings, and only the user answers
     await win.evaluate(() => document.getElementById('allow').click());
     await win.waitForTimeout(300);
     assert.ok(!win.isClosed(), 'a click without a real press must be ignored');
-    await win.click(button);
+    await answerAndClose(win, button);
     const out = await pending;
     assert.match(out, expected);
     assert.ok(!leaks(out));
@@ -489,7 +489,7 @@ test('a bank, payment or crypto site is blocked until the user opens it, asked o
     const pending = mcp.call('fl_login', { tab, submit: false }).then((out) => out, (e) => e.message);
     const win = await asked;
     await win.waitForSelector('#allow:not([disabled])');
-    await win.click(button);
+    await answerAndClose(win, button);
     assert.match(await pending, expected);
   }
   const confirmed = await waitFor(async () => { const h = await history(); return h[0]?.approval === 'confirmed by the user' ? h : null; });
