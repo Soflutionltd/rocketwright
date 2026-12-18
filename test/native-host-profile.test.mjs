@@ -2,8 +2,8 @@
 // keeps the relay from reading a browser's files, but not the browser's own child process.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -62,4 +62,24 @@ test('the pairing host tells whether the relay listens, without sending it anyth
   assert.deepEqual(await ask({ type: 'relay', port }, env), { type: 'relay', up: false });
   assert.equal(received, 0);
   assert.deepEqual(await ask({ type: 'relay', port: 'x' }, env), { type: 'error', error: 'bad port' });
+});
+
+test('registering a pairing host replaces files without rewriting a running launcher', () => {
+  const home = mkdtempSync(join(tmpdir(), 'rocketwright-pairing-'));
+  const pairing = new URL('../dist/pairing.js', import.meta.url).href;
+  const register = (port) => execFileSync(process.execPath, ['--input-type=module', '-e',
+    'import { installNativeHost } from ' + JSON.stringify(pairing) + '; installNativeHost();'], {
+    env: { ...process.env, ROCKETWRIGHT_PAIRING: 'on', ROCKETWRIGHT_HOME: home,
+      ROCKETWRIGHT_RELAY_PORT: String(port), ROCKETWRIGHT_PAIRING_DIRS: home, ROCKETWRIGHT_TOKEN: '' },
+  });
+  const launcher = join(home, 'native-host');
+  const previous = join(home, 'running');
+  register(31001);
+  linkSync(launcher, previous);
+  register(31002);
+  assert.match(readFileSync(previous, 'utf8'), /31001/);
+  assert.match(readFileSync(launcher, 'utf8'), /31002/);
+  assert.equal(statSync(launcher).mode & 0o777, 0o700);
+  const manifest = join(home, 'NativeMessagingHosts', 'com.soflution.flintrail.json');
+  assert.equal(JSON.parse(readFileSync(manifest, 'utf8')).path, launcher);
 });
