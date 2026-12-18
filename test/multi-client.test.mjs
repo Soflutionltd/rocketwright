@@ -119,12 +119,17 @@ test('a conversation kept to a list of sites closes no tab outside it, even by i
 });
 
 test('a tab the user shares goes to the first conversation that adopts it', async () => {
-  await sw.evaluate(async (url) => {
-    const tab = await chrome.tabs.create({ url, active: false });
-    await new Promise((r) => setTimeout(r, 500));
-    const targetInfo = await attach(tab.id);
-    send({ type: 'shared', tabId: tab.id, targetInfo });
-  }, site.url + '/dialogs');
+  const url = site.url + '/dialogs';
+  const sharedId = await sw.evaluate(async (url) => (await chrome.tabs.create({ url, active: false })).id, url);
+  await waitFor(() => sw.evaluate(async ({ id, url }) => {
+    const tab = await chrome.tabs.get(id);
+    return tab.url === url && tab.status === 'complete';
+  }, { id: sharedId, url }));
+  await sw.evaluate(async (tabId) => {
+    const targetInfo = await attach(tabId);
+    send({ type: 'shared', tabId, targetInfo });
+  }, sharedId);
+  await waitFor(async () => (await b.call('fl_extension', { tabs: true })).includes('Dialogs  [driven or shared]'));
   const adopted = await b.call('fl_adopt', { url: '/dialogs', browser: 'chromium', text: 0 });
   assert.match(adopted, /^Tab t\d+ \[chromium\]/);
   await assert.rejects(a.call('fl_adopt', { url: '/dialogs', browser: 'chromium' }), /No open tab/);
