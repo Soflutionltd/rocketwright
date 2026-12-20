@@ -105,6 +105,39 @@ test('the extension pairs by itself and is listed by name', async () => {
   await mcp.call('fl_close', { tab: /Tab (t\d+)/.exec(snap)[1] });
 });
 
+test('a late account switch button receives one trusted click through the extension', async () => {
+  const url = site.url + '/search';
+  const snap = await mcp.call('fl_open', { url, browser: 'chromium', text: 0 });
+  const tab = /Tab (t\d+)/.exec(snap)[1];
+  try {
+    const page = ctx.pages().find((p) => p.url() === url);
+    assert.ok(page);
+    await page.evaluate(() => {
+      const button = document.createElement('button');
+      button.textContent = 'Switch account';
+      button.id = 'switch-account';
+      const dialog = document.createElement('dialog');
+      dialog.textContent = 'Choose an account';
+      document.body.replaceChildren(button, dialog);
+      button.onclick = (event) => {
+        button.dataset.clicks = String(Number(button.dataset.clicks || 0) + 1);
+        if (event.isTrusted) dialog.showModal();
+      };
+    });
+    const ref = refOf(await mcp.call('fl_snapshot', { tab }), /button "Switch account"/);
+    await page.evaluate(() => {
+      const button = document.querySelector('#switch-account');
+      button.disabled = true;
+      setTimeout(() => { button.disabled = false; }, 3700);
+    });
+    const opened = await mcp.call('fl_act', { tab, actions: [{ do: 'click', ref, settle: false }] });
+    assert.match(opened, /Dialog open/);
+    assert.equal(await page.locator('#switch-account').getAttribute('data-clicks'), '1');
+  } finally {
+    await mcp.call('fl_close', { tab });
+  }
+});
+
 test('the popup shows the browser, window and tab it is in, as read-only names, and a name given whole is kept as it is', async () => {
   const popup = await ctx.newPage();
   await popup.goto(`chrome-extension://${new URL(sw.url()).host}/popup.html`);

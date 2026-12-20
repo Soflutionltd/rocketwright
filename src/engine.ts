@@ -2348,7 +2348,7 @@ async function unaskedInBrowser(page: Page, known: Set<number> | null, since: nu
  * Why an element the engine waited on in vain cannot be clicked or typed into: hidden, cut off by a container
  * (a result area still 2 px high), covered by another element, or disabled. Empty when nothing is found.
  */
-/** How long a click, check or uncheck waits for its element to be usable before a fallback is tried or it fails. */
+/** Short actionability deadline for local clicks and checkbox operations. */
 const FIRST_TRY_MS = 2500;
 
 /** A radio, checkbox or switch, native or by role, and whether it is on: what a click is expected to change. */
@@ -2367,14 +2367,14 @@ async function toggleState(loc: Locator): Promise<{ on: boolean; label: boolean 
 }
 
 /**
- * A click, check or uncheck that does not wait 8 s for an element it cannot use. After FIRST_TRY_MS a radio, checkbox
- * or switch drawn over by its own styling (Material, Google Payments) is clicked through its label, then through the
- * page's own click(), and kept only if its state changed. Anything else fails at once with what keeps it from use.
+ * The extension relays each browser round trip. Give a click its full deadline up front:
+ * retrying after a timeout could dispatch a second click. A styled checkbox can use its
+ * label when the control itself is covered.
  * Returns a note when a fallback did the click.
  */
 async function clickOrToggle(loc: Locator, kind: 'click' | 'check' | 'uncheck'): Promise<string | undefined> {
   try {
-    if (kind === 'click') await loc.click({ timeout: FIRST_TRY_MS });
+    if (kind === 'click') await loc.click({ timeout: stateOf(loc.page()).viaExtension ? TIMEOUT : FIRST_TRY_MS });
     else if (kind === 'check') await loc.check({ timeout: FIRST_TRY_MS });
     else await loc.uncheck({ timeout: FIRST_TRY_MS });
     return undefined;
@@ -2382,7 +2382,8 @@ async function clickOrToggle(loc: Locator, kind: 'click' | 'check' | 'uncheck'):
     if (!/Timeout \d+ms exceeded/.test((e as Error).message)) throw e;
   }
   const why = await whyNotUsable(loc);
-  const unusable = (more = '') => new Error(`the element cannot be used: ${why || 'it did not become clickable'}. Nothing was done to it${more}; wait for the page to finish, or take a new snapshot.`);
+  if (!why) throw new Error(`The ${kind} timed out without a confirmed outcome. Inspect the page before taking another action.`);
+  const unusable = (more = '') => new Error(`the element cannot be used: ${why}. The ${kind} could not be confirmed${more}; inspect the page before taking another action.`);
   if (/disabled|pointer-events/.test(why)) throw unusable();
   const before = await toggleState(loc);
   if (!before) throw unusable();
@@ -2392,13 +2393,12 @@ async function clickOrToggle(loc: Locator, kind: 'click' | 'check' | 'uncheck'):
     const now = await toggleState(loc);
     return !!now && (wanted !== null ? now.on === wanted : now.on !== before.on);
   };
-  const reason = why || 'the box itself did not take the click';
   if (before.label) {
     const label = loc.locator('xpath=ancestor::html[1]').locator('[data-fl-label]').first();
-    if (await label.click({ timeout: 1000 }).then(() => true, () => false) && await changed()) return `${kind} done through its label, because ${reason}.`;
+    if (await label.click({ timeout: 1000 }).then(() => true, () => false) && await changed()) return `${kind} done through its label, because ${why}.`;
   }
   await loc.evaluate((el) => (el as HTMLElement).click(), undefined, { timeout: 1000 }).catch(() => {});
-  if (await changed()) return `${kind} done through the page's own click(), because ${reason}.`;
+  if (await changed()) return `${kind} done through the page's own click(), because ${why}.`;
   throw unusable(', even through its label and the page\'s own click()');
 }
 
@@ -2863,7 +2863,9 @@ export async function act(page: Page, actions: Action[], opts: { snapshot?: bool
         return !!link && !!target && !['_self', '_parent', '_top'].includes(target);
       }, undefined, { timeout: 2000 }).catch(() => false);
       assertAllowed(page.url());
-      const popup = opensTab ? page.waitForEvent('popup', { timeout: 5000 }).catch(() => null) : null;
+      // Start listening before dispatch and cover the entire click deadline.
+      const popupTimeout = stateOf(page).viaExtension ? TIMEOUT + FIRST_TRY_MS : 5000;
+      const popup = opensTab ? page.waitForEvent('popup', { timeout: popupTimeout }).catch(() => null) : null;
       const activity = stateOf(page).activity;
       const r = await performOn(page, loc, a, undefined, dest);
       if (a.readyText) settled = true;
