@@ -1,7 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { getDomain } from 'tldts';
 import { z } from 'zod';
 import { config } from './config.js';
+
+// A routing key only, never an authorization boundary. Hosted tenants and local ports stay separate.
+export function workSite(address: string): string {
+  let url: URL;
+  try { url = new URL(address); } catch { return ''; }
+  if (!['http:', 'https:'].includes(url.protocol)) return '';
+  const host = url.hostname.replace(/\.$/, '');
+  const domain = getDomain(host, { allowPrivateDomains: true }) || host;
+  return url.port ? domain + ':' + url.port : domain;
+}
 
 const settings = z.record(z.string(), z.number().int().positive());
 export function sharedAnchor(browser: string): number | undefined {

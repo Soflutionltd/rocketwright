@@ -1,4 +1,4 @@
-import { sharedAnchor, sharedWindows } from './shared-windows.js';
+import { sharedAnchor, sharedWindows, workSite } from './shared-windows.js';
 import { observeStep } from './handoff.js';
 // Live driving: tabs, compact snapshots, batched actions, smart waits, network capture.
 import { randomUUID } from 'node:crypto';
@@ -147,6 +147,9 @@ interface PageState {
   secretFilled?: boolean;
   /** Rocketwright opened this tab itself (not a tab of the user it took over): closing it takes nothing from the user. */
   openedByAgent?: boolean;
+  /** Initial site survives redirects. A named task can also span several sites. */
+  workSite?: string;
+  workTask?: string;
   /** Automatic navigation must not overwrite an unfinished page left by the last task. */
   reserved?: boolean;
   /** The opener can be released before its popup is finished. */
@@ -406,6 +409,11 @@ export interface Placement {
   newWindow?: boolean;
   /** One more tab of a site already open in the user's browser, on purpose (see openTab). */
   evenIfSiteOpen?: boolean;
+  /** Internal replacement only. Never reuse the source tab before it is retired. */
+  replacing?: string;
+  initialActions?: boolean;
+  workSite?: string;
+  workTask?: string;
   /** The address about to be opened: the new tab goes next to the user's tabs of that site. */
   near?: string;
   /** Test browser only: the extension folders it loads (see getDriven). */
@@ -896,6 +904,14 @@ async function siteOpenIn(where: Driven, site: string): Promise<boolean> {
   return where.ctx.pages().some((page) => !page.isClosed() && siteOf(page.url()) === site);
 }
 
+async function hasWorkInProgress(page: Page) {
+  const state = stateOf(page);
+  if (!state.openedByAgent || state.reserved || state.loginRunning || state.secretFilled ||
+      state.agentJs || state.shownFor || state.pendingSaves || state.downloadWanted) return true;
+  if (await humanStepIn(page).catch(() => undefined) !== null) return true;
+  return (await page.locator('input:not([type=hidden]), textarea, select, [contenteditable], iframe').count().catch(() => 1)) > 0;
+}
+
 /** Opens a tab in the named browser (see getDriven), optionally on a URL. */
 export async function openTab(url?: string, browserName?: string, placement: Placement = {}, reuse = true): Promise<string> {
   const isTest = browserName?.trim().toLowerCase() === TEST;
@@ -906,24 +922,44 @@ export async function openTab(url?: string, browserName?: string, placement: Pla
     throw new Error('window and newWindow apply to the user\'s browsers only (set browser, see fl_extension).');
   }
   const wanted = url && where.viaExtension ? siteOf(url) : '';
-  const anchor = where.viaExtension && placement.window === undefined ? sharedAnchor(where.name) : undefined;
+  const anchor = where.viaExtension ? sharedAnchor(where.name) : undefined;
   if (anchor !== undefined) {
-    const own = reuse && wanted && !placement.evenIfSiteOpen ? ownTabOn(where, wanted) : null;
-    if (own && url) {
-      assertAllowed(url);
-      reusedFrom.set(own.id, own.page.url());
-      await gotoFast(own.page, url);
-      recorder.onOpen(url);
-      return own.id;
-    }
+    if (url) assertAllowed(url);
+    const task = currentConversation().task;
+    const site = workSite(url ?? '');
     const list = async () => {
       const relay = getRelayClient();
       if (!relay) throw new Error('Cannot verify the shared browser window.');
       return await relay.request('tabs', { key: where.name }, 5000) as ListedTab[];
     };
     return sharedWindows.open(where.name, anchor, list, async windowId => {
+      // Resolve ownership inside the window queue. A concurrent open may have just created our tab.
+      for (const [id, page] of tabs) {
+        if (page.isClosed() || !mine(page) || id === placement.replacing) continue;
+        const state = stateOf(page);
+        if (state.browser !== where.name || state.openerId) continue;
+        const sameTask = task && task === state.workTask;
+        const sameSite = site && (state.workSite === site || workSite(page.url()) === site);
+        if (!sameTask && !sameSite && site && page.url() !== 'about:blank') continue;
+        const useExisting = () => new Error(`Task already has tab ${id}. Inspect it with fl_snapshot and use fl_act goto on that tab when safe. No new tab opened.`);
+        const concurrent = () => (currentConversation().activeCalls ?? 0) > 1;
+        if (placement.replacing || (placement.initialActions && concurrent())) throw useExisting();
+        if (!url || state.reserved || !state.openedByAgent || state.loginRunning || state.secretFilled ||
+            state.agentJs || state.shownFor || state.pendingSaves || state.downloadWanted) throw useExisting();
+        if (page.url() !== new URL(url).href) {
+          // A repeated open must never replace a form, an embedded sign-in or a human check.
+          const original = page.url();
+          if (concurrent() || await hasWorkInProgress(page) || concurrent() || page.isClosed() ||
+              page.url() !== original || !mine(page) || !state.openedByAgent || state.reserved) throw useExisting();
+          await gotoFast(page, url);
+          recorder.onOpen(url);
+          openNotes.set(id, 'Reused the task tab. Previous page references are no longer valid.');
+        }
+        state.workTask = task;
+        return { id, key: state.window };
+      }
       const at = windowId === undefined ? { newWindow: true } : { window: windowId };
-      const id = await openIn(where, url, { ...placement, newWindow: false, ...at, evenIfSiteOpen: true }, false, wanted, undefined);
+      const id = await openIn(where, url, { ...placement, newWindow: false, ...at, evenIfSiteOpen: true, workSite: site, workTask: task }, false, wanted, undefined);
       return { id, key: stateOf(getTab(id)).window };
     });
   }
@@ -1031,7 +1067,7 @@ async function openIn(where: Driven, url: string | undefined, placement: Placeme
   const placed: Placement = windowName !== undefined ? { ...placement, window: windowName, kept: typeof placement.window !== 'string' } : placement;
   const page = await newPage(where, url && where.viaExtension && windowName === undefined ? { ...placed, near: url } : placed);
   const id = register(page, where);
-  stateOf(page).openedByAgent = true;
+  Object.assign(stateOf(page), { openedByAgent: true, workSite: placement.workSite, workTask: placement.workTask });
   if (url) {
     try {
       await gotoFast(page, url);
@@ -1484,8 +1520,12 @@ async function identifyPopup(page: Page) {
 }
 
 /** Recheck the page after async probes, including a navigation that started and ended during a check. */
-export async function finishPage(id: string, page: Page, prepare: () => Promise<void>): Promise<string> {
+export async function finishPage(id: string, page: Page, prepare: () => Promise<void>, switching = false): Promise<string> {
   const state = stateOf(page);
+  if (switching && state.viaExtension && sharedAnchor(state.browser) !== undefined) {
+    const original = page.url();
+    if (await hasWorkInProgress(page) || original !== page.url()) return 'kept: task still in progress';
+  }
   state.reserved = true;
   const url = page.url();
   const activity = state.activity;
@@ -1529,7 +1569,7 @@ export async function reopenTab(id: string): Promise<string> {
   if (!was) throw new Error(`Tab ${id} was never driven by this conversation: use fl_open with the address.`);
   if (!/^https?:/.test(was.url)) throw new Error(`Tab ${id} was on ${was.url.slice(0, 80) || 'a blank page'}, which cannot be opened again: use fl_open with the address.`);
   assertAllowed(was.url);
-  return openTab(was.url, was.browser, { evenIfSiteOpen: true }, false);
+  return openTab(was.url, was.browser, { evenIfSiteOpen: true, replacing: id }, false);
 }
 
 /** Done with a tab replaced by a fresh one: closed when Rocketwright opened it, else given back to the user (released). */

@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -11,7 +11,7 @@ import { startFixture } from './fixture.mjs';
 import { connect, testEnv } from './helpers.mjs';
 
 const extPath = new URL('../extension', import.meta.url).pathname;
-let site, mcp, ctx;
+let site, mcp, ctx, sharedConfig;
 
 const freePort = () => new Promise((resolve) => {
   const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
@@ -30,10 +30,12 @@ async function waitFor(fn, ms = 20000) {
 before(async () => {
   site = await startFixture();
   const userDataDir = mkdtempSync(join(tmpdir(), 'rocketwright-tabs-'));
-  mcp = await connect(testEnv({
+  const env = testEnv({
     ROCKETWRIGHT_MODE: 'extension', ROCKETWRIGHT_RELAY_PORT: String(await freePort()), ROCKETWRIGHT_TOKEN: 'tabs-' + Math.random().toString(36).slice(2),
     ROCKETWRIGHT_RELAY: 'on', ROCKETWRIGHT_PAIRING: 'on', ROCKETWRIGHT_PAIRING_DIRS: userDataDir,
-  }));
+  });
+  sharedConfig = join(env.ROCKETWRIGHT_HOME, 'shared-windows.json');
+  mcp = await connect(env);
   ctx = await chromium.launchPersistentContext(userDataDir, {
     headless: true,
     ...(process.env.ROCKETWRIGHT_CHROME ? { executablePath: process.env.ROCKETWRIGHT_CHROME } : { channel: 'chromium' }),
@@ -694,4 +696,61 @@ test('two manual popups with the same opener and URL are never guessed by addres
     await page.close();
   }
   await source.close();
+});
+
+test('shared profiles serialize repeated opens, protect forms and isolate conversations', async () => {
+  const agent = (id) => ({ 'com.soflution.mcphub/session': { id, client: 'codex' } });
+  const first = agent('shared-first');
+  const other = agent('shared-other');
+  const open = (path, opts = {}, meta = first) => mcp.call('fl_open', {
+    browser: 'chromium', url: site.url + path, text: 0, ...opts,
+  }, meta);
+  const tabOf = (reply) => /Tab (t\d+)/.exec(reply)[1];
+  const sentinel = await ctx.newPage();
+  await sentinel.goto(site.url + '/board?anchor');
+  const anchor = Number(/#(\d+)/.exec(await mcp.call('fl_tabs', { browser: 'chromium' }))[1]);
+  writeFileSync(sharedConfig, JSON.stringify({ chromium: anchor }));
+  const before = ctx.pages().length;
+  try {
+    const replies = await Promise.all([open('/board'), open('/board', { newTab: true, evenIfSiteOpen: true })]);
+    const id = tabOf(replies[0]);
+    assert.equal(tabOf(replies[1]), id);
+    assert.equal(ctx.pages().length, before + 1);
+    assert.equal(tabOf(await open('/search', { newWindow: true, task: 'Review' })), id);
+    const page = ctx.pages().find(p => p.url() === site.url + '/search');
+    await page.locator('input').first().fill('keep this edit');
+    assert.equal(tabOf(await open('/search')), id);
+    await assert.rejects(open('/board', { window: 'W1', evenIfSiteOpen: true }), /Task already has tab/);
+    await assert.rejects(open('/board', { url: 'https://other.invalid/', task: 'Review' }), /Task already has tab/);
+    await assert.rejects(open('/board', { task: 'Renamed' }), /Task already has tab/);
+    assert.equal(await page.locator('input').first().inputValue(), 'keep this edit');
+    assert.equal(ctx.pages().length, before + 1);
+    const second = tabOf(await open('/code', { task: 'Review' }, other));
+    assert.notEqual(second, id);
+    await assert.rejects(open('/board', { newTab: true }, other), /Task already has tab/);
+    assert.equal(ctx.pages().length, before + 2);
+    await mcp.call('fl_close', { tab: id }, first);
+    const current = tabOf(await open('/board'));
+    assert.notEqual(current, id);
+    const fresh = tabOf(await mcp.call('fl_reopen', { tab: current }, first));
+    assert.notEqual(fresh, current);
+    assert.match(await mcp.call('fl_snapshot', { tab: fresh }, first), /Title: Board/);
+    assert.equal(ctx.pages().length, before + 2);
+    const working = open('/board', { actions: [{ do: 'click', selector: '#rename' }, { do: 'click', selector: '#delayed' }] });
+    const board = ctx.pages().find(p => p.url() === site.url + '/board');
+    await board.getByText('Task renamed').waitFor({ timeout: 5000 });
+    try {
+      await assert.rejects(open('/details'), /Task already has tab/);
+    } finally {
+      await board.evaluate(() => { document.querySelector('#add').id = 'delayed'; });
+      assert.equal(tabOf(await working), fresh);
+    }
+  } finally {
+    unlinkSync(sharedConfig);
+    await sentinel.close();
+    for (const meta of [first, other]) {
+      const owned = await mcp.call('fl_tabs', {}, meta);
+      for (const [, tab] of owned.matchAll(/^(t\d+) /gm)) await mcp.call('fl_close', { tab }, meta);
+    }
+  }
 });
