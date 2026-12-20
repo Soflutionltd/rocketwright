@@ -73,3 +73,47 @@ test('a browser key that names no browser here says so', async () => {
   assert.ok('why' in found);
   assert.match(found.why, /not found among this computer's browser profiles/);
 });
+
+test('a completed visible checkbox no longer blocks the rest of the form, but an active check still does', async () => {
+  const { humanStepIn } = await import('../dist/engine.js');
+  const main = { url: () => 'https://form.example/', isDetached: () => false, evaluate: async () => null };
+  const makeFrame = (url, checked) => ({
+    ...main, url: () => url, frameElement: async () => ({
+      isVisible: async () => true, boundingBox: async () => ({ x: 10, y: 10, width: 300, height: 75 }),
+      dispose: async () => {},
+    }),
+    locator: selector => {
+      assert.match(selector, /#recaptcha-anchor.*aria-checked="true"/);
+      return { isVisible: checked };
+    },
+  });
+  const page = (...children) => ({ url: main.url, mainFrame: () => main, frames: () => [main, ...children] });
+  const anchor = 'https://www.recaptcha.net/recaptcha/api2/anchor?hl=fr';
+  const checked = makeFrame(anchor, async () => true);
+  const pending = makeFrame(anchor, async () => false);
+  assert.equal(await humanStepIn(page(checked)), null);
+  assert.equal((await humanStepIn(page(pending))).kind, 'captcha');
+  assert.equal((await humanStepIn(page(checked, pending))).kind, 'captcha');
+  assert.equal((await humanStepIn(page(checked), new Set([checked]))).kind, 'captcha');
+  assert.equal((await humanStepIn(page(makeFrame(anchor, async () => { throw new Error('unreadable'); })))).kind, 'captcha');
+  let reads = 0;
+  assert.equal((await humanStepIn(page(makeFrame(anchor, async () => ++reads === 1)))).kind, 'captcha');
+  const challenge = makeFrame('https://www.recaptcha.net/recaptcha/api2/bframe', async () => false);
+  const originalElement = challenge.frameElement;
+  let checks = 0;
+  challenge.frameElement = async () => ({ ...await originalElement(), isVisible: async () => ++checks > 1 });
+  assert.equal((await humanStepIn(page(checked, challenge))).kind, 'captcha');
+  const replaced = page(checked);
+  let observations = 0;
+  replaced.frames = () => ++observations <= 2 ? [main, checked] : [main];
+  await assert.rejects(humanStepIn(replaced), /verification changed/);
+  for (const [url, expected] of [
+    ['https://www.google.com/recaptcha/api2/bframe', 'captcha'],
+    ['https://other.google.com/recaptcha/api2/anchor', 'captcha'],
+    ['https://www.hcaptcha.com/captcha', 'captcha'],
+    ['https://acs.bank.example/threeDSecure/challenge', '3ds'],
+  ]) {
+    const active = makeFrame(url, async () => { throw new Error('not a checkbox'); });
+    assert.equal((await humanStepIn(page(checked, active))).kind, expected);
+  }
+});

@@ -718,10 +718,18 @@ async function showDedicated(page: Page): Promise<Presentation> {
   return { message, accepted: problems.length === 0 };
 }
 
-/** The step only a person can take that this page shows right now, or null: a CAPTCHA or bank check really on screen. */
-export async function humanStepIn(page: Page, unread?: ReadonlySet<Frame>): Promise<HumanStep | null> {
-  const top = stepOfFrameUrl(page.url());
-  if (top?.kind === '3ds') return top;
+// A completed reCAPTCHA checkbox stays on the form. Read only its visible accessibility
+// state on the provider's anchor, never the challenge, response field or a token.
+async function completedCheckbox(frame: Frame): Promise<boolean> {
+  const address = frame.url();
+  if (!/^https:\/\/www\.(?:google\.com|recaptcha\.net)\/recaptcha\/(?:api2|enterprise)\/anchor(?:[?#]|$)/.test(address)
+      || !readableFrame(frame)) return false;
+  const checked = frame.locator('#recaptcha-anchor[role="checkbox"][aria-checked="true"]:not([aria-busy="true"])');
+  const visible = await withDeadline(checked.isVisible(), 750).catch(() => false);
+  return visible && !frame.isDetached() && frame.url() === address;
+}
+
+async function visibleFrameStep(page: Page, unread: ReadonlySet<Frame> | undefined, completed: Frame[]) {
   let incomplete = false;
   for (const frame of page.frames()) {
     if (frame === page.mainFrame() || frame.isDetached()) continue;
@@ -733,11 +741,25 @@ export async function humanStepIn(page: Page, unread?: ReadonlySet<Frame>): Prom
     try {
       const box = await withDeadline(el.isVisible(), 1000).catch(() => { incomplete = true; return false; })
         ? await withDeadline(el.boundingBox(), 1000).catch(() => { incomplete = true; return null; }) : null;
-      if (box && box.width >= 40 && box.height >= 40 && box.y + box.height > 0 && box.x + box.width > 0) return step;
+      if (box && box.width >= 40 && box.height >= 40 && box.y + box.height > 0 && box.x + box.width > 0) {
+        if (step.kind !== 'captcha' || unread?.has(frame) || !await completedCheckbox(frame)) return step;
+        completed.push(frame);
+      }
     } finally {
       await el.dispose().catch(() => {});
     }
   }
+  if (incomplete) throw new Error('Human step check incomplete');
+  return null;
+}
+
+/** The step only a person can take that this page shows right now, or null: a CAPTCHA or bank check really on screen. */
+export async function humanStepIn(page: Page, unread?: ReadonlySet<Frame>): Promise<HumanStep | null> {
+  const top = stepOfFrameUrl(page.url());
+  if (top?.kind === '3ds') return top;
+  const completed: Frame[] = [];
+  const active = await visibleFrameStep(page, unread, completed);
+  if (active) return active;
   // Inspect no more frames than the snapshot itself. A hidden outer frame hides its whole subtree.
   const readable = page.frames().filter((frame) => !frame.isDetached() && (frame === page.mainFrame() || readableFrame(frame))).slice(0, 6);
   // Never send a second evaluation into a frame that already timed out.
@@ -745,7 +767,16 @@ export async function humanStepIn(page: Page, unread?: ReadonlySet<Frame>): Prom
   const prompts = await Promise.all(readable.map((frame) => unread?.has(frame)
     ? undefined : withDeadline(formPrompt(frame), 1000).catch(() => undefined)));
   if (prompts.includes('captcha')) return { kind: 'captcha', what: 'a CAPTCHA in the form' };
-  if (incomplete || !readable.length || prompts.includes(undefined)) throw new Error('Human step check incomplete');
+  // Expiry, replacement or a new challenge while reading the form must keep the handoff active.
+  if (completed.length) {
+    const confirmed: Frame[] = [];
+    const next = await visibleFrameStep(page, unread, confirmed);
+    if (next) return next;
+    if (completed.length !== confirmed.length || completed.some(frame => !confirmed.includes(frame))) {
+      throw new Error('Human verification changed while reading the page');
+    }
+  }
+  if (!readable.length || prompts.includes(undefined)) throw new Error('Human step check incomplete');
   return prompts.includes('code') ? { kind: 'code', what: 'a field for a one-time code' } : null;
 }
 
