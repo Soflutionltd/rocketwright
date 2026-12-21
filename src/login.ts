@@ -7,7 +7,7 @@ import { domainProblem } from './domains.js';
 import type { Frame, Locator, Page } from 'playwright-core';
 import { config } from './config.js';
 import { randomBytes } from 'node:crypto';
-import { agentRanJs, beforeSecret, elementByRef, loginRunning, markSecretFilled, pageBrowser, withNavigation } from './engine.js';
+import { agentRanJs, beforeSecret, elementsByRef, loginRunning, markSecretFilled, pageBrowser, snapshot, withNavigation } from './engine.js';
 import { askFill, recordFill, vaultAllowed, vaultRules, type VaultRules } from './fill-policy.js';
 import { hostOf, isLocalHost, parseSources, type Account, type CliSource, type SourceSpec } from './passwords.js';
 import { remember } from './secrets.js';
@@ -388,6 +388,64 @@ function secretKind(el: Element): 'pass' | 'otp' | null {
   return null;
 }
 
+// Keep the locator strict through the fill, including while the vault waits for approval.
+async function namedInput(page: Page, field: string) {
+  const ref = field.trim();
+  const loc = elementsByRef(page, ref);
+  const count = await loc.count();
+  if (!count) throw new Error(`No element ${ref} on this page now: take a new snapshot (fl_snapshot) and pass the ref of the password or code field. Nothing was filled.`);
+  if (count !== 1) throw new Error(`Ambiguous field ${ref}: more than one element has this ref. Nothing was filled.`);
+  return loc;
+}
+
+// A ref belongs to one document. Compare only the structure of visible inputs, never their values.
+// Keep the frame boundary and reject a different sign-in step even if it reuses the same ref.
+async function loginInputs(page: Page, index: number) {
+  const frame = page.frames()[index];
+  if (!frame || !liveFrames(page).includes(frame)) return [];
+  return frame.locator('input:visible').evaluateAll(inputs => inputs.map(element => {
+    const input = element as HTMLInputElement;
+    const label = input.getAttribute('aria-label') || input.labels?.[0]?.textContent?.trim();
+    const identity = JSON.stringify([location.href, input.type, input.id, input.name, input.autocomplete,
+      input.placeholder, label, input.form?.id, input.form?.action, input.form?.method]);
+    return { ref: input.dataset.fl, identity };
+  }));
+}
+
+export async function loginFieldBeforeReopen(page: Page, field: string) {
+  const match = /^(?:f(\d+):)?(e\d+)$/.exec(field.trim());
+  if (!match) throw new Error('Invalid field ref. Use fl_snapshot to select a password or code field. Nothing was filled.');
+  const loc = await namedInput(page, field);
+  const index = Number(match[1] ?? 0);
+  const fields = await loginInputs(page, index);
+  const matches = fields.filter(input => input.ref === match[2]);
+  const candidate = matches[0];
+  if (matches.length !== 1 || !candidate || fields.filter(input => input.identity === candidate.identity).length !== 1) {
+    throw new Error('The named field is missing or ambiguous. Use fl_snapshot to check the form. Nothing was filled.');
+  }
+  const kind = await loc.evaluate(secretKind, undefined, { timeout: TIMEOUT });
+  if (!kind) throw new Error('Refused: the named field is not a password or one-time code field. Nothing was filled.');
+  return { url: page.url(), index, identity: candidate.identity, kind };
+}
+
+export async function loginFieldAfterReopen(page: Page, previous: Awaited<ReturnType<typeof loginFieldBeforeReopen>>) {
+  const changed = 'The reopened form no longer has the same unique sign-in field. Nothing was filled.';
+  await untilSignInFieldShows(page);
+  await snapshot(page, { text: 0 });
+  if (page.url() !== previous.url) throw new Error(changed);
+  const inputs = await loginInputs(page, previous.index);
+  const matches = inputs.filter(input => input.identity === previous.identity);
+  const key = matches[0]?.ref;
+  if (matches.length !== 1 || !key || !/^e\d+$/.test(key) || inputs.filter(input => input.ref === key).length !== 1) {
+    throw new Error(changed);
+  }
+  const ref = previous.index ? `f${previous.index}:${key}` : key;
+  const loc = await namedInput(page, ref);
+  const kind = await loc.evaluate(secretKind, undefined, { timeout: TIMEOUT });
+  if (kind !== previous.kind) throw new Error(changed);
+  return ref;
+}
+
 /** Asks the user's settings, then fills from a CLI source, only in frames whose domain matches the account's website. */
 async function useAccount(page: Page, account: Account, token: string, ref?: string, expected?: string, username?: string) {
   const sites = sitesOf(account);
@@ -398,8 +456,7 @@ async function useAccount(page: Page, account: Account, token: string, ref?: str
   let targets: { frame: Frame | null; m: Marked; field?: Locator; kind?: 'pass' | 'otp' }[];
   if (ref) {
     // The agent named the field: it must be a password or code input, on the account's website.
-    const loc = elementByRef(page, ref.trim());
-    if (!(await loc.count())) throw new Error(`No element ${ref} on this page now: take a new snapshot (fl_snapshot) and pass the ref of the password or code field. Nothing was filled.`);
+    const loc = await namedInput(page, ref);
     await assertStillOn(loc, sites);
     const kind = await loc.evaluate(secretKind, undefined, { timeout: TIMEOUT });
     if (!kind) throw new Error(`Refused: field ${ref} is not a password or one-time code field. Rocketwright only fills secrets there, never in a free text field.`);
@@ -500,7 +557,7 @@ export async function signIn(page: Page, opts: { item?: string; source?: string;
   const unsafe = fillProblem(page.url());
   if (unsafe) throw new Error(`Refused: ${unsafe}. Rocketwright fills passwords and codes over HTTPS only, or on this computer (localhost, *.localhost, a *.test name pointing here).`);
   if (agentRanJs(page)) {
-    throw new Error('Refused: you ran JavaScript in this tab (eval, extract or request), which could catch what gets filled. Open the sign-in page in a new tab (fl_open) and call fl_login there before running any script.');
+    throw new Error('Refused: you ran JavaScript in this tab (eval, extract or request), which could catch what gets filled. Automatic replacement is off. Omit reopen:false to let fl_login replace this tab safely. Nothing was filled.');
   }
   loginRunning(page, true);
   try {
@@ -619,7 +676,7 @@ export async function fillCode(page: Page, code: string, o: { field?: string; su
     let target: Locator;
     let split = false;
     if (o.field) {
-      target = elementByRef(page, o.field);
+      target = await namedInput(page, o.field);
       await assertStillOn(target, sites);
       if ((await target.evaluate(secretKind, undefined, { timeout: TIMEOUT })) !== 'otp') {
         throw new Error(`Refused: field ${o.field} is not a one-time code field. Rocketwright only types a code there, never in another field.`);

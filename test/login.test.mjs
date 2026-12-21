@@ -149,6 +149,57 @@ describe('1Password CLI source', () => {
     await mcp.call('fl_close', { tab: fresh });
   });
 
+  test('reopening a scripted tab resolves the named password again even when its ref changes', async () => {
+    const tab = tabOf(await mcp.call('fl_open', { url: site.url + '/login', snapshot: false }));
+    await mcp.call('fl_extract', { tab, js: 'document.body.prepend(document.createElement("button")); return true' });
+    const first = await mcp.call('fl_snapshot', { tab });
+    const field = /\[(e\d+)\] password/.exec(first)[1];
+    const out = await mcp.call('fl_login', { tab, field, account: 'ann@example.com', submit: false });
+    const fresh = /opened again in tab (t\d+)/.exec(out)[1];
+    assert.match(out, /filled password\./);
+    assert.doesNotMatch(out, /filled username|filled one-time code/);
+    assert.notEqual(/\[(e\d+)\] password/.exec(out)[1], field);
+    assert.ok(!leaks(out));
+    assert.doesNotMatch(await mcp.call('fl_tabs'), new RegExp('^' + tab + ' ', 'm'));
+    await mcp.call('fl_close', { tab: fresh });
+  });
+
+  test('a different password field after reopening stays empty and the error identifies the clean tab', async () => {
+    const tab = tabOf(await mcp.call('fl_open', { url: site.url + '/login' }));
+    await mcp.call('fl_extract', { tab, js: 'f.password.name = "other"; return true' });
+    const field = /\[(e\d+)\] password/.exec(await mcp.call('fl_snapshot', { tab }))[1];
+    const error = await mcp.expectError('fl_login', { tab, field, submit: false });
+    assert.match(error, /Nothing was filled/);
+    const fresh = /fl_snapshot.*?(t\d+)/.exec(error)[1];
+    assert.notEqual(fresh, tab);
+    assert.match(await mcp.call('fl_extract', { tab: fresh, js: 'return f.password.value === ""' }), /true/);
+    assert.ok(!leaks(error));
+    await mcp.call('fl_close', { tab: fresh });
+  });
+
+  test('a hidden duplicate ref prevents replacement before any field is filled', async () => {
+    const form = await mcp.call('fl_open', { url: site.url + '/login' });
+    const tab = tabOf(form);
+    const field = /\[(e\d+)\] password/.exec(form)[1];
+    await mcp.call('fl_extract', { tab, js: 'const copy = f.password.cloneNode(); copy.hidden = true; document.body.append(copy); return true' });
+    await assert.rejects(mcp.call('fl_login', { tab, field, submit: false }), /Ambiguous field.*Nothing was filled/);
+    assert.match(await mcp.call('fl_extract', { tab, js: 'return f.password.value === ""' }), /true/);
+    await mcp.call('fl_close', { tab });
+  });
+
+  test('a named one-time code stays in the same frame after replacement', async () => {
+    const form = await mcp.call('fl_open', { url: site.url + '/login-step?frame=/login' });
+    const tab = tabOf(form);
+    await mcp.call('fl_extract', { tab, js: 'return document.title' });
+    const snap = await mcp.call('fl_snapshot', { tab });
+    const field = /\[(f\d+:e\d+)\] [^\n]*"Code"/.exec(snap)[1];
+    const out = await mcp.call('fl_login', { tab, field, submit: false });
+    assert.match(out, /filled one-time code\./);
+    assert.doesNotMatch(out, /filled username|filled password/);
+    assert.ok(!leaks(out));
+    await mcp.call('fl_close', { tab: /opened again in tab (t\d+)/.exec(out)[1] });
+  });
+
   test('types another identifier than the saved login\'s, only with that login named: the password still comes from it', async () => {
     const tab = tabOf(await mcp.call('fl_open', { url: `${site.url}/login` }));
     await assert.rejects(mcp.call('fl_login', { tab, username: 'new@example.com' }), /username needs item/);
@@ -212,6 +263,27 @@ for (const [kind, file] of [['bitwarden', 'fake-bw.mjs'], ['command', 'fake-comm
     }
   });
 }
+
+test('LocalVault can fill a named field after a scripted task moves to a password-only step', async () => {
+  const mcp = await connect(testEnv({ ROCKETWRIGHT_PASSWORDS: `localvault:${bin('fake-vault-mcp.mjs')}` }));
+  try {
+    const tab = tabOf(await mcp.call('fl_open', { url: site.url + '/rows' }));
+    await mcp.call('fl_extract', { tab, js: 'return document.title' });
+    const form = await mcp.call('fl_act', { tab, actions: [{ do: 'goto', url: site.url + '/login-step?as=ann@example.com' }] });
+    const field = /\[(e\d+)\] password/.exec(form)[1];
+    const args = { tab, field, account: 'ann@example.com', source: 'localvault' };
+    const refusal = await mcp.expectError('fl_login', { ...args, reopen: false });
+    assert.match(refusal, /Automatic replacement is off/);
+    const out = await mcp.call('fl_login', args);
+    const fresh = /opened again in tab (t\d+)/.exec(out)[1];
+    assert.match(out, /localvault login "Fixture shop".*filled password, submitted/);
+    const done = await mcp.call('fl_act', { tab: fresh, actions: [{ do: 'wait', text: 'Step done' }], diff: false });
+    assert.match(done, /Step done/);
+    assert.ok(!leaks(out + done + refusal));
+  } finally {
+    await mcp.client.close();
+  }
+});
 
 test('lastpass source signs in with username and password (its CLI gives no one-time codes)', async () => {
   const mcp = await connect(testEnv({ ROCKETWRIGHT_PASSWORDS: `lastpass:${bin('fake-lpass.mjs')}` }));

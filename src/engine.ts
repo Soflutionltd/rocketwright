@@ -2002,9 +2002,13 @@ function fromRef(page: Page, ref: string): { frame: Frame; key: string } {
   return { frame: page.mainFrame(), key: ref };
 }
 
-export function elementByRef(page: Page, ref: string): Locator {
+export function elementsByRef(page: Page, ref: string): Locator {
   const { frame, key } = fromRef(page, ref);
-  return frame.locator(`[data-fl="${key}"]`).first();
+  return frame.locator(`[data-fl="${key}"]`);
+}
+
+export function elementByRef(page: Page, ref: string): Locator {
+  return elementsByRef(page, ref).first();
 }
 
 /** With a list of allowed sites, a selector may not step into an embedded frame: use the frame's refs (f1:e3). */
