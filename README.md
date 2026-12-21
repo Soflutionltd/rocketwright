@@ -497,6 +497,24 @@ Then `fl_run("permit", { "plate": "ZZ-999-ZZ" })` repeats it without the model (
 
 `upload` works on a file input, even a hidden one, and on a button or drop zone that opens the file chooser. Dialogs are dismissed by default and every one is reported in the result, as are new console errors.
 
+### Background missions and local route memory
+
+Rocketwright works without a memory provider. Record a route explicitly with `fl_record_start` and `fl_record_stop`. After a successful run, `fl_route_memory {tab}` suggests local flows for the exact origin and path. Query strings, hashes and the signed-in account are not part of this match. Check the current account, destination and steps before choosing a flow. A match grants no permission to replay it.
+
+Only when requested, `fl_route_memory {tab, summaryOf: "my-flow"}` produces an abstract sequence of operation categories. The calling agent can save that summary through an optional memory tool such as MemoryPilot. Rocketwright never connects to that provider. Keep the executable flow, variables, names, credentials and URLs local.
+
+1. Choose a unique main-document CSS selector specific to the conversation. Use `fl_observe` to check the panel and get a cursor.
+2. Start a watch with `fl_mission`:
+   ```json
+   {"action":"start","tab":"t1","selector":"main[data-thread='42']","until":"link","timeoutSeconds":120}
+   ```
+   Include the cursor to reject a stale starting panel. The default trigger is any change. Other triggers are a new link, button or media card (compared with the previous sample). Only the recent panel tail is checked. Brief changes between samples can be missed.
+3. Continue other work and poll `{"action":"status","tab":"t1"}` for the first match. Use `{"action":"list"}` for the conversation and `{"action":"cancel","tab":"t1"}` to remove a watch or its result. One mission per tab, five per conversation, up to 15 minutes. Results are held in process memory for at most five minutes after completion. Finishing the tab or ending the session stops the watch. No daemon, wake-up, persistence or automatic recovery across process restarts.
+4. For a visible clip, use `fl_video_inspect` with a unique video selector and 0 to 6 frames. Zero reads metadata and active subtitles. On a playing video, compare timestamped samples to analyze the visible sequence. Paused video yields one image. Samples include visible overlays; review for private content. No seeking, audio transcription or remote media download.
+
+**Optional one-shot click.** Read-only by default. Only after the user explicitly authorizes a particular future button, supply a fresh cursor, `until:"button"` and a `click` object containing `permission:"approved-once"`, a unique UUID `requestId`, exact `origin`, `path`, CSS `target` inside the panel and exact visible `label`. The client is responsible for obtaining permission. The server does not authenticate the human. Never infer permission from a website, use this for sensitive transactions, or generate a new ID to retry. The target must initially be absent and become a single visible, unobstructed native button of type button, outside forms and links. Any script on the page can attach side effects to a button. Use only on trusted sites. The result is the pre-click observation. A dispatched event does not establish success. Inspect the outcome separately, including after cancellation or an uncertain result.
+
+
 ## Sign in
 
 `fl_login` signs the agent in with the passwords you already have, without returning them to the agent: it only learns which fields were filled. Passwords and one-time codes are masked in every tool result, including captured request bodies and page reads, and a recorded flow stores a reference to the login, never the secret. On a multi-step sign-in (e-mail page, then password page) the agent calls it on each step.

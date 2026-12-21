@@ -47,7 +47,6 @@ function readPanel(selector: string) {
     let host, destination;
     if (el instanceof HTMLAnchorElement && /^https?:$/.test(el.protocol)) {
       const url = new URL(el.href);
-      links.push(el.href);
       host = url.hostname;
       if (host === 'l.instagram.com' || host === 'l.facebook.com') {
         const raw = url.searchParams.get('u') || '';
@@ -59,15 +58,16 @@ function readPanel(selector: string) {
       duration: Number.isFinite(el.duration) ? el.duration : null,
       tracks: Array.from(el.textTracks, track => track.language.slice(0, 24)).slice(0, 6),
     } : undefined;
+    links.push(host && el instanceof HTMLAnchorElement ? el.href : "");
     cards.push({ kind, label, host, destination, media });
   }
-  return { links, text: lines.reverse().join(' ').slice(-1200), cards: cards.reverse() };
+  return { links: links.reverse(), text: lines.reverse().join(' ').slice(-1200), cards: cards.reverse() };
 }
 
 const key = randomBytes(32);
 const digest = (s: string) => createHmac('sha256', key).update(s).digest('hex').slice(0, 32);
 
-export async function observe({ tab, selector, cursor, waitMs = 0 }: z.infer<typeof observation>, signal?: AbortSignal) {
+export async function observe({ tab, selector, cursor, waitMs = 0 }: z.infer<typeof observation>, signal?: AbortSignal, cardKeys?: string[]) {
   if (waitMs && !cursor) throw new Error('Read once without waitMs to obtain a cursor.');
   const page = getTab(tab);
   const url = page.url();
@@ -86,6 +86,9 @@ export async function observe({ tab, selector, cursor, waitMs = 0 }: z.infer<typ
     check();
     const { links, ...panel } = await withDeadline(page.evaluate(readPanel, selector), 3000);
     check();
+    if (cardKeys) {
+      cardKeys.splice(0, cardKeys.length, ...panel.cards.map((card, index) => digest(JSON.stringify([card, links[index]]))));
+    }
     const next = scope + digest(JSON.stringify([links, redact(JSON.stringify(panel))]));
     if (cursor !== next) return JSON.stringify({ status: cursor ? 'changed' : 'initial', cursor: next, ...panel });
     const left = end - Date.now();
