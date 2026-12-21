@@ -32,9 +32,13 @@ export function fillContactFields({ origin, fields }: Pick<Prefill, 'origin' | '
       ...(field.getAttribute('aria-labelledby') ?? '').split(/\s+/).map(id => document.getElementById(id)?.textContent),
       ...Array.from(field.labels ?? [], label => label.textContent)].filter(Boolean).join(' ');
     const words = hints.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_]/g, ' ').toLowerCase();
+    // International phone controls can share a label with the dialing prefix.
+    const codeHints = field.type === 'tel'
+      ? words.replace(/\b(?:intl\.?|international) code(?= phone number\b)/g, '')
+      : words;
     if (/captcha|challenge|verif|security|password|passcode|onetime|otp/i.test(hints.replace(/[-_ ]/g, ''))
         || /pin\b|token|payment|credit|card|cvc|cvv|bank|3ds|authentic|characters in|human|robot|answer|puzzle|sms|secret|\bcc /.test(words)
-        || /\bcode\b/.test(words.replace(/\b(postal|zip|country|dial|area|region) code\b/g, ''))) throw reject();
+        || /\bcode\b/.test(codeHints.replace(/\b(postal|zip|country|dial|area|region) code\b/g, ''))) throw reject();
     if (field instanceof HTMLSelectElement) {
       if (field.multiple || !/\b(country|province|region|state|dial|area)\b/.test(words)) throw reject();
       const options = Array.from(field.options).filter(option => !option.matches(':disabled') && option.value &&

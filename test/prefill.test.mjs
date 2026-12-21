@@ -78,3 +78,15 @@ test('supports country codes and rejects disguised challenge identifiers', async
   assert.equal(await page.locator('[data-fl=e5]').inputValue(), 'country:FR');
   await assert.rejects(fill(page, [{ ref: 'e6', value: 'test' }]), /not an available/);
 });
+test('a shared international dialing label is valid only for a telephone field', async t => {
+  const page = await form(t, `
+    <label>Work Phone Number Intl. Code Phone Number<input type="tel" name="workContactPhone" data-fl="e5"></label>
+    <label>Intl. Code Phone Number<input name="phone" data-fl="e6"></label>
+    <label>Intl. Code Phone Number<input type="tel" name="verificationCode" data-fl="e7"></label>
+    <label>Phone Code<input type="tel" name="phone" data-fl="e8"></label>`);
+  await fill(page, [{ ref: 'e5', value: '12345' }]);
+  assert.equal(await page.locator('[data-fl=e5]').inputValue(), '12345');
+  for (const ref of ['e6', 'e7', 'e8']) {
+    await assert.rejects(fill(page, [{ ref, value: 'test' }]), /not an available/);
+  }
+});
