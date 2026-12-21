@@ -1,5 +1,6 @@
 import { withHandoff } from './handoff.js';
 import './legacy.js';
+import { observation, observe } from './observe.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
@@ -466,6 +467,11 @@ export function buildServer(): McpServer {
     description: 'Re-read a tab: interactive elements with refs, headings and the start of the text. Always the whole page, unless diff=true (only what changed since the last snapshot you received).',
     inputSchema: { tab: z.string(), diff: z.boolean().optional(), ...snapOpts },
   }, guard(async ({ tab, diff, text: t, max, within }) => snapshot(getTab(tab), { text: t, max, within, diff: !!diff })));
+
+  s.registerTool('fl_observe', {
+    description: 'Read recent visible text, buttons, link hosts and media metadata in one unique panel. Pass cursor and waitMs for changes. Read only. A change does not prove delivery. Never retry a submission on timeout.',
+    inputSchema: observation.shape,
+  }, guard(observe));
 
   s.registerTool('fl_extract', {
     description: 'Run JavaScript in the page and return the result. Fastest way to pull tables, lists or links.',
