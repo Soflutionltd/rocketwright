@@ -47,10 +47,21 @@ export function fillContactFields({ origin, fields }: Pick<Prefill, 'origin' | '
       return { field, next: options[0]!.value };
     }
     if (!['text', 'tel', 'email'].includes(field.type) || field.readOnly) throw reject('input type or read-only');
-    if (field.value && field.value !== value) throw reject('already filled');
+    let next = value;
+    if (field.value && field.value !== value) {
+      // Some address forms delete accented letters instead of folding them.
+      // Only repair that exact loss on a repeated request for the same address.
+      const folded = value.normalize('NFD').replace(/\p{M}/gu, '');
+      const stripped = value.replace(/[\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u00ff]/g, '');
+      if (field.type !== 'text' || !/\b(street|town|city)\b/.test(words)
+          || field.value !== stripped || folded === value || !/^[ -~]+$/.test(folded)) {
+        throw reject('already filled');
+      }
+      next = folded;
+    }
     if (!/\b(organization|company|legal entity|given name|first name|last name|family name|full name|street|address|town|city|postal|zip|e ?mail|phone|telephone|tel)\b/.test(words)) throw reject('unknown label');
     if (field.maxLength >= 0 && value.length > field.maxLength) throw reject('length limit');
-    return { field, next: value };
+    return { field, next };
   };
   const targets = fields.map(resolve);
   // Site handlers may request submission as a side effect of a change event.
@@ -72,6 +83,7 @@ export function fillContactFields({ origin, fields }: Pick<Prefill, 'origin' | '
         field.dispatchEvent(new Event(type, { bubbles: true }));
         if (attempted) throw new Error('Blocked a form submission. Check the form before continuing.');
       }
+      if (field.value !== next) throw new Error('The site changed the field value. Verify the form before continuing.');
     }
   } finally {
     window.removeEventListener('submit', blockSubmit, true);

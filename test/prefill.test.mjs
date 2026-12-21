@@ -109,3 +109,19 @@ test('a prefix option abutting its dialing label still identifies a phone field'
   await fill(page, [{ ref: 'e5', value: '12345' }]);
   assert.equal(await page.locator('[data-fl=e5]').inputValue(), '12345');
 });
+test('repairs only exact accented-letter loss in addresses, leaving other filled inputs alone', async t => {
+  const page = await form(t, `
+    <label>Town / City<input data-fl="e5"></label>
+    <label>Street Address<input data-fl="e6" value="Other"></label>
+    <label>Given Name<input data-fl="e7" value="Romy"></label>`);
+  await page.locator('[data-fl=e5]').evaluate(field => {
+    field.oninput = () => { field.value = field.value.replace(/é/g, ''); };
+  });
+  const town = [{ ref: 'e5', value: 'Montréal' }];
+  await assert.rejects(fill(page, town), /site changed/);
+  assert.equal(await page.locator('[data-fl=e5]').inputValue(), 'Montral');
+  await fill(page, town);
+  assert.equal(await page.locator('[data-fl=e5]').inputValue(), 'Montreal');
+  await assert.rejects(fill(page, [{ ref: 'e6', value: 'Allée' }]), /already filled/);
+  await assert.rejects(fill(page, [{ ref: 'e7', value: 'Roméy' }]), /already filled/);
+});
