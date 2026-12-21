@@ -90,3 +90,22 @@ test('a shared international dialing label is valid only for a telephone field',
     await assert.rejects(fill(page, [{ ref, value: 'test' }]), /not an available/);
   }
 });
+test('normalizes multiline dialing labels and keeps security markers private', async t => {
+  const page = await form(t, `
+    <label for="phone">Phone Number <select><option>33</option></select>
+      Intl. Code
+      Phone Number <input type="tel" name="phone" id="phone" data-fl="e5">
+    </label>
+    <label>Phone Number <input type="tel" name="phone" aria-label="Cap Tcha private" data-fl="e6"></label>`);
+  await fill(page, [{ ref: 'e5', value: '12345' }]);
+  assert.equal(await page.locator('[data-fl=e5]').inputValue(), '12345');
+  await assert.rejects(fill(page, [{ ref: 'e6', value: 'test' }]), error =>
+    /protected field/.test(error.message) && !error.message.includes('private'));
+});
+test('a prefix option abutting its dialing label still identifies a phone field', async t => {
+  const page = await form(t, `
+    <label for="mobile">Phone Number<select><option>1-876</option></select>Intl. CodePhone Number</label>
+    <input id="mobile" type="tel" name="phone" data-fl="e5">`);
+  await fill(page, [{ ref: 'e5', value: '12345' }]);
+  assert.equal(await page.locator('[data-fl=e5]').inputValue(), '12345');
+});

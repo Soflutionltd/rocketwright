@@ -22,33 +22,34 @@ export function fillContactFields({ origin, fields }: Pick<Prefill, 'origin' | '
   const resolve = ({ ref, value }: Prefill['fields'][number]) => {
     const matches = document.querySelectorAll(`[data-fl="${ref}"]`);
     const field = matches[0];
-    const reject = () => new Error(`Ref ${ref} is not an available ordinary contact field. Check the form before continuing.`);
+    const reject = (reason: string) => new Error(`Ref ${ref} is not an available ordinary contact field (${reason}). Check the form before continuing.`);
     if (matches.length !== 1 || !(field instanceof HTMLInputElement || field instanceof HTMLSelectElement)
         || field.matches(':disabled') || field.closest('[hidden],[inert],[aria-hidden="true"]')
         || !field.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
-        || !field.getClientRects().length) throw reject();
+        || !field.getClientRects().length) throw reject('not uniquely visible and enabled');
     const hints = [field.name, field.id, field.autocomplete, field.getAttribute('aria-label'),
       field.getAttribute('placeholder'), field.title, field.getAttribute('aria-describedby'),
       ...(field.getAttribute('aria-labelledby') ?? '').split(/\s+/).map(id => document.getElementById(id)?.textContent),
       ...Array.from(field.labels ?? [], label => label.textContent)].filter(Boolean).join(' ');
-    const words = hints.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_]/g, ' ').toLowerCase();
+    const words = hints.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_\s]+/g, ' ').trim().toLowerCase();
     // International phone controls can share a label with the dialing prefix.
     const codeHints = field.type === 'tel'
-      ? words.replace(/\b(?:intl\.?|international) code(?= phone number\b)/g, '')
+      ? words.replace(/(?:\b|(?<=\d))(?:intl\.?|international) code(?= phone number\b)/g, '')
       : words;
-    if (/captcha|challenge|verif|security|password|passcode|onetime|otp/i.test(hints.replace(/[-_ ]/g, ''))
-        || /pin\b|token|payment|credit|card|cvc|cvv|bank|3ds|authentic|characters in|human|robot|answer|puzzle|sms|secret|\bcc /.test(words)
-        || /\bcode\b/.test(codeHints.replace(/\b(postal|zip|country|dial|area|region) code\b/g, ''))) throw reject();
+    if (/captcha|challenge|verif|security|password|passcode|onetime|otp/i.test(hints.replace(/[-_\s]/g, ''))
+        || /pin\b|token|payment|credit|card|cvc|cvv|bank|3ds|authentic|characters in|human|robot|answer|puzzle|sms|secret|\bcc /.test(words)) throw reject('protected field');
+    if (/\bcode\b/.test(codeHints.replace(/\b(postal|zip|country|dial|area|region) code\b/g, ''))) throw reject('unrecognized code label');
     if (field instanceof HTMLSelectElement) {
-      if (field.multiple || !/\b(country|province|region|state|dial|area)\b/.test(words)) throw reject();
+      if (field.multiple || !/\b(country|province|region|state|dial|area)\b/.test(words)) throw reject('unsupported selection');
       const options = Array.from(field.options).filter(option => !option.matches(':disabled') && option.value &&
         (option.value === value || option.label.trim() === value));
       if (options.length !== 1) throw new Error(`Choose a unique available option for ${ref}.`);
       return { field, next: options[0]!.value };
     }
-    if (!['text', 'tel', 'email'].includes(field.type) || field.readOnly || field.value && field.value !== value
-        || !/\b(organization|company|legal entity|given name|first name|last name|family name|full name|street|address|town|city|postal|zip|e ?mail|phone|telephone|tel)\b/.test(words)
-        || field.maxLength >= 0 && value.length > field.maxLength) throw reject();
+    if (!['text', 'tel', 'email'].includes(field.type) || field.readOnly) throw reject('input type or read-only');
+    if (field.value && field.value !== value) throw reject('already filled');
+    if (!/\b(organization|company|legal entity|given name|first name|last name|family name|full name|street|address|town|city|postal|zip|e ?mail|phone|telephone|tel)\b/.test(words)) throw reject('unknown label');
+    if (field.maxLength >= 0 && value.length > field.maxLength) throw reject('length limit');
     return { field, next: value };
   };
   const targets = fields.map(resolve);
