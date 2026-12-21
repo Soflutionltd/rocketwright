@@ -1,3 +1,4 @@
+import { prefillContactFields, prefillSchema } from './prefill.js';
 import { withHandoff } from './handoff.js';
 import './legacy.js';
 import { mission, missionOptions, stopMissions } from './missions.js';
@@ -366,6 +367,11 @@ export function buildServer(): McpServer {
     const shown = show ? `${await showPage(getTab(id))}\n` : '';
     return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}${shown}` + (await snapshot(getTab(id), { text: t ?? (offered ? OFFERED_TEXT : undefined), max, within }));
   }));
+
+  s.registerTool('fl_prefill', {
+    description: 'Fill only ordinary contact inputs and location or dialing selects on a CAPTCHA page. Use the exact HTTPS origin and main-frame refs from fl_snapshot. Supply text or an exact option label or value. Never answers a challenge or submits.',
+    inputSchema: prefillSchema,
+  }, guard(prefillContactFields));
 
   s.registerTool('fl_act', {
     description: 'Run SEVERAL actions in one call (fill a whole form, click, submit, wait, extract) and get one fresh snapshot back. Wait for a new result in the same call when known. Use within to restrict a long list. A failed step stops the batch and returns an error instead of a snapshot. Check effects before continuing. When the tab stays on the same page, the snapshot only lists what changed since the last one you received (+ new, ~ changed, - gone): every other element is still there with the same ref. Pass diff=false, or call fl_snapshot, for the whole page.',
