@@ -50,6 +50,16 @@ describe('reading what a webmail shows', () => {
     assert.equal(read('Dec 31, 2026 10:00'), undefined, 'never in the future');
   });
 
+  test('French Outlook Tuesday is not March when followed by a numeric date', async () => {
+    const { bestTime, parseMailTime } = await import('../dist/mail.js');
+    const now = new Date(2026, 11, 22, 9, 15);
+    const received = new Date(2026, 11, 22, 9, 14);
+    assert.deepEqual(bestTime(['09:14', 'Mar 22/12/2026 09:14'], now, 'fr-FR'), received);
+    assert.deepEqual(parseMailTime('mar. 22/12 09:14', now, 'fr-FR')?.at, received);
+    assert.deepEqual(parseMailTime('Mar 22, 2026 09:14', now, 'en-US')?.at, new Date(2026, 2, 22, 9, 14));
+    assert.deepEqual(parseMailTime('Mar 15/12/2026 09:14', now, 'fr-FR')?.at, new Date(2026, 11, 15, 9, 14));
+  });
+
   test('the code: the number shown on its own, else the first one that is not a year, else pattern', async () => {
     const { extractCode } = await import('../dist/mail.js');
     assert.equal(extractCode('Your code is 4812736. © 2026', ['4812736']), '4812736');

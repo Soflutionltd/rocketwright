@@ -568,7 +568,7 @@ Whose account: when a sign-in step already names the account (the password page 
 
 A saved login whose username is out of date (you just changed the account's e-mail): `fl_login` with `item` and `username` types that username instead, the password still coming from the login.
 
-On a tab where the agent ran JavaScript, `fl_login` opens the same page again in a fresh tab and fills it there (the answer gives the new tab id); `reopen: false` refuses instead.
+If the agent ran JavaScript in a tab, `fl_login` replaces it with a fresh tab in the same browser. Keep the default even when working with one tab. A named password or code field is resolved again only if it still matches uniquely on the same page and frame. If the form changes, inspect the replacement tab with `fl_snapshot` using the ID in the error. Set `reopen: false` to forbid replacement and refuse the fill.
 
 Not supported: Apple Passwords (iCloud Keychain) has no command-line access. One-time codes sent by SMS or a phone prompt: `fl_login` says so and the agent asks you. Codes sent by e-mail: see below.
 

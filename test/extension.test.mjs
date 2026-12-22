@@ -373,6 +373,28 @@ test('the opened tab stays behind the one the user is on, and survives the exten
   await mcp.call('fl_close', { tab });
 });
 
+test('a scripted working tab is replaced once for a named login in the same browser window', async () => {
+  const url = site.url + '/login-step?as=ann@example.com';
+  const form = await mcp.call('fl_open', { url, browser: 'chromium', text: 0 });
+  const tab = /Tab (t\d+)/.exec(form)[1];
+  const field = refOf(form, /password "Password"/);
+  assert.ok(field);
+  const matchingTabs = () => sw.evaluate(async target =>
+    (await chrome.tabs.query({})).filter(t => t.url === target).map(t => t.windowId), url);
+  const before = await matchingTabs();
+  assert.equal(before.length, 1);
+  await mcp.call('fl_extract', { tab, js: 'return document.title' });
+  const out = await mcp.call('fl_login', { tab, field, account: 'ann@example.com', submit: false });
+  const fresh = /opened again in tab (t\d+)/.exec(out)[1];
+  try {
+    assert.match(out, /filled password\./);
+    assert.deepEqual(await matchingTabs(), before);
+    assert.match(await mcp.expectError('fl_extract', { tab: fresh, js: 'return 1' }), /Blocked: this page holds/);
+  } finally {
+    await mcp.call('fl_close', { tab: fresh });
+  }
+});
+
 test('password filling follows the extension settings, and only the user answers a confirmation', async () => {
   const settings = (v) => sw.evaluate((s) => chrome.storage.local.set({ fillSettings: s }), v);
   const tab = /Tab (t\d+)/.exec(await mcp.call('fl_open', { url: site.url + '/login', browser: 'chromium', text: 0 }))[1];

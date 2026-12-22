@@ -1,3 +1,4 @@
+import { prefillContactFields, prefillSchema } from './prefill.js';
 import { observeUnavailable, withHandoff } from './handoff.js';
 import './legacy.js';
 import { mission, missionOptions, stopMissions } from './missions.js';
@@ -22,7 +23,7 @@ import { clearMocks, mock } from './mock.js';
 import { endTraceIfIdle, stopVideo, trace, video } from './evidence.js';
 import { exportFlow } from './export.js';
 import { downloadsReport } from './downloads.js';
-import { fillCode, redact, signIn } from './login.js';
+import { fillCode, loginFieldAfterReopen, loginFieldBeforeReopen, redact, signIn } from './login.js';
 import { confirmCourlyLogin } from './courly-login.js';
 import { mailCode, mailLink } from './mail.js';
 import { recorder } from './recorder.js';
@@ -176,7 +177,7 @@ export const SERVER_INSTRUCTIONS = [
   'When the user asks you to look at or take "my tab" or "this tab" (or says just "tab") without naming it, call fl_adopt {offered:true} at once, as your first call, and answer from the snapshot it returns (it holds the page\'s text) without reading the page again: it takes the tab they offered with "Give this tab to my agent" in the extension popup. If none is offered, ask them to click that button and, when the profile is known, immediately wait with fl_adopt {offered:true,browser:"profile-name",waitMs:30000}; a line they paste ("Rocketwright tab: brave-antoine #2033319586 (example.com)") is fl_adopt {browser:"brave-antoine", id:2033319586}.',
   'Prefer fl_adopt on a tab the user already opened (fl_tabs all:true lists them with an id: fl_adopt {browser, id}), then fl_open; batch steps in fl_act; read with fl_snapshot rather than screenshots. A tab your click opens is driven at once and named in the answer. Files: {do:"download", ref, dir, filename} clicks once and answers the file\'s path, size and type once it is whole (a button in a frame of another site included); never click a download button again to retry, read fl_downloads first. A file a plain click downloaded is named in the answer.',
   'Putting a page in front of the user: you work in the background, silently, and nothing takes the user\'s screen, except when they have to see or do something in a page. Then, BEFORE any message that sends them to a tab (look at it, check it, sign in, solve a CAPTCHA, type a code, approve a payment), call fl_show {tab}: the tab becomes active, its window comes out of the Dock and to the front, and the browser\'s app comes in front of the app they are in. Never write "go to tab N" or "the window is behind" without having called it, and never ask them to look for a window. fl_open, fl_adopt and fl_release take show:true to do it in the same call. A CAPTCHA or a bank\'s 3-D Secure check is put in front of them by itself, and the answer says "Waiting for the user": tell them in one line what to do, then wait with fl_show {tab, wait:<seconds>}.',
-  'A tab cut off by another extension (a password manager\'s frame) or where you ran JavaScript: fl_reopen opens its page in a fresh tab (fl_login does it by itself); if it gets cut off again, ask the user to set that extension\'s "Site access" to "On click".',
+  'A tab cut off by another extension (a password manager\'s frame) or where you ran JavaScript: fl_reopen opens its page in a fresh tab (fl_login does it by itself, so leave reopen at its default even for a single working tab); if it gets cut off again, ask the user to set that extension\'s "Site access" to "On click".',
 ].join('\n');
 
 /** The line telling which window of the user's browser a tab is in, or nothing. */
@@ -367,6 +368,11 @@ export function buildServer(): McpServer {
     return `Tab ${id} [${tabBrowser(id)}]\n${await windowLine(id)}${shown}` + (await snapshot(getTab(id), { text: t ?? (offered ? OFFERED_TEXT : undefined), max, within }));
   }));
 
+  s.registerTool('fl_prefill', {
+    description: 'Fill only ordinary contact inputs and location or dialing selects on a CAPTCHA page. Use the exact HTTPS origin and main-frame refs from fl_snapshot. Supply text or an exact option label or value. Never answers a challenge or submits.',
+    inputSchema: prefillSchema,
+  }, guard(prefillContactFields));
+
   s.registerTool('fl_act', {
     description: 'Run SEVERAL actions in one call (fill a whole form, click, submit, wait, extract) and get one fresh snapshot back. Wait for a new result in the same call when known. Use within to restrict a long list. A failed step stops the batch and returns an error instead of a snapshot. Check effects before continuing. When the tab stays on the same page, the snapshot only lists what changed since the last one you received (+ new, ~ changed, - gone): every other element is still there with the same ref. Pass diff=false, or call fl_snapshot, for the whole page.',
     inputSchema: { tab: z.string(), actions: z.array(actionSchema).min(1), snapshot: z.boolean().optional(), diff: z.boolean().optional().describe('false: always the whole page (default: only the changes when the page is the same).'), ...snapOpts },
@@ -379,10 +385,10 @@ export function buildServer(): McpServer {
       item: z.string().optional().describe('Login ID, title or username in a password manager CLI, when several match the site.'),
       username: z.string().optional().describe('With item only: the identifier to type instead of the saved login\'s own, e.g. the account\'s new e-mail when the user just changed it and the password manager still holds the old one. The password still comes from that login.'),
       account: z.string().optional().describe('Username or e-mail of the account the user asked to work on. Set it whenever the user said whose account it is (a client, a colleague, a second account of theirs): a saved login for any other account is then refused instead of used, even when it is the only one for the site.'),
-      source: z.string().optional().describe('Only this source: browser, 1password, bitwarden, dashlane, lastpass, protonpass, keepassxc or command.'),
+      source: z.string().optional().describe('Only this source: localvault, browser, 1password, bitwarden, dashlane, lastpass, protonpass, keepassxc or command.'),
       submit: z.boolean().optional().describe('Press Enter after filling (default true).'),
       field: z.string().optional().describe('Ref (eN, from fl_snapshot) of the one password or one-time code field to fill, e.g. a "Confirm access" password prompt; never a field name of the saved login. Any other kind of field is refused.'),
-      reopen: z.boolean().optional().describe('Default true: when this tab ran your JavaScript, or was cut off by another extension (a password manager\'s frame), its page is opened again in a fresh tab and filled there; the answer gives the new tab id. false: refuse instead.'),
+      reopen: z.boolean().optional().describe('Default true: replace a scripted or disconnected tab in the same browser and return the new tab id. Keep the default for a single working tab. A named field must match uniquely on the fresh page. Set false only to forbid replacement.'),
       ...snapOpts,
     },
   }, guard(async ({ tab, item, username, account, source, submit, field, reopen, text: t, max, within }) => {
@@ -397,13 +403,25 @@ export function buildServer(): McpServer {
       page = getTab(id);
       moved = `Tab ${tab} was no longer driven (${(e as Error).message.replace(/^Tab \S+ is no longer driven: /, '').split('. ')[0]}): its page was opened again in tab ${id} and filled there. If another extension cut it off, ask the user to set that extension's "Site access" to "On click".`;
     }
+    let previousField;
     if (agentRanJs(page) && reopen !== false) {
+      if (field !== undefined) previousField = await loginFieldBeforeReopen(page, field);
       id = await reopenTab(tab);
       page = getTab(id);
       const old = await retireTab(tab);
       moved = `Tab ${tab} had run your JavaScript, which could catch what gets filled: its page was opened again in tab ${id} and filled there (tab ${tab} ${old}). Use tab ${id} from now on.`;
     }
-    const r = await signIn(page, { item, source, submit, account, field, username });
+    let r;
+    try {
+      if (id !== tab && field !== undefined) {
+        if (!previousField) throw new Error('The original field could not be verified. Nothing was filled.');
+        field = await loginFieldAfterReopen(page, previousField);
+      }
+      r = await signIn(page, { item, source, submit, account, field, username });
+    } catch (error) {
+      if (id === tab) throw error;
+      throw new Error(`Tab ${tab} was replaced. Check fl_snapshot on ${id} before continuing. ${(error as Error).message}`);
+    }
     recorder.addStep(page, { do: 'login', source: r.source, ...(r.item ? { item: r.item } : {}), ...(username ? { username: username.trim() } : {}), ...(account ? { account } : {}), ...(submit === false ? { submit } : {}) } as Step);
     await domQuiet(page);
     return `${moved ? `${moved}\nTab ${id} [${tabBrowser(id)}]\n` : ''}${r.text}\n\n${await snapshot(page, { text: t, max, within })}`;
