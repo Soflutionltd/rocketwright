@@ -149,15 +149,12 @@ export function parseMailTime(text: string, now: Date = new Date(), lang = 'en-U
   let month = -1;
   let day = -1;
   const iso = /\b(20\d{2})-(\d{1,2})-(\d{1,2})\b/.exec(rest);
+  // A complete numeric date takes precedence over weekday abbreviations such as French Mar (Tuesday).
   const numeric = /\b(\d{1,2})[/.](\d{1,2})(?:[/.](\d{2,4}))?\b/.exec(rest);
   const dayMonth = /\b(\d{1,2})\.? ([a-zäéèûôüç]{3,})\.?/.exec(rest);
   const monthDay = /\b([a-zäéèûôüç]{3,})\.? (\d{1,2})\b/.exec(rest);
   if (iso) {
     year = Number(iso[1]); month = Number(iso[2]) - 1; day = Number(iso[3]);
-  } else if (dayMonth && monthOf(dayMonth[2]!) >= 0) {
-    day = Number(dayMonth[1]); month = monthOf(dayMonth[2]!);
-  } else if (monthDay && monthOf(monthDay[1]!) >= 0) {
-    month = monthOf(monthDay[1]!); day = Number(monthDay[2]);
   } else if (numeric) {
     const a = Number(numeric[1]);
     const b = Number(numeric[2]);
@@ -165,6 +162,10 @@ export function parseMailTime(text: string, now: Date = new Date(), lang = 'en-U
     month = (monthFirst ? a : b) - 1;
     day = monthFirst ? b : a;
     if (numeric[3]) year = Number(numeric[3].length === 2 ? `20${numeric[3]}` : numeric[3]);
+  } else if (dayMonth && monthOf(dayMonth[2]!) >= 0) {
+    day = Number(dayMonth[1]); month = monthOf(dayMonth[2]!);
+  } else if (monthDay && monthOf(monthDay[1]!) >= 0) {
+    month = monthOf(monthDay[1]!); day = Number(monthDay[2]);
   }
   const y4 = /\b(20\d{2})\b/.exec(rest);
   if (year < 0 && y4) year = Number(y4[1]);
