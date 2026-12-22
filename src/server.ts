@@ -1,4 +1,4 @@
-import { withHandoff } from './handoff.js';
+import { observeUnavailable, withHandoff } from './handoff.js';
 import './legacy.js';
 import { mission, missionOptions, stopMissions } from './missions.js';
 import { recallRoute, routeOptions } from './route-memory.js';
@@ -7,7 +7,7 @@ import { observation, observe } from './observe.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { BrowserContext } from 'playwright-core';
 import { z } from 'zod';
-import { act, idOf, bookTabs, explainCutOff, recoverTab, resumeMine, closeOpenTabById, workTabs, finishPage, letGo, adoptTab, adoptOfferedTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type ActionFailure, type Step } from './engine.js';
+import { act, idOf, bookTabs, explainCutOff, recoverTab, resumeMine, closeOpenTabById, workTabs, finishPage, letGo, adoptTab, adoptOfferedTab, announceMine, adoptTabById, adoptTabByName, adoptTabByNumber, agentRanJs, reopenTab, retireTab, showPage, takeOpenNote, takeReusedFrom, windowLabel, assertNoSecret, releaseTab, closeTab, consoleLog, domQuiet, drivenIn, elementByRef, getTab, unavailableTab, hideForeignFrames, humanStepIn, mainFrameSelector, listTabs, openTab, snapshot, tabBrowser, tabWhere, waitForPerson, type Action, type ActionFailure, type Step } from './engine.js';
 import { runFlow, runMany } from './flows.js';
 import { AGENT, getDriven, TEST } from './browser.js';
 import { evaluateInExtension } from './test-browser.js';
@@ -468,10 +468,19 @@ export function buildServer(): McpServer {
     return `${r.text}\nTab ${r.id} [${tabBrowser(r.id)}]\n${await snapshot(getTab(r.id), { text: t, max, within })}`;
   }));
 
+  const readTab = guard(async ({ tab, diff, text, max, within }: {
+    tab: string; diff?: boolean; text?: number; max?: number; within?: string;
+  }) => snapshot(getTab(tab), { text, max, within, diff: !!diff }));
   s.registerTool('fl_snapshot', {
     description: 'Re-read a tab: interactive elements with refs, headings and the start of the text. Always the whole page, unless diff=true (only what changed since the last snapshot you received).',
     inputSchema: { tab: z.string(), diff: z.boolean().optional(), ...snapOpts },
-  }, guard(async ({ tab, diff, text: t, max, within }) => snapshot(getTab(tab), { text: t, max, within, diff: !!diff })));
+  }, async (args, extra) => {
+    const reply = await readTab(args, extra);
+    if (reply.isError && unavailableTab(args.tab) && observeUnavailable(args.tab)) {
+      return { ...text(`Tab ${args.tab} is unavailable. Verify the previous outcome separately. Never repeat a submission.`), isError: true };
+    }
+    return reply;
+  });
 
   s.registerTool('fl_mission', {
     description: 'Watch one specific panel in the background. Start with tab and selector; read status or cancel with tab. List shows your jobs. Stops on the first match, human check, navigation or timeout. Read only unless a single exact future button was approved by the user. Never replay a dispatched or uncertain click.',

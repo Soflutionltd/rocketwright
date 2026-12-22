@@ -6,12 +6,20 @@ const key = 'com.soflution.mcphub/navigation';
 const generation = randomUUID();
 type Focus = 'confirmed' | 'requested' | 'failed' | 'none';
 type Observation = { version: 1; tab: string; kind: HumanStepKind | 'clear' | 'unknown'; focus: Focus; generation: string; origin: string };
-const calls = new AsyncLocalStorage<{ observation?: Observation }>();
+type Handoff = { observation?: Observation | { version: 1; tab: string; kind: 'unavailable'; generation: string } };
+const calls = new AsyncLocalStorage<Handoff>();
+
+export function observeUnavailable(tab: string) {
+  const call = calls.getStore();
+  if (!call || !/^t[0-9]{1,15}$/.test(tab)) return false;
+  call.observation = { version: 1, tab, kind: 'unavailable', generation };
+  return true;
+}
 
 /** Only the server can report a handoff. Never infer one from page text or share it across calls. */
 export async function withHandoff(meta: Record<string, unknown> | undefined, run: () => unknown) {
   if (meta?.[key] !== 1) return run();
-  const context: { observation?: Observation } = {};
+  const context: Handoff = {};
   return calls.run(context, async () => {
     const reply = await run();
     if (!context.observation || !reply || typeof reply !== 'object') return reply;

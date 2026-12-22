@@ -157,6 +157,27 @@ test('negotiated navigation metadata is tab-scoped and excludes page text and UR
   }
 });
 
+test('only an unavailable snapshot reports loss, scoped to the caller and without page data', async () => {
+  const key = 'com.soflution.mcphub/navigation';
+  const tab = tabOf(await call('fl_open', { url: site.url + '/search?private=lost' }));
+  const read = (id) => client.callTool({ name: 'fl_snapshot', arguments: { tab },
+    _meta: { [key]: 1, 'com.soflution.mcphub/session': { id } } });
+  assert.equal((await read('two'))._meta?.[key], undefined);
+  assert.equal((await read('one'))._meta[key].kind, 'clear');
+  const { getTab } = await import('../dist/engine.js');
+  const { runAs, conversationFrom } = await import('../dist/conversation.js');
+  await runAs(conversationFrom({ 'com.soflution.mcphub/session': { id: 'one' } }), () => getTab(tab).close());
+  const lost = await read('one');
+  assert.equal(lost.isError, true);
+  assert.doesNotMatch(lost.content[0].text, /fl_reopen|private=lost/);
+  assert.deepEqual(lost._meta[key], { version: 1, tab, kind: 'unavailable', generation: lost._meta[key].generation });
+  assert.match(lost._meta[key].generation, /^[a-f0-9-]{36}$/);
+  assert.equal((await read('two'))._meta?.[key], undefined);
+  const plain = await client.callTool({ name: 'fl_snapshot', arguments: { tab },
+    _meta: { 'com.soflution.mcphub/session': { id: 'one' } } });
+  assert.equal(plain._meta?.[key], undefined);
+});
+
 test('fl_open closes only its own tab, including failed waits, extraction and navigation', async () => {
   const original = await call('fl_open', { url: site.url, snapshot: false }, 'two');
   assert.doesNotMatch(original, /Title:/);

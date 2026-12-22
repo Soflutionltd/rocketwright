@@ -4,6 +4,10 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.15 (2026-12-22)
+
+- Report a lost tab to McpHub after snapshot recovery fails. Agents can check the outcome on another page without replaying the interrupted action or sharing page content.
+
 ## 2.16.13 (2026-12-17)
 
 - Clicks can wait for a new, exact confirmation with `readyText`. Recordings preserve that check. Existing confirmation text stops the click before submission.

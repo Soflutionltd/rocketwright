@@ -908,6 +908,9 @@ export async function openTab(url?: string, browserName?: string, placement: Pla
   const wanted = url && where.viaExtension ? siteOf(url) : '';
   const anchor = where.viaExtension && placement.window === undefined ? sharedAnchor(where.name) : undefined;
   if (anchor !== undefined) {
+    if (!reuse && wanted && !placement.evenIfSiteOpen && (ownTabOn(where, wanted) || await siteOpenIn(where, wanted))) {
+      throw new Error(`${wanted} is already open in ${where.name}. Inspect the existing tab without replacing it.`);
+    }
     const own = reuse && wanted && !placement.evenIfSiteOpen ? ownTabOn(where, wanted) : null;
     if (own && url) {
       assertAllowed(url);
@@ -1554,6 +1557,15 @@ function assertMine(id: string, page: Page) {
   if (mine(page)) return;
   const who = conversationById(stateOf(page).owner ?? LOCAL.id);
   throw new Error(`Tab ${id} belongs to another conversation${who?.label ? ` (${conversationLine(who)})` : ''}: each conversation drives its own tabs only. List yours with fl_tabs, or open one with fl_open.`);
+}
+
+// Check the registry after idle recovery. A live tab with a failed read is not lost.
+export function unavailableTab(id: string): boolean {
+  if (dormant.has(id)) return false;
+  const page = tabs.get(id);
+  if (page) return page.isClosed() && mine(page);
+  const gone = goneTabs.get(id);
+  return !gone || gone.owner === currentConversation().id;
 }
 
 export function getTab(id: string): Page {
