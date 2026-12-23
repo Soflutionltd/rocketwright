@@ -4,6 +4,10 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.16 (2026-12-23)
+
+- Added a self-contained macOS engine for ArcCode and a standalone installer for Claude Code and Codex. Existing Rocketwright and McpHub connections are preserved. Browser access still requires approval in the extension.
+
 ## 2.16.15 (2026-12-22)
 
 - Report a lost tab to McpHub after snapshot recovery fails. Agents can check the outcome on another page without replaying the interrupted action or sharing page content.

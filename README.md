@@ -75,12 +75,16 @@ Rocketwright treats the browser like a JIT compiler treats code:
   - in attach mode on macOS, it may quit and restart **Chrome for Testing** (never another browser) to open a debugging port on `127.0.0.1:9222`;
   - only when you run `--separate-profile` yourself: a copy of a browser profile, a launcher in `~/Applications`, and a renamed original profile.
 - **It does not install a browser.** The extension drives the browsers you already have. The dedicated browser of the default `attach` mode is a Chrome for Testing that you install; `launch` mode needs a Chromium: `rocketwright install-browser` downloads one ([Browser modes](#browser-modes)).
-- **It updates itself** from npm, unless you turn that off ([Automatic updates](#automatic-updates)). The extension installed from the Chrome Web Store is updated by the browser.
+- **The npm launcher updates itself** from npm, unless you turn that off ([Automatic updates](#automatic-updates)). The extension installed from the Chrome Web Store is updated by the browser.
 - **One maintainer, a young project, no outside audit.** The first release is from 26 October 2026 and releases are frequent ([CHANGELOG.md](CHANGELOG.md)). No audit report by an outside security firm has been published. What Rocketwright protects and what it does not is written in [SECURITY.md](SECURITY.md), and the benchmark below was run by the author.
 
 ## Install
 
 The shortest path: add Rocketwright to your agent, then install the extension in the browser you use.
+
+**macOS kit for Claude Code and Codex.** With either client CLI installed, double-click `Install Rocketwright.command` and choose one client or both. This registers a user-level server in each selected client, unless an existing Rocketwright, Flintrail or McpHub connection is detected. If you already use McpHub, manage Rocketwright there. Restart your clients and follow step 2. The kit uses extension mode and includes Node.js. Install a newer kit the same way to update. ArcCode includes the same engine and updates it with the app.
+
+To stage a kit from a clean checkout on a Mac with Node.js and npm, run `bash scripts/stage-macos.sh arm64 ./Rocketwright-Kit --installer` (`x64` for Intel). Keep the folder together.
 
 **1. Add Rocketwright to your agent.**
 
@@ -150,6 +154,8 @@ Clients connect to `http://host:8931/mcp` with `Authorization: Bearer <token>`. 
 - **Secrets** captured by `fl_capture_secret` go to the vault you name (the McpHub vault or 1Password), not to Rocketwright's files.
 
 ## Uninstall
+
+For the macOS kit, remove its user-level entry with `claude mcp remove --scope user rocketwright` or `codex mcp remove rocketwright`. Once no client uses it, remove `~/Library/Application Support/Rocketwright/Runtime`. Keep shared browser data if you still use ArcCode or McpHub.
 
 Remove the server from each agent first, so nothing starts it again:
 

@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+unset NODE_OPTIONS NODE_PATH ROCKETWRIGHT_TOKEN FLINTRAIL_TOKEN
+export ROCKETWRIGHT_MODE=extension
+export SOFLUTION_AUTO_UPDATE=0 NO_UPDATE_NOTIFIER=1
+here=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)
+exec "$here/bin/node" "$here/dist/cli.js" "$@"
