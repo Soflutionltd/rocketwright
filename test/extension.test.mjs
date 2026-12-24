@@ -441,6 +441,7 @@ test('password filling follows the extension settings, and only the user answers
     assert.match(await win.textContent('#item'), /Fixture shop/);
     // While the user decides, the agent can run no script in that tab (it would catch the value).
     assert.match(await mcp.expectError('fl_extract', { tab, js: 'return 1' }), /Blocked: fl_login is filling this tab/);
+    assert.match(await mcp.expectError('fl_devtools', { tab, action: 'memory' }), /Blocked: fl_login is filling this tab/);
     // A bare click, as an app driving the accessibility tree would send, answers nothing.
     await win.waitForSelector('#allow:not([disabled])');
     await win.evaluate(() => document.getElementById('allow').click());
@@ -793,6 +794,7 @@ test('fl_capture_secret puts a token a page shows once straight into the vault, 
   // The tab already driven on that site refuses scripts until it changes page.
   const sealed = await mcp.expectError('fl_extract', { tab: own, js: 'return document.querySelector("code").textContent' });
   assert.match(sealed, /Blocked: this page holds a password, code or secret Rocketwright filled or captured/);
+  assert.match(await mcp.expectError('fl_devtools', { tab: own, action: 'styles', selector: 'body' }), /Blocked: this page holds/);
   assert.ok(!sealed.includes(token));
   await mcp.call('fl_release', { tab: own });
   // A tab of that site the agent takes over afterwards is sealed too, and so is its next page for a few minutes; the value is masked anyway.
@@ -927,6 +929,22 @@ test('fl_paste_secret types a vault secret into a field after the user\'s click,
   await assert.rejects(mcp.call('fl_paste_secret', { tab, label: 'API key', from: 'mcphub:EXISTING_TOKEN' }), /Refused: you ran JavaScript in this tab/);
   await mcp.call('fl_release', { tab });
   await page.close();
+});
+
+test('diagnostics via the extension: only page counters and CSS, no CPU profile or extension access', async t => {
+  const page = await ctx.newPage();
+  t.after(() => page.close());
+  await page.goto(`${site.url.replace('127.0.0.1', 'localhost')}/env`);
+  const tab = /Tab (t\d+)/.exec(await mcp.call('fl_adopt', { url: '/env', browser: 'chromium', text: 0 }))[1];
+  const inspect = async (action, options = {}) => JSON.parse(await mcp.call('fl_devtools', { tab, action, ...options }));
+  assert.equal((await inspect('memory')).baseline, true);
+  await page.evaluate(() => document.body.append(document.createElement('span')));
+  assert.equal((await inspect('memory')).delta.elements, 1);
+  assert.equal((await inspect('styles', { selector: 'body' })).computed.display, 'block');
+  assert.equal((await inspect('performance', { durationMs: 120 })).source, 'page');
+  await assert.rejects(inspect('performance', { profile: true }), /dedicated browser/);
+  await assert.rejects(inspect('extensions'), /owner of a test browser/);
+  await mcp.call('fl_release', { tab });
 });
 
 test('emulation in the user\'s browser goes through the extension, and the tab gets its own look back when released', async () => {

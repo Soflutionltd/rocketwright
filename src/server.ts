@@ -656,6 +656,24 @@ export function buildServer(): McpServer {
       return `Tab ${tab} closed.${said.map((x) => ` ${x}`).join('')}`;
     }));
 
+  s.registerTool('fl_devtools', {
+    description: 'On demand only. Measure performance, compare memory or inspect computed styles. Inspect extension workers and compare running vs disk versions only in your isolated test browser.',
+    inputSchema: {
+      tab: z.string(),
+      action: z.enum(['performance', 'memory', 'styles', 'extensions', 'worker', 'checkVersion']),
+      durationMs: z.number().int().min(100).max(5000).optional().describe('Performance sampling window, default 1000 ms.'),
+      profile: z.boolean().optional().describe('Also sample JavaScript CPU hot spots in a dedicated browser.'),
+      reset: z.boolean().optional().describe('Start a new memory baseline.'),
+      selector: z.string().trim().min(1).max(500).optional().describe('Styles: CSS selector in the main document.'),
+      extensionId: z.string().regex(/^[a-p]{32}$/).optional().describe('Worker or checkVersion: ID from extensions.'),
+    },
+  }, guard(async (args, signal) => {
+    const page = getTab(args.tab);
+    assertNoSecret(page, 'Diagnostics');
+    const { diagnose } = await import('./devtools.js');
+    return JSON.stringify(await diagnose(page, args, signal));
+  }));
+
   s.registerTool('fl_emulate', {
     description: 'Make a tab look to the site like a phone or tablet (device, e.g. "iPhone 15", or width/height/mobile), with another user agent, position, language, time zone, color scheme, or offline. Per tab; reset:true, fl_release or fl_close puts it back. Reload the page (goto) for sites that read these only at load.',
     inputSchema: {

@@ -448,6 +448,7 @@ Each entry returns `{url, title, text}` or `{url, error}`. Set `wait` (CSS selec
 | `fl_network` | List the site's own API calls with timing, body and a JSON sample. |
 | `fl_screenshot` | JPEG screenshot of the tab, or of one element (`ref` / `selector`), in CSS pixels usable by `mouse`. |
 | `fl_console` | Console errors and uncaught exceptions of a tab (`level: "all"` adds warnings and logs). `fl_act` says when new ones appear. |
+| `fl_devtools` | [On-demand diagnostics](#on-demand-diagnostics) for one tab. Measure performance, compare memory, inspect computed styles or check a test extension. |
 | `fl_record_start` / `fl_record_stop` | Record a flow; `repairFrom` keeps the good steps and re-records the rest. |
 | `fl_run` | Replay a flow with variables, no LLM. `direct: true` sends the flow's own API request instead of the UI steps, when one was detected. |
 | `fl_run_many` | Replay a flow for many variable sets in parallel tabs. |
@@ -474,6 +475,18 @@ Each entry returns `{url, title, text}` or `{url, error}`. Set `wait` (CSS selec
 | `fl_tabs` / `fl_close` | List the tabs the agent drives (`all: true` or `browser`: also the tabs open in your browsers, with an `#id` for `fl_adopt`), close one. A tab the agent drove and the browser cut off (its page became one no extension may script, such as the Chrome Web Store) is still closed by its tab id, as long as it is on the same site. `fl_close` with `id` and `browser` closes a tab the agent does not drive, by the rules of `fl_adopt`: off when taking over open tabs is off, never a site you listed, never a tab another conversation drives, never a browser page (extension 2.7.0 or later). |
 | `fl_desktop` | Snapshot a native desktop app (Finder, Mail, Preview, Notes...) with `[dN]` refs, through the OS accessibility tree. Browsers, password managers, terminals, code editors and system settings are refused. Without `app`, lists running apps. See [Desktop apps](#desktop-apps). |
 | `fl_desktop_act` | Run many actions on a desktop app in one call: `click`, `dblclick`, `rightclick`, `fill`, `type`, `clear`, `press`, `select`, `check`, `uncheck`, `toggle`, `expand`, `collapse`, `focus`, `scroll`, `get`, `wait`, `launch`, `quit`. Recorded like browser actions. |
+
+### On-demand diagnostics
+
+Only an explicit `fl_devtools` call loads the diagnostic module. Nothing starts on navigation. Pass a tab you drive and one action. Each call ends its own measurement. No extra server, browser launch or saved trace is needed.
+
+- `performance` compares counters over `durationMs` (100 to 5000 ms, default 1000). The dedicated browser reports task, script, layout and style time. Add `profile: true` for up to eight sampled JavaScript locations, without script text or URLs. A domain allowlist disables profiling.
+- `memory` establishes a baseline for this tab and document. Call again after an interaction to see the difference, or use `reset: true` to replace the baseline. The dedicated browser reports heap, document, node and listener counts. No heap dump is taken.
+- In a browser connected by the extension, these actions use the page's own counters. They report element counts and approximate heap usage when available. Performance also reports changes in the resource buffer, response wait and first contentful paint when available. These are page reports, not a system CPU or memory measurement.
+- `styles` with a CSS `selector` reports common computed properties of the first match in the main document and flags such as zero opacity or disabled pointer events.
+- In a test browser launched with unpacked extensions, `extensions` lists active extension workers. Use an `extensionId` from that list with `worker` for uptime and resource counters. With a single extension, `checkVersion` compares its running and on-disk manifest versions without reloading it. A match does not prove that the files are identical. These checks require the owner's only driven tab in this test browser and no domain allowlist.
+
+Tabs holding a secret filled or captured by Rocketwright and tabs being signed in are excluded.
 
 ### Example
 

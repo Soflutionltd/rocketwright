@@ -4,6 +4,11 @@ What changed for users, newest first. Rebuilt from the commit history and the [r
 
 The server (npm package `rocketwright`) and the browser extension carry the same version number. The extension reaches the Chrome Web Store after the store's review, so it can be a few days behind.
 
+## 2.16.17 (unreleased)
+
+- Added on-demand performance and memory measurements and computed CSS checks for a single tab. The dedicated browser also supports short, opt-in CPU profiles. No diagnostic runs during ordinary navigation.
+- Added read-only inspection of active extension workers and running versus on-disk version checks in the isolated test browser. No new browser permission or dependency is required.
+
 ## 2.16.16 (2026-12-23)
 
 - Added a self-contained macOS engine for ArcCode and a standalone installer for Claude Code and Codex. Existing Rocketwright and McpHub connections are preserved. Browser access still requires approval in the extension.

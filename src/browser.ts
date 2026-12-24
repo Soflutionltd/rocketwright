@@ -19,6 +19,7 @@ import { dataDirInUse, EXTENSION_STORE_URL, extensionDir, extensionInstall, matc
 import { slug } from './relay-protocol.js';
 import { getRelayClient, relayClient, type RelayClient } from './relay-client.js';
 import { VERSION } from './version.js';
+import { currentConversation } from './conversation.js';
 import { startCdpFilter, type CdpFilter } from './cdp-filter.js';
 import { launchTestBrowser, serveFolder, type ServedFolder, type TestBrowser } from './test-browser.js';
 
@@ -382,7 +383,18 @@ export async function getDriven(name?: string, o: { launch?: boolean; extensions
   return driven.get(settled.name)!;
 }
 
-let test: { extensions: string; browser: TestBrowser } | null = null;
+let test: { extensions: string; browser: TestBrowser; owner: string } | null = null;
+
+/** Workers are shared by every page of the profile. A tab alone does not grant access to them. */
+export function ownsTestExtensions(ctx: BrowserContext): boolean {
+  return test?.browser.ctx === ctx && test.owner === currentConversation().id && test.browser.extensions.length > 0;
+}
+
+export function singleTestExtension(ctx: BrowserContext): string | undefined {
+  if (!ownsTestExtensions(ctx) || test?.browser.extensions.length !== 1) return undefined;
+  return test.browser.extensions[0];
+}
+
 let testStarting: Promise<Driven> | null = null;
 const served = new Map<string, Promise<ServedFolder>>();
 
@@ -402,7 +414,7 @@ async function testDriven(extensions: string[] | undefined): Promise<Driven> {
     await old.browser.close();
   }
   testStarting = launchTestBrowser({ extensions: extensions ?? [], headless: config.headless }).then((browser) => {
-    test = { extensions: JSON.stringify(browser.extensions), browser };
+    test = { extensions: JSON.stringify(browser.extensions), browser, owner: currentConversation().id };
     browser.ctx.on('close', () => { if (test?.browser === browser) { test = null; driven.delete(TEST); } });
     return { name: TEST, ctx: browser.ctx, browser: null, viaExtension: false };
   });
